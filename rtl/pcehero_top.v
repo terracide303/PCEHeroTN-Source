@@ -185,7 +185,9 @@ always @(posedge clk_sys) begin
             ^ {6'd0, cd_data_end, cd_reset};
 end
 
-// LEDs are active low on this board.
+// LEDs are active low. **led[0] is the pin FURTHEST from the USB-C connector**
+// and led[5] the nearest, so counting from the USB-C end the index runs
+// backwards. Established on CoreSwitch.
 //   0  PLL locked          -- if dark, nothing else means anything
 //   1  out of reset
 //   2  the VDC is producing vertical sync: the core is alive and running

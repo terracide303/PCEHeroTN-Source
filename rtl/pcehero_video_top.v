@@ -266,14 +266,23 @@ ELVDS_OBUF tmds_bufds [3:0] (
 );
 
 // ---------------------------------------------------------------------------
-// LEDs, active low, from the USB-C end. Blink rates chosen to be readable by
-// eye -- phase 0's 43 MHz anchor bits only looked dim, which nearly read as a
-// dead core.
-//   0  HDMI frame tick, ~60 Hz
-//   1  the VDC's own vertical blanking is moving -- the core is scanning
-//   2  a resync fired recently (should settle and stop)
-//   3  out of reset
-//   4  PLLs locked
+// LEDs. **Note the ordering**: led[0] is the pin FURTHEST from the USB-C
+// connector, and led[5] the nearest. Counting from the USB-C end -- which is
+// how the board is actually read -- the index runs backwards. Established on
+// CoreSwitch and got written down wrongly here first time.
+//
+//   from USB-C | signal | meaning
+//   -----------|--------|--------------------------------------------------
+//        0     | led[5] | unused
+//        1     | led[4] | PLLs locked
+//        2     | led[3] | out of reset
+//        3     | led[2] | resync fired recently -- should settle and stop
+//        4     | led[1] | the VDC's own vertical blanking -- CORE IS SCANNING
+//        5     | led[0] | HDMI frame tick, ~60 Hz
+//
+// So the two that should be seen blinking are the two FURTHEST from USB-C.
+// led[1] is the meaningful one: led[0] only says the display is running,
+// led[1] says the PC Engine is.
 reg hdmi_tick = 0, vs_d = 0;
 wire vsync = (cy == 10'd0) && (cx == 10'd0);
 always @(posedge clk_pixel) begin
