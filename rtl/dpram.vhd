@@ -109,6 +109,20 @@ architecture rtl of dpram is
 
     shared variable ram : ram_t := init_ram;
 
+    -- Force block RAM, do not let this become LUT-based memory.
+    --
+    -- Build 4 (docs/BUILD_NOTES.md) came in 19% over on LOGIC while block RAM
+    -- inference succeeded -- and the report showed 53 SSRAMs, which is Gowin's
+    -- LUT-built memory. Small instances were being spent out of the resource
+    -- that is short, while the one with room went unused.
+    --
+    -- This is the cheap direction: trade logic we do not have for block RAM we
+    -- do. If a later build reports block RAM over budget instead, this is the
+    -- first thing to reconsider.
+    attribute syn_ramstyle : string;
+    attribute syn_ramstyle of ram : variable is "block_ram";
+
+
     signal q0        : std_logic_vector(data_width-1 downto 0) := (others => '0');
     signal q1        : std_logic_vector(data_width-1 downto 0) := (others => '0');
 

@@ -79,6 +79,22 @@ architecture rtl of dprom is
     -- statement to the tools that it is read-only.
     constant rom : rom_t := init_rom;
 
+    -- Force block RAM, do not let this become LUT-based memory.
+    --
+    -- Build 4 (docs/BUILD_NOTES.md) came in 19% over on LOGIC while block RAM
+    -- inference succeeded -- and the report showed 53 SSRAMs, which is Gowin's
+    -- LUT-built memory. Small instances were being spent out of the resource
+    -- that is short, while the one with room went unused.
+    --
+    -- This is the cheap direction: trade logic we do not have for block RAM we
+    -- do. If a later build reports block RAM over budget instead, this is the
+    -- first thing to reconsider.
+    -- syn_romstyle, not syn_ramstyle: this is a constant, and the ROM
+    -- attribute is the one that applies to it.
+    attribute syn_romstyle : string;
+    attribute syn_romstyle of rom : constant is "block_rom";
+
+
 begin
 
     process (clock)
