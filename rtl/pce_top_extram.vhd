@@ -320,12 +320,14 @@ generate_NOCHEAT: if (LITE /= 0) generate begin
 	GG_AVAIL <= '0';
 end generate;
 
+-- MiSTer's HUC6280 takes no generics: its PSG carries its own volume table
+-- (rtl/psg.vhd via rtl/dprom.vhd, both ported and verified). MiST's splits
+-- that into a psg_mixer with a different 256-entry table, which is why the CPU
+-- here is MiSTer's -- see this file's header. So the generic map is dropped,
+-- and MiSTer's extra HSM port, which this top does not wire, is left open.
 CPU : entity work.HUC6280
-generic map (
-	PSG_O_WIDTH => PSG_O_WIDTH,
-	VOLTAB_FILE => "../voltab/voltab_small.mif"
-)
 port map(
+	HSM		=> open,
 	CLK 		=> CLK,
 	RST_N		=> RESET_N,
 	WAIT_N	=> ROM_RDY and not CPU_PAUSE_EN,
@@ -642,6 +644,11 @@ end process;
 
 CPU_PRAM_SEL_N <= CPU_A(20) or not CPU_A(19) or not ROM_POP;
 
+-- Guarded for PCEHeroTN. With USE_INTERNAL_RAM = 0 the work RAM lives in
+-- external memory and INT_RAM_SEL is constant '0', so synthesis *should*
+-- remove this. "Should" is not certain, and it is 4 block RAMs -- the whole
+-- point of this build is to free those. So it is excluded explicitly.
+generate_INTRAM: if (USE_INTERNAL_RAM /= 0) generate begin
 RAM : entity work.dpram generic map (13,8)
 port map (
 	clock		=> CLK,
@@ -654,6 +661,11 @@ port map (
 	data_b	=> (others => '0'),
 	wren_b	=> CLR_WE
 );
+end generate;
+generate_NOINTRAM: if (USE_INTERNAL_RAM = 0) generate begin
+	-- read only when INT_RAM_SEL is '1', which cannot happen here
+	RAM_DO <= (others => '0');
+end generate;
 
 INT_RAM_SEL <= '1' when USE_INTERNAL_RAM /= 0 and CPU_RAM_SEL_N = '0' and (SGX = '0' or CPU_A(14 downto 13) = "00") else '0';
 --

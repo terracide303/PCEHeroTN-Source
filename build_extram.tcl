@@ -29,7 +29,7 @@ add_file rtl/dprom.vhd     ;# read-only, for the 24-bit volume table
 add_file rtl/pce_top_extram.vhd
 add_file rtl/huc6270.vhd   ;# overrides source/mister -- Gowin case-expression fix
 add_file rtl/psg.vhd       ;# overrides source/mister -- LFO xor width
-add_file rtl/cd_stub.vhd   ;# HuCard build only -- see the file header
+add_file rtl/cd_stub_mist.vhd ;# MiST interface -- NOT rtl/cd_stub.vhd, see its header
 
 # --- the PC Engine, vendor-neutral VHDL from MiSTer -------------------------
 add_file source/mist/huc6260.vhd
