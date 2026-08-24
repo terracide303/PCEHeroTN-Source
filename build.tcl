@@ -20,6 +20,7 @@ add_file rtl/init_pkg.vhd  ;# generated -- tools/hex2vhdl.py
 add_file rtl/dpram.vhd
 add_file rtl/pce_top.vhd
 add_file rtl/huc6270.vhd   ;# overrides source/mister -- Gowin case-expression fix
+add_file rtl/psg.vhd       ;# overrides source/mister -- LFO xor width
 add_file rtl/cd_stub.vhd   ;# HuCard build only -- see the file header
 
 # --- the PC Engine, vendor-neutral VHDL from MiSTer -------------------------
@@ -33,7 +34,6 @@ add_file source/mister/HUC6280/HUC6280_ALU.vhd
 add_file source/mister/HUC6280/HUC6280_AG.vhd
 add_file source/mister/HUC6280/AddSubBCD.vhd
 add_file source/mister/HUC6280/HUC6280_MC.vhd
-add_file source/mister/HUC6280/psg.vhd
 
 add_file pcehero.cst
 
