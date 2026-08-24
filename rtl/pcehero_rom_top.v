@@ -77,7 +77,20 @@ always @(posedge clk_sys or negedge pll_locked) begin
     if (!pll_locked) rst_cnt <= 0;
     else if (!rst_cnt[17]) rst_cnt <= rst_cnt + 1'b1;
 end
-wire reset_n    = rst_cnt[17] & ~loading;   // wait for the ROM too
+// TWO resets, and the difference matters.
+//
+// sys_rst_n releases as soon as the PLLs are up. The SDRAM controller, the
+// slot generator and the ROM loader run on it, because the loader needs the
+// other two working in order to write the ROM into SDRAM.
+//
+// reset_n additionally waits for the ROM to be there, and only the PC Engine
+// core uses it, so the CPU never sees an empty memory.
+//
+// Using reset_n for everything was a deadlock: the loader waited for
+// memory_ctrl and pce_slots, which it was itself holding in reset. Symptom on
+// hardware was `loading` lit forever with the core stuck in reset.
+wire sys_rst_n  = rst_cnt[17];
+wire reset_n    = sys_rst_n & ~loading;
 wire core_reset = ~reset_n;
 wire cold_reset = ~reset_n;
 
@@ -230,7 +243,7 @@ wire video_dhclk, video_dlclk;
 
 pce_slots slots (
     .clk_sys     (clk_sys),
-    .reset       (~reset_n),
+    .reset       (~sys_rst_n),      // NOT reset_n -- see the reset comment
     .video_ce    (o_video_ce),
     .video_dhclk (video_dhclk),
     .video_dlclk (video_dlclk)
@@ -272,7 +285,7 @@ rom_loader loader (
 memory_ctrl memory (
     .clk_27m      (clk_sys),      // the sequencer is phase-driven, not
     .clk_108m     (clk_ram),      // ratio-driven -- see docs/INTEGRATION.md
-    .bus_reset_n  (reset_n),
+    .bus_reset_n  (sys_rst_n),   // NOT reset_n -- see the reset comment
     .video_dhclk  (video_dhclk),
     .video_dlclk  (video_dlclk),
 

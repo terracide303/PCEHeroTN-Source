@@ -112,6 +112,12 @@ reg [23:0] cur;
 reg [23:0] remaining;
 reg [7:0]  gap;
 
+// The index OF THE BYTE BEING PRESENTED, which is not the same as a counter
+// incremented alongside it. dout_valid and dout_index are both registered, so
+// incrementing a single counter in the cycle dout_valid rises would label byte
+// N with index N+1 -- and the whole ROM would land in SDRAM shifted by one.
+reg [23:0] idx;
+
 wire [7:0] addr_byte = (sub == 2'd0) ? cur[23:16] :
                        (sub == 2'd1) ? cur[15:8]  : cur[7:0];
 
@@ -119,7 +125,7 @@ always @(posedge clk or negedge rstn) begin
     if (!rstn) begin
         state <= S_IDLE; cs_n <= 1'b1; xfer_req <= 1'b0;
         busy <= 1'b0; done <= 1'b0; dout_valid <= 1'b0;
-        cur <= 24'd0; remaining <= 24'd0; sub <= 2'd0; gap <= 8'd0;
+        cur <= 24'd0; remaining <= 24'd0; sub <= 2'd0; gap <= 8'd0; idx <= 24'd0;
         dout <= 8'd0; dout_index <= 24'd0;
     end else begin
         xfer_req   <= 1'b0;
@@ -133,6 +139,7 @@ always @(posedge clk or negedge rstn) begin
                 busy       <= 1'b1;
                 cur        <= base_addr;
                 remaining  <= length;
+                idx        <= 24'd0;
                 dout_index <= 24'd0;
                 gap        <= 8'd0;
                 state      <= S_GAP;
@@ -178,6 +185,8 @@ always @(posedge clk or negedge rstn) begin
         S_DATA: if (xfer_ack) begin
             dout       <= xfer_rx;
             dout_valid <= 1'b1;
+            dout_index <= idx;          // the index of THIS byte
+            idx        <= idx + 24'd1;
 
             if (remaining <= 24'd1) begin
                 cs_n  <= 1'b1;
@@ -185,10 +194,9 @@ always @(posedge clk or negedge rstn) begin
                 done  <= 1'b1;
                 state <= S_DONE;
             end else begin
-                dout_index <= dout_index + 24'd1;
-                remaining  <= remaining - 24'd1;
-                xfer_tx    <= 8'h00;
-                xfer_req   <= 1'b1;
+                remaining <= remaining - 24'd1;
+                xfer_tx   <= 8'h00;
+                xfer_req  <= 1'b1;
             end
         end
 
