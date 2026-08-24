@@ -1,0 +1,57 @@
+# PCEHeroTN - EXTERNAL VRAM build, HuCard (WITH_CD = 0, USE_INTERNAL_RAM = 0).
+#
+# Phase 0's build.tcl keeps VRAM in block RAM and is the baseline: it proves
+# the core fits and closes timing. Keep it working. This one moves VRAM out,
+# which is what makes room for video, the OSD, the SD path and the ROM loader.
+#
+# Tree: MiST's VDC and top (they have RAM_RD and external-RAM support) with
+# MiSTer's CPU and PSG, already ported and fixed. See rtl/pce_top_extram.vhd.
+#
+# There will be a second, separate CD-ROM core -- see docs/PLAN.md. The two
+# cannot be combined: CD needs 64 KB of ADPCM RAM and this build already uses
+# 93% of the chip's block RAM.
+#
+# Featureless on purpose: no video, no sound, no ROM. It exists to answer
+# whether the PC Engine core fits the GW2AR-18 and closes timing at 43.2 MHz.
+#
+# The CD files, mb128, arcade, cheats and the Altera dpram/sdram are all
+# deliberately absent -- see docs/PORTING.md. rtl/ overrides source/mister/
+# where both have a file: dpram.vhd and pce_top.vhd are ours.
+
+set_device GW2AR-LV18QN88C8/I7 -device_version C
+
+# --- ours -------------------------------------------------------------------
+add_file rtl/pcehero_extram_top.v
+add_file rtl/clocks.v
+add_file rtl/init_pkg.vhd  ;# generated -- tools/hex2vhdl.py
+add_file rtl/dpram.vhd
+add_file rtl/dprom.vhd     ;# read-only, for the 24-bit volume table
+add_file rtl/pce_top_extram.vhd
+add_file rtl/huc6270.vhd   ;# overrides source/mister -- Gowin case-expression fix
+add_file rtl/psg.vhd       ;# overrides source/mister -- LFO xor width
+add_file rtl/cd_stub.vhd   ;# HuCard build only -- see the file header
+
+# --- the PC Engine, vendor-neutral VHDL from MiSTer -------------------------
+add_file source/mist/huc6260.vhd
+add_file source/mist/huc6202.vhd
+add_file source/mister/CEGen.vhd
+add_file source/mister/HUC6280/HUC6280.vhd
+add_file source/mister/HUC6280/HUC6280_PKG.vhd
+add_file source/mister/HUC6280/HUC6280_CPU.vhd
+add_file source/mister/HUC6280/HUC6280_ALU.vhd
+add_file source/mister/HUC6280/HUC6280_AG.vhd
+add_file source/mister/HUC6280/AddSubBCD.vhd
+add_file source/mister/HUC6280/HUC6280_MC.vhd
+
+add_file pcehero.cst
+
+set_option -synthesis_tool gowinsynthesis
+set_option -output_base_name pcehero_extram_tangnano20k
+set_option -top_module pcehero_extram_top
+set_option -use_mspi_as_gpio 1
+set_option -use_sspi_as_gpio 1
+set_option -use_ready_as_gpio 1
+set_option -use_done_as_gpio 1
+set_option -rw_check_on_ram 1
+
+run all

@@ -1,30 +1,29 @@
 --
--- huc6270.vhd - PCEHeroTN's copy, modified from source/mister/huc6270.vhd
+-- huc6270.vhd - PCEHeroTN's copy, from source/mist/huc6270.vhd
 --
--- TWO changes, both forced by GowinSynthesis. See docs/BUILD_NOTES.md, 2026-08-24.
+-- **This is the MiST fork's VDC, not MiSTer's.** The reason is one port:
+-- `RAM_RD`. MiSTer's VDC has no read strobe because its VRAM is block RAM and
+-- always ready; the MiST branch added one so VRAM can live in external memory.
+-- pce_top_extram requires it, and this project needs VRAM out of block RAM --
+-- see ../README.md, BSRAM was 46/46 with VRAM on chip.
 --
--- The original wrote:
+-- What that costs is recorded in docs/PLAN.md, phase 2: MiSTer's VDC is the
+-- same design a version or two later and carries scroll-register write-timing
+-- refinements this one lacks (`BXR_SET`, `IO_BYRL_WR`). Games doing mid-screen
+-- scroll tricks may tear. Both trees are vendored, so porting those across
+-- later is a diff on one file.
 --
---     case unsigned(TILE_CNT(0 downto 0)&FDOT_CNT(2 downto 2)) is
---         when "00" => SLOT <= SG0;   ... etc
+-- TWO changes, both forced by GowinSynthesis, both already proven on MiSTer's
+-- copy of this same file earlier today (docs/BUILD_NOTES.md):
 --
--- which is legal VHDL and Quartus accepts, but Gowin rejects with EX4456:
--- "Array type case expression must be of a locally static subtype". An inline
--- concatenation plus a type conversion is not locally static to its parser.
+--   1. `case unsigned(TILE_CNT(0 downto 0)&FDOT_CNT(2 downto 2))` -- legal
+--      VHDL, but Gowin rejects an inline concatenation plus type conversion as
+--      a case expression (EX4456). Rewritten as a nested `if` on the two bits.
+--      Identical mapping: TILE_CNT(0) is the high bit, FDOT_CNT(2) the low.
 --
--- Rewritten as a nested `if` on the two bits directly. Exactly equivalent --
--- TILE_CNT(0) is the high bit of the old case expression and FDOT_CNT(2) the
--- low one, so 00/01/10/11 map to SG0/SG1/SG2/SG3 as before. Doing it this way
--- rather than introducing an intermediate signal keeps the change local and
--- avoids adding state to a timing-critical decode.
---
--- Checked: this is the only such case expression in the whole non-CD tree.
---
--- Second change: the SPR_CACHE reset aggregate gave PAL only 2 bits ("00")
--- against the 4-bit width Sprite_r declares for PAL (Gowin: EX4923,
--- "Expression has 2u elements, expected 4u"). Widened to "0000" -- same
--- all-zero reset value, just the correct width. Not a design change, purely
--- a width typo in the vendored aggregate.
+--   2. The SPR_CACHE reset aggregate gave `PAL` two bits where `Sprite_r.PAL`
+--      is four (EX4923). A plain typo -- the reset value is all-zero either
+--      way, only the width was wrong.
 --
 library IEEE;
 use IEEE.std_logic_1164.all;
@@ -32,16 +31,18 @@ use ieee.numeric_std.all;
 library work;
 
 entity HUC6270 is
+	generic(
+		MAX_SPRITES : integer := 42
+	);
 	port( 
 		CLK		: in std_logic;
 		RST_N		: in std_logic;
 		CLR_MEM	: in std_logic;
 		  
 		CPU_CE	: in std_logic;
-		BYTEWORD : in std_logic;								-- 16-bit data = 0; 8-bit data = 1
-		A			: in std_logic_vector(1 downto 0);		-- if 16-bit data, A(0) probably = 0 and should be ignored in any case
-		DI			: in std_logic_vector(15 downto 0);
-		DO			: out std_logic_vector(15 downto 0);
+		A			: in std_logic_vector(1 downto 0);
+		DI			: in std_logic_vector(7 downto 0);
+		DO			: out std_logic_vector(7 downto 0);
 		CS_N		: in std_logic; 
 		WR_N  	: in std_logic;
 		RD_N  	: in std_logic;
@@ -49,7 +50,6 @@ entity HUC6270 is
 		IRQ_N		: out std_logic;
 		
 		DCK_CE	: in std_logic;
-		DCK_CE_F	: in std_logic;
 		HSYNC_F	: in std_logic;
 		HSYNC_R	: in std_logic;
 		VSYNC_F	: in std_logic;
@@ -62,6 +62,7 @@ entity HUC6270 is
 		RAM_A		: out std_logic_vector(15 downto 0);
 		RAM_DI	: in std_logic_vector(15 downto 0);
 		RAM_DO	: out std_logic_vector(15 downto 0);
+		RAM_RD	: out std_logic;
 		RAM_WE	: out std_logic;
 		
 		BG_EN		: in std_logic;
@@ -97,6 +98,7 @@ entity HUC6270 is
 end HUC6270;
 
 architecture rtl of HUC6270 is
+	attribute altera_attribute : string;
 
 	--registers
 	type reg_t is array (0 to 31) of std_logic_vector(15 downto 0);
@@ -156,7 +158,6 @@ architecture rtl of HUC6270 is
 	signal IRQ_VBL			: std_logic;
 	signal IO_BYRL_SET	: std_logic;
 	signal IO_BYRH_SET	: std_logic;
-	signal IO_BYRL_WR,IO_BYRH_WR : std_logic;
 	signal CPU_BUSY		: std_logic;
 	signal CPU_BUSY_CLEAR: std_logic;
 	signal CPURD_PEND 	: std_logic;
@@ -176,7 +177,6 @@ architecture rtl of HUC6270 is
 	signal DMAS_SAT_ADDR	: std_logic_vector(7 downto 0);
 	signal DMAS_VRAM_ADDR: std_logic_vector(15 downto 0);
 	signal DMAS_SAT_WE	: std_logic;
-	signal BXR_SET			: std_logic;
 	signal BYRL_SET		: std_logic;
 	signal BYRH_SET		: std_logic;
 	signal VDISP_OLD		: std_logic;
@@ -238,8 +238,10 @@ architecture rtl of HUC6270 is
 	signal BG_SR3 			: std_logic_vector(15 downto 0);
 	type ShiftRegColor_t is array (0 to 1) of std_logic_vector(3 downto 0);
 	signal BG_SRC 			: ShiftRegColor_t;
+	attribute altera_attribute of BG_SRC : signal is "-name AUTO_SHIFT_REGISTER_RECOGNITION OFF";
 	type BGColorArray_t is array (0 to 7) of std_logic_vector(7 downto 0);
 	signal BG_COLOR 		: BGColorArray_t;
+	attribute altera_attribute of BG_COLOR : signal is "-name AUTO_SHIFT_REGISTER_RECOGNITION OFF";
 	signal BG_RAM_ADDR	: std_logic_vector(15 downto 0);
 	
 	signal SPR_FETCH		: std_logic;
@@ -265,7 +267,7 @@ architecture rtl of HUC6270 is
 		TOP    	: std_logic;
 		BOTTOM   : std_logic;
 	end record;
-	type SpriteCache_t is array (0 to 63) of Sprite_r;
+	type SpriteCache_t is array (0 to MAX_SPRITES-1) of Sprite_r;
 	signal SPR_CACHE		: SpriteCache_t;
 	signal SPR				: Sprite_r;
 	signal SPR_EVAL 		: std_logic;
@@ -284,7 +286,7 @@ architecture rtl of HUC6270 is
 	signal SPR_OUT_X		: unsigned(9 downto 0);
 
 	signal SPR_CE			: std_logic;
-	signal SPR_MAX			: integer range 0 to 63;
+	signal SPR_MAX			: integer range 0 to MAX_SPRITES-1;
 	signal FETCH_DOT		: unsigned(2 downto 0);
 	signal FETCH_CE		: std_logic;
 	signal FDOT_CNT		: unsigned(2 downto 0);
@@ -303,17 +305,19 @@ architecture rtl of HUC6270 is
 	signal SPR_TILE_TOP 	: std_logic;
 	signal SPR_TILE_BOTTOM: std_logic;
 	signal SPR_TILE_SAVE : std_logic;
-	signal SPR_TILE_PIX_SET  : std_logic_vector(559 downto 0);
-	signal SPR_TILE_SPR0_SET : std_logic_vector(559 downto 0);
 	signal SPR_TILE_FRAME    : std_logic_vector(559 downto 0);
-	type bufArray_t is array (0 to 1) of std_logic_vector(8 downto 0);
-	signal SPR_LINE_ADDR	: bufArray_t; 
-	signal SPR_LINE_D		: bufArray_t; 
-	signal SPR_LINE_Q		: bufArray_t; 
+	type bufAddrArray_t is array (0 to 1) of std_logic_vector(8 downto 0);
+	type bufDataArray_t is array (0 to 1) of std_logic_vector(9 downto 0);
+	signal SPR_LINE_WR_ADDR     : bufAddrArray_t;
+	signal SPR_LINE_ADDR        : bufAddrArray_t;
+	signal SPR_LINE_RENDER_ADDR : bufAddrArray_t;
+	signal SPR_LINE_D           : bufDataArray_t;
+	signal SPR_LINE_Q           : bufDataArray_t;
 	signal SPR_LINE_WE 	: std_logic_vector(1 downto 0);
 	signal SPR_LINE_CLR 	: std_logic;
 	type SPColorArray_t is array (0 to 7) of std_logic_vector(8 downto 0);
 	signal SPR_COLOR		: SPColorArray_t; 
+	attribute altera_attribute of SPR_COLOR : signal is "-name AUTO_SHIFT_REGISTER_RECOGNITION OFF";
 
 	signal SAT_ADDR		: std_logic_vector(7 downto 0);
 	signal SAT_Q			: std_logic_vector(15 downto 0);
@@ -323,6 +327,7 @@ architecture rtl of HUC6270 is
 begin
 
 	process(CLK, RST_N)
+	variable fetch_cnt: integer range 0 to 2;
 	begin
 		if RST_N = '0' then
 			DOT_CNT <= (others=>'0');
@@ -333,15 +338,27 @@ begin
 			HDS <= (others=>'0');
 			HDE <= (others=>'0');
 			CM <= '0';
+			fetch_cnt := 0;
 			RES7M <= "0";
 		elsif rising_edge(CLK) then
 
-			FETCH_CE <= not FETCH_CE;
+			if fetch_cnt = 2 then
+				fetch_cnt := 0;
+			else
+				fetch_cnt := fetch_cnt + 1;
+			end if;
+			if fetch_cnt = 0 then
+				FETCH_CE <= '1';
+			else
+				FETCH_CE <= '0';
+			end if;
+			--FETCH_CE <= not FETCH_CE;
 			if FETCH_CE = '1' then
 				FETCH_DOT <= FETCH_DOT + 1;
 			end if;
 
 			if SPR_FETCH = '0' then
+				fetch_cnt := 0;
 				FETCH_CE  <= '0';
 				FETCH_DOT <= (others=>'0');
 			end if;
@@ -494,7 +511,7 @@ begin
 					RC_CNT_UPDATED := '1';
 				end if;
 				
-				if TILE_CNT = HDS_END_POS - 3 and DOT_CNT = 6 then
+				if TILE_CNT = HDS_END_POS - 3 and DOT_CNT = 7 then
 					BB <= CR_BB;
 					SB <= CR_SB;
 				end if;
@@ -639,7 +656,7 @@ begin
 						case FDOT_CNT(1 downto 0) is
 							when "11" => 
 								-- was: case unsigned(TILE_CNT(0 downto 0)&FDOT_CNT(2 downto 2))
-								-- Gowin rejects that as not locally static; see the file header.
+								-- Gowin rejects that as not locally static; see the header.
 								if TILE_CNT(0) = '0' then
 									if FDOT_CNT(2) = '0' then SLOT <= SG0;
 									else                      SLOT <= SG1;
@@ -756,7 +773,7 @@ begin
 					OFS_Y <= NEW_OFS_Y + 1;
 				end if; 
 				
-				if BXR_SET = '1' then
+				if TILE_CNT = HDS_END_POS - 3 and DOT_CNT = 7 then
 					OFS_X <= unsigned(BXR);
 				end if; 
 			end if; 
@@ -824,6 +841,8 @@ begin
 			SPR_EVAL_FULL <= '0';
 			SPR_EVAL_CNT <= (others=>'0');
 			SPR_FIND <= '0';
+			-- PAL is the 5th field and is 4 bits wide (Sprite_r, above); it was
+			-- given "00". Gowin checks aggregate element widths strictly.
 			SPR_CACHE <= (others=>((others=>'0'),(others=>'0'),(others=>'0'),'0',"0000",'0','0',"00",'0','0','0','0','0'));
 			SPR_Y <= (others=>'0');
 			SPR_X <= (others=>'0');
@@ -862,14 +881,13 @@ begin
 					SPR_EVAL <= '0';
 				end if;
 				
-				if ((DOT_CNT = 7 and TILE_CNT = HDISP_END_POS                and DISP_CNT >= VDS_END_POS and DISP_CNT <  VDISP_END_POS) or 
-				    (DOT_CNT = 7 and TILE_CNT = 0 and DISP_BREAK_LATCH = '1' and DISP_CNT >  VDS_END_POS and DISP_CNT <= VDISP_END_POS)) and SPR_FETCH = '0' then
+				if ((DOT_CNT = 7 and TILE_CNT = HDISP_END_POS) or (DOT_CNT = 7 and TILE_CNT = 0 and DISP_BREAK_LATCH = '1')) and DISP_CNT >= VDS_END_POS and DISP_CNT < VDISP_END_POS and SPR_FETCH = '0' then
 					SPR_FETCH <= '1';
 					SPR_FETCH_EN <= CR_SB and SPR_FIND;
 					SPR_FETCH_CNT <= (others=>'0');
 					SPR_FETCH_W <= '0';
 					SPR_FETCH_DONE <= '0';
-				elsif TILE_CNT = HDS_END_POS - 2 and DOT_CNT = 7 then
+				elsif TILE_CNT = HDS_END_POS - 2 and DOT_CNT = 7 and DISP_CNT > VDS_END_POS and DISP_CNT <= VDISP_END_POS then
 					SPR_FETCH <= '0';
 				end if;
 
@@ -999,7 +1017,7 @@ begin
 				end if;
 			end if; 
 			
-			if CS_N = '0' and RD_N = '0' and CPU_CE = '1' and A(1) = '0' and (BYTEWORD = '0' or A(0) = '0') then
+			if A = "00" and CS_N = '0' and RD_N = '0' and CPU_CE = '1' then
 				IRQ_OVF <= '0';						
 			end if; 
 		end if;
@@ -1010,47 +1028,65 @@ begin
 	variable SPR_LINE_X : unsigned(9 downto 0);
 	variable N : unsigned(3 downto 0);
 	variable SPR_TILE_PIX : unsigned(3 downto 0);
+	variable RENDER_STATE : integer range 0 to 2;
 	
 	begin
 		if RST_N = '0' then
 			SPR_TILE_PIX := (others=>'0');
 			SPR_LINE_WE <= (others=>'0');
-			SPR_TILE_PIX_SET <= (others=>'0');
-			SPR_TILE_SPR0_SET <= (others=>'0');
 			SPR_OUT_X <= (others=>'0');
 			SPR_LINE_CLR <= '0';
 			IRQ_COL <= '0';
+			RENDER_STATE := 0;
 		elsif rising_edge(CLK) then
 			SPR_LINE_WE <= (others=>'0');
-			if SPR_TILE_SAVE = '1' or SPR_TILE_PIX /= 0 then
-				for i in 0 to 1 loop
-					N := SPR_TILE_PIX xor (3 downto 0 => not SPR_TILE_HF);
-					COLOR := SPR_TILE_P3(to_integer(N)) & SPR_TILE_P2(to_integer(N)) & SPR_TILE_P1(to_integer(N)) & SPR_TILE_P0(to_integer(N));
-					SPR_LINE_X := SPR_TILE_X + SPR_TILE_PIX;
-					if SPR_LINE_X(9 downto 8) /= "11" and COLOR /= "0000" then
-						if SPR_TILE_PIX_SET(to_integer(SPR_LINE_X)) = '0' then
-							SPR_LINE_D(to_integer(SPR_LINE_X(0 downto 0))) <= SPR_TILE_PRIO & SPR_TILE_PAL & COLOR;
-							SPR_LINE_ADDR(to_integer(SPR_LINE_X(0 downto 0))) <= std_logic_vector(SPR_LINE_X(9 downto 1));
-							SPR_LINE_WE(to_integer(SPR_LINE_X(0 downto 0))) <= '1';
-							SPR_TILE_PIX_SET(to_integer(SPR_LINE_X)) <= '1';
-							SPR_TILE_SPR0_SET(to_integer(SPR_LINE_X)) <= SPR_TILE_SPR0;
-						end if;
-						if SPR_TILE_SPR0_SET(to_integer(SPR_LINE_X)) = '1' then
-							if CR_IE_CC = '1' then
-								IRQ_COL <= '1';
-							end if;
-						end if; 
+			case RENDER_STATE is
+				when 0 => -- line buffer address setup
+					if SPR_TILE_SAVE = '1' then
+						RENDER_STATE := 1;
+						SPR_TILE_PIX := (others => '0');
+						SPR_LINE_X := SPR_TILE_X;
+						SPR_LINE_RENDER_ADDR(to_integer(SPR_LINE_X(0 downto 0))) <= std_logic_vector(SPR_LINE_X(9 downto 1));
+						SPR_LINE_X := SPR_LINE_X + 1;
+						SPR_LINE_RENDER_ADDR(to_integer(SPR_LINE_X(0 downto 0))) <= std_logic_vector(SPR_LINE_X(9 downto 1));
 					end if;
+				when 1 => -- wait
+					RENDER_STATE := 2;
+					for i in 0 to 1 loop
+						-- pre-increment the address, so it's possible to fetch the next data without wait states
+						SPR_LINE_RENDER_ADDR(i) <= std_logic_vector(unsigned(SPR_LINE_RENDER_ADDR(i)) + 1);
+					end loop;
+				when 2 => -- check collision/write pixel to line buffer
+					for i in 0 to 1 loop
+						N := SPR_TILE_PIX xor (3 downto 0 => not SPR_TILE_HF);
+						COLOR := SPR_TILE_P3(to_integer(N)) & SPR_TILE_P2(to_integer(N)) & SPR_TILE_P1(to_integer(N)) & SPR_TILE_P0(to_integer(N));
+						SPR_LINE_X := SPR_TILE_X + SPR_TILE_PIX;
+						if SPR_LINE_X(9 downto 8) /= "11" and COLOR /= "0000" then
+							if SPR_LINE_Q(to_integer(SPR_LINE_X(0 downto 0)))(3 downto 0) = "0000" then
+								SPR_LINE_WR_ADDR(to_integer(SPR_LINE_X(0 downto 0))) <= std_logic_vector(SPR_LINE_X(9 downto 1));
+								SPR_LINE_D(to_integer(SPR_LINE_X(0 downto 0))) <= SPR_TILE_SPR0 & SPR_TILE_PRIO & SPR_TILE_PAL & COLOR;
+								SPR_LINE_WE(to_integer(SPR_LINE_X(0 downto 0))) <= '1';
+							end if;
+							if SPR_LINE_Q(to_integer(SPR_LINE_X(0 downto 0)))(9) = '1' then -- SPR0
+								if CR_IE_CC = '1' then
+									IRQ_COL <= '1';
+								end if;
+							end if; 
+						end if;
 
-					if (SPR_TILE_PIX = 0 and SPR_TILE_LEFT = '1') or (SPR_TILE_PIX = 15 and SPR_TILE_RIGTH = '1') or 
-						SPR_TILE_TOP = '1' or SPR_TILE_BOTTOM = '1' then
-						SPR_TILE_FRAME(to_integer(SPR_LINE_X)) <= '1';
-					end if; 
+						if (SPR_TILE_PIX = 0 and SPR_TILE_LEFT = '1') or (SPR_TILE_PIX = 15 and SPR_TILE_RIGTH = '1') or 
+							SPR_TILE_TOP = '1' or SPR_TILE_BOTTOM = '1' then
+							SPR_TILE_FRAME(to_integer(SPR_LINE_X)) <= '1'; -- lot of registers, but will optimized out if not debugging
+						end if;
 
-					SPR_TILE_PIX := SPR_TILE_PIX + 1;
-				end loop;
-			end if; 
-			
+						SPR_LINE_RENDER_ADDR(i) <= std_logic_vector(unsigned(SPR_LINE_RENDER_ADDR(i)) + 1);
+						SPR_TILE_PIX := SPR_TILE_PIX + 1;
+					end loop;
+					if SPR_TILE_PIX = 0 then
+						RENDER_STATE := 0;
+					end if;
+			end case;
+
 			if DCK_CE = '1' then
 				if TILE_CNT = HDS_END_POS and DOT_CNT = 7 then
 					SPR_OUT_X <= (others=>'0');
@@ -1058,43 +1094,44 @@ begin
 				elsif (TILE_CNT = HDISP_END_POS and DOT_CNT = 7) or (DOT_CNT = 7 and TILE_CNT = 0 and DISP_BREAK_LATCH = '1') then
 					SPR_LINE_CLR <= '0';
 				end if;
-				
+
 				if SPR_LINE_CLR = '1' then
-					SPR_TILE_PIX_SET(to_integer(SPR_OUT_X)) <= '0';
-					SPR_TILE_SPR0_SET(to_integer(SPR_OUT_X)) <= '0';
 					SPR_TILE_FRAME(to_integer(SPR_OUT_X)) <= '0';
 					SPR_OUT_X <= SPR_OUT_X + 1;
 				end if;
 			end if;
-			
-			if CS_N = '0' and RD_N = '0' and CPU_CE = '1' and A(1) = '0' and (BYTEWORD = '0' or A(0) = '0') then
+
+			if A = "00" and CS_N = '0' and RD_N = '0' and CPU_CE = '1' then
 				IRQ_COL <= '0';
 			end if; 
 		end if;
 	end process;
+
+	SPR_LINE_ADDR(0) <= std_logic_vector(SPR_OUT_X(9 downto 1)) when SPR_LINE_CLR = '1' else SPR_LINE_RENDER_ADDR(0);
+	SPR_LINE_ADDR(1) <= std_logic_vector(SPR_OUT_X(9 downto 1)) when SPR_LINE_CLR = '1' else SPR_LINE_RENDER_ADDR(1);
 	
-	SPR_LINE_BUF0 : entity work.dpram generic map (9,9)
+	SPR_LINE_BUF0 : entity work.dpram generic map (9,10)
 	port map(
 		clock		=> CLK,
 
-		address_a=> SPR_LINE_ADDR(0),
+		address_a=> SPR_LINE_WR_ADDR(0),
 		data_a	=> SPR_LINE_D(0),
 		wren_a	=> SPR_LINE_WE(0),
 
-		address_b=> std_logic_vector(SPR_OUT_X(9 downto 1)),
+		address_b=> SPR_LINE_ADDR(0),
 		wren_b	=> SPR_LINE_CLR and DCK_CE and not SPR_OUT_X(0),
 		q_b		=> SPR_LINE_Q(0)
 	);
 	
-	SPR_LINE_BUF1 : entity work.dpram generic map (9,9)
+	SPR_LINE_BUF1 : entity work.dpram generic map (9,10)
 	port map(
 		clock		=> CLK,
 
-		address_a=> SPR_LINE_ADDR(1),
+		address_a=> SPR_LINE_WR_ADDR(1),
 		data_a	=> SPR_LINE_D(1),
 		wren_a	=> SPR_LINE_WE(1),
 
-		address_b=> std_logic_vector(SPR_OUT_X(9 downto 1)),
+		address_b=> SPR_LINE_ADDR(1),
 		wren_b	=> SPR_LINE_CLR and DCK_CE and SPR_OUT_X(0),
 		q_b		=> SPR_LINE_Q(1)
 	);
@@ -1128,7 +1165,7 @@ begin
 										BG_SR2(to_integer(PX(3 downto 0))) & 
 										BG_SR1(to_integer(PX(3 downto 0))) & 
 										BG_SR0(to_integer(PX(3 downto 0)));
-					SPR_COLOR(7) <= SPR_LINE_Q(to_integer(SPR_OUT_X(0 downto 0)));
+					SPR_COLOR(7) <= SPR_LINE_Q(to_integer(SPR_OUT_X(0 downto 0)))(8 downto 0);
 					DISP(7) <= not BURST;
 					BORD(7) <= '0';
 					
@@ -1208,118 +1245,85 @@ begin
 			BYRH_SET <= '0';
 			VDISP_OLD <= '0';
 		elsif rising_edge(CLK) then
-			IO_BYRL_WR <= '0';
-			IO_BYRH_WR <= '0';
 			if CS_N = '0' and WR_N = '0' and CPU_CE = '1' then
-				case A(1) is
-					when '0' =>
-						if (BYTEWORD = '0' or A(0) = '0') then		-- if 16-bit access or 8-bit access to "00"
-							AR <= DI(4 downto 0);
-						end if;
+				case A is
+					when "00" =>
+						AR <= DI(4 downto 0);
 						
-					when '1' =>
+					when "10" =>
 						case AR is
 							when "00000" =>
-								if BYTEWORD = '0' then
-									REGS(0)(15 downto 0) <= DI(15 downto 0);
-								elsif A(0) = '0' then
-									REGS(0)(7 downto 0) <= DI(7 downto 0);
-								else
-									REGS(0)(15 downto 8) <= DI(7 downto 0);
-								end if;
+								REGS(0)(7 downto 0) <= DI;
 							when "00001" =>
 								if CPU_BUSY = '0' then
-									if BYTEWORD = '0' then
-										REGS(1)(15 downto 0) <= DI(15 downto 0);
-										CPURD_PEND <= '1';
-										CPU_BUSY <= '1';
-									elsif A(0) = '0' then
-										REGS(1)(7 downto 0) <= DI(7 downto 0);
-									else
-										REGS(1)(15 downto 8) <= DI(7 downto 0);
-										CPURD_PEND <= '1';
-										CPU_BUSY <= '1';
-									end if;
+									REGS(1)(7 downto 0) <= DI;
 								end if;
 							when "00010" =>
 								if CPU_BUSY = '0' then
-									if BYTEWORD = '0' then
-										REGS(2)(15 downto 0) <= DI(15 downto 0);
-										CPUWR_PEND <= '1';
-										CPU_BUSY <= '1';
-									elsif A(0) = '0' then
-										REGS(2)(7 downto 0) <= DI(7 downto 0);
-									else
-										REGS(2)(15 downto 8) <= DI(7 downto 0);
-										CPUWR_PEND <= '1';
-										CPU_BUSY <= '1';
-									end if;
+									REGS(2)(7 downto 0) <= DI;
 								end if;
 							when "01000" =>
-								if BYTEWORD = '0' then
-									IO_BYRL_WR <= '1';
-									IO_BYRH_WR <= '1';
-								elsif A(0) = '0' then
-									IO_BYRL_WR <= '1';
-								else
-									IO_BYRH_WR <= '1';
-								end if;
-							when "10010" =>
-								if (BYTEWORD = '0' or A(0) = '1') then	-- if 16-bit access or 8-bit access to "11"
-									DMA_PEND <= '1';
-								end if;
-							when "10011" =>
-								if (BYTEWORD = '0' or A(0) = '1') then	-- if 16-bit access or 8-bit access to "11"
-									DMAS_PEND <= '1';
-								end if;
+								IO_BYRL_SET <= '1';
 							when others => null;
 						end case;
 						if AR >= "00011" then
-							if BYTEWORD = '0' then
-								REGS(to_integer(unsigned(AR)))(15 downto 0) <= DI(15 downto 0);
-							elsif A(0) = '0' then
-								REGS(to_integer(unsigned(AR)))(7 downto 0) <= DI(7 downto 0);
-							else
-								REGS(to_integer(unsigned(AR)))(15 downto 8) <= DI(7 downto 0);
-							end if;
+							REGS(to_integer(unsigned(AR)))(7 downto 0) <= DI;
+						end if;
+						
+					when "11" =>
+						case AR is
+							when "00000" =>
+								REGS(0)(15 downto 8) <= DI;
+							when "00001" =>
+								if CPU_BUSY = '0' then
+									REGS(1)(15 downto 8) <= DI;
+									CPURD_PEND <= '1';
+									CPU_BUSY <= '1';
+								end if;
+							when "00010" =>
+								if CPU_BUSY = '0' then
+									REGS(2)(15 downto 8) <= DI;
+									CPUWR_PEND <= '1';
+									CPU_BUSY <= '1';
+								end if;
+							when "01000" =>
+								IO_BYRH_SET <= '1';
+							when "10010" =>
+								DMA_PEND <= '1';
+							when "10011" =>
+								DMAS_PEND <= '1';
+							when others => null;
+						end case;
+						if AR >= "00011" then
+							REGS(to_integer(unsigned(AR)))(15 downto 8) <= DI;
 						end if;
 						
 					when others => null;
 				end case;
 			elsif CS_N = '0' and RD_N = '0' and CPU_CE = '1' then
-				case A(1) is
-					when '0' =>
-						if (BYTEWORD = '0' or A(0) = '0') then		-- if 16-bit access or 8-bit access to "00"
-							if SR_LATCH(5) = '1' then
-								IRQ_VBL <= '0';	
-							end if;
-							if SR_LATCH(4) = '1' then
-								IRQ_DMA <= '0';
-							end if;
-							if SR_LATCH(3) = '1' then
-								IRQ_DMAS <= '0';
-							end if;
-							if SR_LATCH(2) = '1' then
-								IRQ_RCR <= '0';
-							end if;
+				case A is
+					when "00" =>
+						if SR_LATCH(5) = '1' then
+							IRQ_VBL <= '0';	
 						end if;
-					when '1' =>
-						if (BYTEWORD = '0' or A(0) = '1') then		-- if 16-bit access or 8-bit access to "11"
-							if AR = "0" & x"2" then
-								CPURD_PEND <= '1';
-								CPU_BUSY <= '1';						
-							end if;
+						if SR_LATCH(4) = '1' then
+							IRQ_DMA <= '0';
+						end if;
+						if SR_LATCH(3) = '1' then
+							IRQ_DMAS <= '0';
+						end if;
+						if SR_LATCH(2) = '1' then
+							IRQ_RCR <= '0';
+						end if;
+					when "10" =>
+					when "11" =>
+						if AR = "0" & x"2" then
+							CPURD_PEND <= '1';
+							CPU_BUSY <= '1';						
 						end if;
 					when others => null;
 				end case;
 			end if; 
-			
-			if IO_BYRL_WR = '1' then
-				IO_BYRL_SET <= '1';
-			end if; 
-			if IO_BYRH_WR = '1' then
-				IO_BYRH_SET <= '1';
-			end if;
 			
 			if DCK_CE = '1' then
 				if DOT_CNT(0) = '1' then
@@ -1430,29 +1434,20 @@ begin
 					IRQ_RCR <= '1';
 				end if;
 				
-				if TILE_CNT = HDS_END_POS - 3 and DOT_CNT = 7 then
-					BXR_SET <= '1';
-				else 
-					BXR_SET <= '0';
-				end if; 
-				
-				if TILE_CNT = HDS_END_POS - 3 and DOT_CNT = 7 then
-					BYRL_SET <= '0';
-					BYRH_SET <= '0';
-				end if;
-			end if;
-				
-			if DCK_CE_F = '1' then
 				--sync BYRx latches to dot clock
 				if IO_BYRL_SET = '1' then
 					IO_BYRL_SET <= '0';
 					BYRL_SET <= '1';
-				end if; 
-				
+				end if;
 				if IO_BYRH_SET = '1' then
 					IO_BYRH_SET <= '0';
 					BYRH_SET <= '1';
 				end if;
+				
+				if TILE_CNT = HDS_END_POS - 3 and DOT_CNT = 7 then
+					BYRL_SET <= '0';
+					BYRH_SET <= '0';
+				end if; 
 			end if;
 		end if;
 	end process;
@@ -1470,17 +1465,16 @@ begin
 		end if;
 	end process;
 
-	process(A, BYTEWORD, SR_LATCH, VRR)
+	process(A, SR_LATCH, VRR)
 	begin
-		DO <= x"0000";
-		case A(1) is
-			when '0' =>
-				DO <= "000000000" & SR_LATCH;
-			when '1' =>
-				DO <= VRR(15 downto 0);
-				if (BYTEWORD = '1' and A(0) = '1') then
-					DO <= "00000000"  & VRR(15 downto 8);
-				end if;
+		DO <= x"00";
+		case A is
+			when "00" =>
+				DO <= "0" & SR_LATCH;
+			when "10" =>
+				DO <= VRR(7 downto 0);
+			when "11" =>
+				DO <= VRR(15 downto 8);
 			when others => null;
 		end case;
 	end process;
@@ -1493,6 +1487,7 @@ begin
 	begin
 		RAM_DO <= x"0000";
 		RAM_WE <= '0';
+		RAM_RD <= '1';
 		case SLOT is
 			when BAT | CG0 | CG1 =>
 				RAM_A <= BG_RAM_ADDR;
@@ -1507,16 +1502,19 @@ begin
 					else
 						RAM_A <= DESR;
 						RAM_DO <= DMA_BUF;
-						RAM_WE <= DCK_CE;
+						RAM_WE <= '1';
+						RAM_RD <= '0';
 					end if;
 				elsif CPUWR_EXEC = '1' then
 					RAM_A <= CPU_VRAM_ADDR;
 					RAM_DO <= CPU_VRAM_DATA;
-					RAM_WE <= DCK_CE;
+					RAM_WE <= '1';
+					RAM_RD <= '0';
 				else
 					RAM_A <= CPU_VRAM_ADDR;
 				end if; 
 			when others =>
+				RAM_RD <= '0';
 				RAM_A <= x"0000";
 		end case;
 	end process;
