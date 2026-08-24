@@ -23,6 +23,11 @@
 -- to read-first, so it is not left to inference here -- there is an explicit
 -- bypass below that forces the correct answer whatever the primitive does.
 --
+-- Which turned out to matter twice. Gowin's DPB and DPX9B **reject** the
+-- write-first primitive mode outright (PA2122, build 5), so the memory is
+-- described as NO-CHANGE and the bypass supplies write-first behaviour on the
+-- output. Same result at the ports, a mode every primitive supports.
+--
 -- Getting it wrong would not fail loudly. It would look like occasional wrong
 -- pixels or a sprite fetching stale data, which is exactly the kind of fault
 -- that costs days.
@@ -147,10 +152,21 @@ begin
     begin
         if rising_edge(clock) then
             if enable_a = '1' then
+                -- NO-CHANGE, not write-first. The obvious description --
+                -- write, then read the same address in the same cycle --
+                -- asks the primitive for WRITE_MODE1 = 2'b10, which Gowin's
+                -- DPB and DPX9B reject outright (PA2122, build 5).
+                --
+                -- It is also unnecessary. The bypass below already returns the
+                -- written data on the output during a write, so the memory
+                -- itself never needs to. This shape asks for WRITE_MODE1 =
+                -- 2'b00, which every primitive supports, and q0 is simply
+                -- not used on a write cycle.
                 if we_a = '1' then
                     ram(to_integer(unsigned(address_a))) := data_a;
+                else
+                    q0 <= ram(to_integer(unsigned(address_a)));
                 end if;
-                q0 <= ram(to_integer(unsigned(address_a)));
 
                 -- Forcing write-first rather than trusting the primitive:
                 -- remember what was written and mux it over the read below.
@@ -164,10 +180,21 @@ begin
     begin
         if rising_edge(clock) then
             if enable_b = '1' then
+                -- NO-CHANGE, not write-first. The obvious description --
+                -- write, then read the same address in the same cycle --
+                -- asks the primitive for WRITE_MODE1 = 2'b10, which Gowin's
+                -- DPB and DPX9B reject outright (PA2122, build 5).
+                --
+                -- It is also unnecessary. The bypass below already returns the
+                -- written data on the output during a write, so the memory
+                -- itself never needs to. This shape asks for WRITE_MODE1 =
+                -- 2'b00, which every primitive supports, and q1 is simply
+                -- not used on a write cycle.
                 if we_b = '1' then
                     ram(to_integer(unsigned(address_b))) := data_b;
+                else
+                    q1 <= ram(to_integer(unsigned(address_b)));
                 end if;
-                q1 <= ram(to_integer(unsigned(address_b)));
 
                 bypass_b <= we_b;
                 held_b   <= data_b;
