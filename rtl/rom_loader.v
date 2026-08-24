@@ -35,7 +35,11 @@ module rom_loader #(
     // so a board can hold both without either caring.
     parameter [23:0] FLASH_BASE = 24'h400000,
     parameter [23:0] ROM_BYTES  = 24'h040000,   // 256 KB
-    parameter [22:0] SDRAM_BASE = 23'h000000    // bank 0; VRAM is bank 3
+    parameter [22:0] SDRAM_BASE = 23'h000000,   // bank 0; VRAM is bank 3
+
+    // First byte of the ROM image, for the sanity check on rom_ok.
+    // R-Type II (Hong Kong) starts 62 c2 80 01 62 64 ...
+    parameter [7:0]  FIRST_BYTE = 8'h62
 ) (
     input  wire        clk,
     input  wire        rstn,
@@ -62,7 +66,19 @@ module rom_loader #(
 
     // Held high until the ROM is in SDRAM. Drives the core's reset, so the
     // CPU never sees an empty memory.
-    output reg         loading
+    output reg         loading,
+
+    // Did the flash actually return the ROM?
+    //
+    // Nothing else here checks. If the SPI pins are misconfigured the reader
+    // happily copies 256 KB of 0x00 or 0xFF into SDRAM, `loading` drops on
+    // schedule, and the CPU executes garbage -- a failure that looks exactly
+    // like a working loader feeding a broken core.
+    //
+    // So the first byte is compared against a known value from the ROM image.
+    // One byte is not a checksum, but it distinguishes "read real data" from
+    // "read nothing", which is the distinction that matters here.
+    output reg         rom_ok
 );
 
 wire [7:0]  fl_dout;
@@ -110,6 +126,7 @@ always @(posedge clk or negedge rstn) begin
         ram_din   <= 8'd0;
         rom_rdy   <= 1'b0;
         rom_do    <= 8'd0;
+        rom_ok    <= 1'b0;
     end else begin
         case (state)
 
@@ -129,6 +146,9 @@ always @(posedge clk or negedge rstn) begin
                 hold_byte <= fl_dout;
                 hold_addr <= SDRAM_BASE + fl_index[22:0];
                 state     <= S_WRITE;
+                // Prove the flash is really being read, not just clocked.
+                if (fl_index == 24'd0 && fl_dout == FIRST_BYTE)
+                    rom_ok <= 1'b1;
             end else if (fl_done) begin
                 loading <= 1'b0;
                 state   <= S_RUN;

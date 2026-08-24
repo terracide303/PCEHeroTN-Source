@@ -152,9 +152,12 @@ pce_top pce (
     .ROM_RDY          (rom_rdy),   // low stalls the CPU while a byte is fetched
     .ROM_A            (o_rom_a),
     .ROM_DO           (rom_do),
-    // Declared but never read -- grepped both pce_top variants, it appears
-    // only in the port list. Tied to something plausible rather than left
-    // to look meaningful.
+    // 0x04 selects 256 KB, and the core uses it to MIRROR the HuCard across
+    // the CPU's 2 MB space -- see pce_top_extram.vhd's `rom_sz` decode. An
+    // earlier comment here claimed this port was unused; that was wrong, the
+    // usage is lowercase and a case-sensitive grep missed it. It matters: the
+    // reset vector sits at the top of the address space, so without the
+    // mirroring the very first fetch would land outside the ROM.
     .ROM_SZ           (8'd4),
     .ROM_POP          (1'd0),
     .ROM_CLKEN        (o_rom_clken),
@@ -256,7 +259,7 @@ wire [22:0] ram_addr;
 wire [7:0]  ram_din;
 wire        ram_req, ram_write;
 wire [7:0]  rom_do;
-wire        rom_rdy, loading;
+wire        rom_rdy, loading, rom_ok;
 
 // The loader owns memory_ctrl's CPU port: first to copy the HuCard from flash
 // into SDRAM, then to serve the CPU's fetches from it. Serial rather than
@@ -279,7 +282,8 @@ rom_loader loader (
     .rom_rd     (o_rom_rd),
     .rom_do     (rom_do),
     .rom_rdy    (rom_rdy),
-    .loading    (loading)
+    .loading    (loading),
+    .rom_ok     (rom_ok)
 );
 
 memory_ctrl memory (
@@ -406,7 +410,7 @@ ELVDS_OBUF tmds_bufds [3:0] (
 //   from USB-C | signal | meaning
 //   -----------|--------|--------------------------------------------------
 //        0     | led[5] | loading the ROM from flash (should go out)
-//        1     | led[4] | PLLs locked
+//        1     | led[4] | ROM's first byte matched -- flash really read
 //        2     | led[3] | out of reset
 //        3     | led[2] | source frame tick, from the VDC's vertical blank,
 //              |        | divided so it is countable by eye
@@ -444,7 +448,7 @@ assign led[0] = ~hdmi_tick;
 assign led[1] = ~src_tick;
 assign led[2] = ~src_div[3];
 assign led[3] = ~reset_n;
-assign led[4] = ~pll_locked;
+assign led[4] = ~rom_ok;
 assign led[5] = ~loading;
 
 endmodule
