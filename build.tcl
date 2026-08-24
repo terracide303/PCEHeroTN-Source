@@ -18,6 +18,7 @@ add_file rtl/pcehero_top.v
 add_file rtl/clocks.v
 add_file rtl/init_pkg.vhd  ;# generated -- tools/hex2vhdl.py
 add_file rtl/dpram.vhd
+add_file rtl/dprom.vhd     ;# read-only, for the 24-bit volume table
 add_file rtl/pce_top.vhd
 add_file rtl/huc6270.vhd   ;# overrides source/mister -- Gowin case-expression fix
 add_file rtl/psg.vhd       ;# overrides source/mister -- LFO xor width

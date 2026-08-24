@@ -1,0 +1,93 @@
+--
+-- dprom.vhd - a synchronous ROM, for the PSG volume table.
+--
+-- Added 2026-08-24 in response to the third build (docs/BUILD_NOTES.md):
+--
+--     ERROR (IF0008): The number(98304) of LUT4 used to infer "ram" exceeds
+--     the resource limit(20736)
+--
+-- 98304 is 4096 x 24 -- the volume table, `VT` in psg.vhd. Gowin declined to
+-- map it to block RAM and built it out of LUTs instead, at roughly 4.7x the
+-- whole chip's LUT budget.
+--
+-- Why that instance and no other: **24 bits is wider than a Gowin BSRAM port
+-- in true-dual-port mode**, which tops out at 18. Every other dpram in the
+-- core is 16 bits or narrower (VRAM 16, work RAM 8, palette 9, SAT 16, sprite
+-- line buffers 9) and fits. VT is the only one over.
+--
+-- And it does not need true dual port. Its port map wires `address_a` and
+-- `q_a` and nothing else -- no writes on either port. It is a ROM that was
+-- being built as a bidirectional dual-port RAM, complete with the write-first
+-- bypass logic in dpram.vhd that it can never use.
+--
+-- So this is a plain single-port synchronous ROM. Single-port BSRAM supports
+-- wider words than the dual-port modes, and a constant array with a registered
+-- read is the template every tool recognises.
+--
+-- Init data comes from rtl/init_pkg.vhd, same as dpram, and for the same
+-- reason -- see that file's header.
+--
+-- UNTESTED. No Gowin build has been run.
+--
+
+library ieee;
+use ieee.std_logic_1164.all;
+use ieee.numeric_std.all;
+
+library work;
+use work.pce_init_pkg.all;
+
+entity dprom is
+    generic (
+        addr_width    : integer := 12;
+        data_width    : integer := 24;
+        mem_init_file : string  := " "
+    );
+    port (
+        clock   : in  std_logic;
+        address : in  std_logic_vector(addr_width-1 downto 0);
+        enable  : in  std_logic := '1';
+        q       : out std_logic_vector(data_width-1 downto 0)
+    );
+end entity;
+
+architecture rtl of dprom is
+
+    type rom_t is array (0 to 2**addr_width - 1)
+        of std_logic_vector(data_width-1 downto 0);
+
+    function init_rom return rom_t is
+        variable r : rom_t := (others => (others => '0'));
+    begin
+        if mem_init_file = "HUC6280/voltab.mif" then
+            for i in INIT_VOLTAB'range loop
+                if i <= r'high then
+                    r(i) := INIT_VOLTAB(i)(data_width-1 downto 0);
+                end if;
+            end loop;
+        elsif mem_init_file = "huc6260_palette_init.mif" then
+            for i in INIT_PALETTE'range loop
+                if i <= r'high then
+                    r(i) := INIT_PALETTE(i)(data_width-1 downto 0);
+                end if;
+            end loop;
+        end if;
+        return r;
+    end function;
+
+    -- A constant, not a signal: nothing writes it, and this is the clearest
+    -- statement to the tools that it is read-only.
+    constant rom : rom_t := init_rom;
+
+begin
+
+    process (clock)
+    begin
+        if rising_edge(clock) then
+            if enable = '1' then
+                q <= rom(to_integer(unsigned(address)));
+            end if;
+        end if;
+    end process;
+
+end architecture;

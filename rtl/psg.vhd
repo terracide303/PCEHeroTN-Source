@@ -1,7 +1,15 @@
 --
 -- psg.vhd - PCEHeroTN's copy, modified from source/mister/HUC6280/psg.vhd
 --
--- ONE change, forced by GowinSynthesis. See docs/BUILD_NOTES.md, 2026-08-24.
+-- TWO changes, both forced by GowinSynthesis. See docs/BUILD_NOTES.md.
+--
+-- The second, added after the third build: the VT volume table now uses
+-- rtl/dprom.vhd instead of dpram. It is read-only -- the instantiation wires
+-- only address_a and q_a -- and at 24 bits it is wider than a Gowin BSRAM port
+-- in true-dual-port mode, so it failed to infer and was built from 98304 LUT4s.
+-- Every other dpram in the core is 16 bits or narrower and is unaffected.
+--
+-- The first:
 --
 --     ERROR (EX4718): Operator "xor" has arguments of unequal lengths
 --     DATA := CH(1).WF_DATA(conv_integer(CH(1).WF_ADDR)) xor "1000";
@@ -342,11 +350,18 @@ begin
 end process;
 
 -- Channels mixing
-VT : entity work.dpram generic map (12,24,"HUC6280/voltab.mif")
+-- Was `entity work.dpram generic map (12,24,...)`. Changed for PCEHeroTN:
+-- 24 bits is wider than a Gowin BSRAM port in true-dual-port mode, so that
+-- instance would not infer as block RAM and was built from 98304 LUT4s --
+-- about 4.7x the whole chip. See rtl/dprom.vhd and docs/BUILD_NOTES.md.
+--
+-- Nothing is lost: this instance only ever wired address_a and q_a. It is a
+-- ROM, and dprom is a ROM.
+VT : entity work.dprom generic map (12,24,"HUC6280/voltab.mif")
 port map (
 	clock		=> CLK,
-	address_a=> VT_ADDR,
-	q_a		=> VT_DATA
+	address	=> VT_ADDR,
+	q			=> VT_DATA
 );
 
 process( CLK )
