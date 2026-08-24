@@ -24,6 +24,12 @@
 -- Together, 459 Kbit saved, which is what brings the design inside the chip
 -- at all: ~1,250,800 bits as-is against 847,872 available.
 --
+-- A fourth change, structural rather than about size: the CD unit and the
+-- Arcade Card were instantiated UNCONDITIONALLY upstream, so building without
+-- them was impossible -- and rtl/cd/ uses Altera scfifo, which does not port.
+-- Both are now inside `generate` on a WITH_CD generic, defaulting to 0, with
+-- tie-offs for the signals the address decode and CPU data mux still read.
+--
 -- UNTESTED. No Gowin build has been run.
 --
 library IEEE;
@@ -35,7 +41,12 @@ use IEEE.STD_LOGIC_TEXTIO.all;
 entity pce_top is
 	generic (
 		-- 1 here, not 0: see the header. Drops the cheat engine and SuperGrafx.
-		LITE : integer := 1
+		LITE : integer := 1;
+		-- 0 excludes the CD unit and the Arcade Card entirely. Both were
+		-- instantiated unconditionally upstream, which would drag rtl/cd/ into
+		-- the build -- and those files use Altera scfifo, which does not port.
+		-- CD is phase 3; see docs/PLAN.md.
+		WITH_CD : integer := 0
 	);
 	port(
 		RESET			: in  std_logic;
@@ -666,6 +677,7 @@ BRM_DI <= CPU_DO;
 BRM_WE <= CPU_CE and not CPU_BRM_SEL_N and not CPU_WR_N;
 
 
+generate_CD: if (WITH_CD /= 0) generate begin
 CD : entity work.cd
 port map(
 	CLK 			=> CLK,
@@ -709,12 +721,34 @@ port map(
 	CD_SR			=> CDDA_SR,
 	AD_S			=> ADPCM_S
 );
+end generate;
+
+-- Tie-offs for WITH_CD = 0. These are not all "unused outputs": CD_SEL_N,
+-- CD_RAM_CS_N, CD_IRQ_N, CD_BRAM_EN and CD_DO are read by the address decode
+-- and the CPU data mux above, so they need SAFE values, not X.
+generate_NOCD: if (WITH_CD = 0) generate begin
+	CD_DO        <= (others => '0');
+	CD_SEL_N     <= '1';                  -- never selected
+	CD_IRQ_N     <= '1';                  -- never interrupting
+	CD_RAM_CS_N  <= '1';
+	CD_BRAM_EN   <= '0';
+	CD_COMM      <= (others => '0');
+	CD_COMM_SEND <= '0';
+	CD_DOUT      <= (others => '0');
+	CD_DOUT_SEND <= '0';
+	CD_DATA_END  <= '0';
+	CD_RESET     <= '0';
+	CDDA_SL      <= (others => '0');
+	CDDA_SR      <= (others => '0');
+	ADPCM_S      <= (others => '0');
+end generate;
 
 CD_RAM_A  <= '0' & AC_RAM_A when AC_RAM_CS_N = '0' else "1000" & CPU_A(17 downto 0);
 CD_RAM_DO <= CPU_DO;
 CD_RAM_RD <= CPU_PRE_RD and not (CD_RAM_CS_N and AC_RAM_CS_N);
 CD_RAM_WR <= CPU_PRE_WR and not (CD_RAM_CS_N and AC_RAM_CS_N);
 
+generate_AC: if (WITH_CD /= 0) generate begin
 AC : ARCADE_CARD
 port map(
 	CLK     => CLK,
@@ -731,6 +765,15 @@ port map(
 	RAM_CS_N=> AC_RAM_CS_N,
 	RAM_A   => AC_RAM_A
 );
+end generate;
+
+-- Same again: AC_SEL_N and AC_RAM_CS_N feed the decode, AC_DO the data mux.
+generate_NOAC: if (WITH_CD = 0) generate begin
+	AC_DO       <= (others => '0');
+	AC_SEL_N    <= '1';
+	AC_RAM_CS_N <= '1';
+	AC_RAM_A    <= (others => '0');
+end generate;
 
 PSG_SR <= signed(PCE_SR(23 downto 8));
 PSG_SL <= signed(PCE_SL(23 downto 8));

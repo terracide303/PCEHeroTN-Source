@@ -1,0 +1,23 @@
+// PCEHeroTN pin constraints - Tang Nano 20K (GW2AR-18C QN88)
+//
+// Phase 0 step 6 only: a clock and six LEDs. No HDMI, SDRAM, SD or companion
+// pins yet -- this build has no features, it exists to produce utilisation and
+// timing numbers. Pin numbers taken from MSXHeroTN's tang9k.cst and
+// CoreSwitch's coreswitch.cst, both working on this board.
+
+IO_LOC "ex_clk_27m" 4;
+IO_PORT "ex_clk_27m" IO_TYPE=LVCMOS33;
+
+// LEDs, active low. Nearest the USB-C connector is led[5].
+IO_LOC  "led[0]" 20;
+IO_PORT "led[0]" IO_TYPE=LVCMOS33;
+IO_LOC  "led[1]" 19;
+IO_PORT "led[1]" IO_TYPE=LVCMOS33;
+IO_LOC  "led[2]" 18;
+IO_PORT "led[2]" IO_TYPE=LVCMOS33;
+IO_LOC  "led[3]" 17;
+IO_PORT "led[3]" IO_TYPE=LVCMOS33;
+IO_LOC  "led[4]" 16;
+IO_PORT "led[4]" IO_TYPE=LVCMOS33;
+IO_LOC  "led[5]" 15;
+IO_PORT "led[5]" IO_TYPE=LVCMOS33;
