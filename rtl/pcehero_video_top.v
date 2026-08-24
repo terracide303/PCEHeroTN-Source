@@ -276,7 +276,8 @@ ELVDS_OBUF tmds_bufds [3:0] (
 //        0     | led[5] | unused
 //        1     | led[4] | PLLs locked
 //        2     | led[3] | out of reset
-//        3     | led[2] | resync fired recently -- should settle and stop
+//        3     | led[2] | source frame tick, from the VDC's vertical blank,
+//              |        | divided so it is countable by eye
 //        4     | led[1] | the VDC's own vertical blanking -- CORE IS SCANNING
 //        5     | led[0] | HDMI frame tick, ~60 Hz
 //
@@ -292,19 +293,24 @@ end
 
 reg src_tick = 0, svbl_d = 0;
 always @(posedge clk_sys) begin
-    svbl_d <= o_video_vbl;
     if (o_video_vbl && !svbl_d) src_tick <= ~src_tick;
 end
 
-reg [21:0] resync_hold = 0;
-always @(posedge clk_pixel) begin
-    if (hdmi_resync)        resync_hold <= 22'h3FFFFF;
-    else if (|resync_hold)  resync_hold <= resync_hold - 1'b1;
+// The resync is disabled (see pce_video.v's RESYNC parameter -- enabling it
+// held the HDMI generator in reset and blanked the screen). So this LED now
+// reports something useful instead: the source frame rate, divided by 16 so a
+// 60 Hz source blinks at a countable ~4 Hz. If it is much faster or slower
+// than the HDMI tick, the VDC is not running at 60 Hz -- which is exactly why
+// the resync could not be used.
+reg [3:0] src_div = 0;
+always @(posedge clk_sys) begin
+    svbl_d <= o_video_vbl;
+    if (o_video_vbl && !svbl_d) src_div <= src_div + 1'b1;
 end
 
 assign led[0] = ~hdmi_tick;
 assign led[1] = ~src_tick;
-assign led[2] = ~(|resync_hold);
+assign led[2] = ~src_div[3];
 assign led[3] = ~reset_n;
 assign led[4] = ~pll_locked;
 assign led[5] = 1'b1;

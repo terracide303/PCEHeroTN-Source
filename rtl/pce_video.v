@@ -13,10 +13,18 @@
 // 15.7 kHz and 480p's is 31.5 kHz, so each source line is displayed twice and
 // 240 lines become 480. Vertical scaling is free.
 //
-// (2) is copied from MSXHeroTN's v9958_top, which drives this same HDMI
-// library on this same board: compare the source's own position against the
-// library's cx/cy at frame start, and if they disagree, pulse the library's
-// reset to snap them back together. Cheap, and self-correcting every frame.
+// (2) was copied from MSXHeroTN's v9958_top -- compare the source's position
+// against the library's cx/cy at frame start and pulse the library's reset if
+// they disagree -- and **it is now off by default, because it broke the
+// picture entirely.**
+//
+// MSXHeroTN can do that because its VDP is built to match 480p. Ours is not,
+// yet: with the VDC unprogrammed its frame rate is whatever its reset defaults
+// give, the two never agree, the resync fires every frame, and the HDMI
+// counters restart mid-frame so the sink never locks. Black screen, no bars.
+//
+// Free-running costs tearing. Resyncing to a source that does not match the
+// sink costs the entire signal. See the RESYNC parameter.
 //
 // Horizontal is 2x as well, so 256 becomes 512, centred in 720 with a black
 // border either side -- pillarboxed, which is what the 4:3 source deserves on
@@ -39,7 +47,24 @@ module pce_video #(
     // Fill the pillarbox with colour bars rather than black. On during
     // bring-up so a blank picture area cannot be mistaken for a dead display
     // path. Turn off once real pictures appear.
-    parameter BORDER_BARS = 1
+    parameter BORDER_BARS = 1,
+
+    // Align the HDMI timing generator to the source by pulsing its reset.
+    // **OFF by default, and that is deliberate.**
+    //
+    // Turning this on cost a build. With the VDC unprogrammed its frame rate
+    // is whatever its reset defaults give -- not 60 Hz -- so the two never
+    // agree, the resync fires every frame, the HDMI counters restart
+    // mid-frame, and the sink never locks. The screen goes black and even the
+    // colour bars disappear.
+    //
+    // Free-running costs tearing, which is a picture. Resyncing against a
+    // source that does not match the sink costs the whole signal.
+    //
+    // Turn it on only once the VDC is programmed by a real ROM and actually
+    // runs at 60 Hz -- and even then, gate it so it fires on a drift rather
+    // than on every frame.
+    parameter RESYNC = 0
 ) (
     // --- source side, PC Engine clock ---------------------------------------
     input  wire        clk_sys,
@@ -166,7 +191,7 @@ always @(posedge clk_pixel) begin
     fs_d    <= fs_sync;
 
     hdmi_resync <= 1'b0;
-    if (fs_sync && !fs_d) begin
+    if (RESYNC != 0 && fs_sync && !fs_d) begin
         if (cx != 10'd0 || cy != 10'd0)
             hdmi_resync <= 1'b1;
     end
