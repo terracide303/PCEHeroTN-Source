@@ -16,13 +16,14 @@ set_device GW2AR-LV18QN88C8/I7 -device_version C
 # --- ours -------------------------------------------------------------------
 add_file rtl/pcehero_top.v
 add_file rtl/clocks.v
+add_file rtl/init_pkg.vhd  ;# generated -- tools/hex2vhdl.py
 add_file rtl/dpram.vhd
 add_file rtl/pce_top.vhd
+add_file rtl/huc6270.vhd   ;# overrides source/mister -- Gowin case-expression fix
 add_file rtl/cd_stub.vhd   ;# HuCard build only -- see the file header
 
 # --- the PC Engine, vendor-neutral VHDL from MiSTer -------------------------
 add_file source/mister/huc6260.vhd
-add_file source/mister/huc6270.vhd
 add_file source/mister/huc6202.vhd
 add_file source/mister/CEGen.vhd
 add_file source/mister/HUC6280/HUC6280.vhd
