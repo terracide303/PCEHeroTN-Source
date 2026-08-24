@@ -1,3 +1,4 @@
 *.fs binary
 *.bin binary
 *.binx binary
+*.sdc text eol=lf
