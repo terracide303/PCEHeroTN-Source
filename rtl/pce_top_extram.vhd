@@ -216,8 +216,15 @@ signal CD_IRQ_N    	: std_logic;
 signal VS_N				: std_logic;
 signal HS_N				: std_logic;
 
-signal PCE_SL			: std_logic_vector(PSG_O_WIDTH-1 downto 0);
-signal PCE_SR			: std_logic_vector(PSG_O_WIDTH-1 downto 0);
+-- 24 bits, not PSG_O_WIDTH. MiSTer's HUC6280 -- the CPU this build uses, see
+-- the header -- has fixed 24-bit AUD_LDATA/AUD_RDATA ports, matching its
+-- 24-bit volume table. MiST's PSG is 16-bit and its top sized these off the
+-- generic, which is the mismatch GowinSynthesis caught (EX4451).
+--
+-- PSG_O_WIDTH still governs the entity's *output* width; only the internal
+-- signal follows the CPU.
+signal PCE_SL			: std_logic_vector(23 downto 0);
+signal PCE_SR			: std_logic_vector(23 downto 0);
 
 signal rombank			: std_logic_vector(1 downto 0);
 
@@ -793,7 +800,12 @@ end generate;
 
 
 -- AMR - output audio at full width
-PSG_SR <= signed(PCE_SR(PSG_O_WIDTH-1 downto 0));
-PSG_SL <= signed(PCE_SL(PSG_O_WIDTH-1 downto 0));
+-- Take the TOP bits, exactly as MiSTer's own pce_top.vhd does:
+--     PSG_SR <= signed(PCE_SR(23 downto 8));
+-- MiST's took the low bits, which is right for its 16-bit PSG and wrong for
+-- this one -- it would output the least significant bits of a 24-bit sample,
+-- i.e. quiet noise instead of the signal.
+PSG_SR <= signed(PCE_SR(23 downto 24-PSG_O_WIDTH));
+PSG_SL <= signed(PCE_SL(23 downto 24-PSG_O_WIDTH));
 
 end rtl;
