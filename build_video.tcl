@@ -49,6 +49,7 @@ add_file source/mister/HUC6280/AddSubBCD.vhd
 add_file source/mister/HUC6280/HUC6280_MC.vhd
 
 add_file pcehero_video.cst
+add_file pcehero.sdc
 
 # hdl-util/hdmi, and the -verilog_std these .sv files need. Both learned from
 # build_hdmi_test.tcl -- without the std they parse as Verilog-2001 and every

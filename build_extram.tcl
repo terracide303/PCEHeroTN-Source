@@ -44,6 +44,7 @@ add_file source/mister/HUC6280/AddSubBCD.vhd
 add_file source/mister/HUC6280/HUC6280_MC.vhd
 
 add_file pcehero.cst
+add_file pcehero.sdc
 
 set_option -synthesis_tool gowinsynthesis
 set_option -output_base_name pcehero_extram_tangnano20k
