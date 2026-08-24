@@ -1,0 +1,303 @@
+//
+// pcehero_video_top.v - phase 1.2: the PC Engine's video on a television.
+//
+// The extram core, with its VDC output routed through rtl/pce_video.v into the
+// HDMI path that phase 1.1 proved on hardware.
+//
+// VRAM is still stubbed at zero -- that is phase 1.3. So the CPU still fetches
+// zeros, never programs the VDC, and the picture area will very likely be
+// black. **That is expected, and it is why the pillarbox shows colour bars**:
+// the bars prove the display path is alive every frame, so a blank centre
+// means "the VDC has nothing to say", not "the screen is broken". Phase 1.1
+// existed to remove exactly that ambiguity and this keeps it removed.
+//
+// What success looks like here: bars down both edges, a stable centre region,
+// and led[0] blinking once per frame. What it does NOT look like is a picture
+// of a game -- there is no ROM yet.
+//
+// UNTESTED. No Gowin build has been run.
+//
+
+module pcehero_video_top (
+    input  wire       ex_clk_27m,
+
+    output wire       tmds_clk_p,
+    output wire       tmds_clk_n,
+    output wire [2:0] tmds_data_p,
+    output wire [2:0] tmds_data_n,
+
+    output wire [5:0] led
+);
+
+wire clk_sys, clk_ram, clk_pixel, clk_pixel_x5, pll_locked;
+
+clocks clocks_inst (
+    .clkin_27m    (ex_clk_27m),
+    .clk_sys      (clk_sys),
+    .clk_ram      (clk_ram),
+    .clk_pixel    (clk_pixel),
+    .clk_pixel_x5 (clk_pixel_x5),
+    .locked       (pll_locked)
+);
+
+// Held in reset until the PLL is up. COLD_RESET drives the sweep that clears
+// VRAM and work RAM, so it must outlast 32K clocks.
+reg [17:0] rst_cnt = 0;
+always @(posedge clk_sys or negedge pll_locked) begin
+    if (!pll_locked) rst_cnt <= 0;
+    else if (!rst_cnt[17]) rst_cnt <= rst_cnt + 1'b1;
+end
+wire reset_n    = rst_cnt[17];
+wire core_reset = ~reset_n;
+wire cold_reset = ~reset_n;
+
+// ---------------------------------------------------------------------------
+wire o_rom_rd;
+wire [21:0] o_rom_a;
+wire o_rom_clken;
+wire [10:0] o_brm_a;
+wire [7:0] o_brm_di;
+wire o_brm_we;
+wire [15:0] o_vram0_a;
+wire [15:0] o_vram0_do;
+wire o_vram0_rd;
+wire o_vram0_we;
+wire [15:0] o_vram1_a;
+wire [15:0] o_vram1_do;
+wire o_vram1_rd;
+wire o_vram1_we;
+wire o_gg_avail;
+wire [1:0] o_joy_out;
+wire [21:0] o_ext_ram_a;
+wire [7:0] o_ext_ram_do;
+wire o_ext_ram_ce;
+wire o_ext_ram_rd;
+wire o_ext_ram_wr;
+wire [16:0] o_adram_a;
+wire [3:0] o_adram_di;
+wire o_adram_we;
+wire o_adram_rd;
+wire [95:0] o_cd_comm;
+wire o_cd_comm_send;
+wire [79:0] o_cd_dout;
+wire o_cd_dout_send;
+wire o_cd_reset;
+wire o_cd_data_end;
+wire o_cd_fifo_halffull;
+wire [15:0] o_cdda_sl;
+wire [15:0] o_cdda_sr;
+wire [15:0] o_adpcm_s;
+wire [15:0] o_psg_sl;
+wire [15:0] o_psg_sr;
+wire [1:0] o_video_dcc;
+wire [2:0] o_video_r;
+wire [2:0] o_video_g;
+wire [2:0] o_video_b;
+wire o_video_bw;
+wire o_video_ce;
+wire o_video_ce_fs;
+wire o_video_vs;
+wire o_video_hs;
+wire o_video_hbl;
+wire o_video_vbl;
+
+pce_top pce (
+.RESET            (core_reset),
+    .COLD_RESET       (cold_reset),
+    .CLK              (clk_sys),
+    .ROM_RD           (o_rom_rd),
+    .ROM_RDY          (1'b1),
+    .ROM_A            (o_rom_a),
+    .ROM_DO           (8'd0),
+    .ROM_SZ           (8'd0),
+    .ROM_POP          (1'd0),
+    .ROM_CLKEN        (o_rom_clken),
+    .BRM_A            (o_brm_a),
+    .BRM_DI           (o_brm_di),
+    .BRM_DO           (8'd0),
+    .BRM_WE           (o_brm_we),
+    .VRAM0_A          (o_vram0_a),
+    .VRAM0_DO         (o_vram0_do),
+    .VRAM0_RD         (o_vram0_rd),
+    .VRAM0_WE         (o_vram0_we),
+    .VRAM0_DI         (16'd0),
+    .VRAM1_A          (o_vram1_a),
+    .VRAM1_DO         (o_vram1_do),
+    .VRAM1_RD         (o_vram1_rd),
+    .VRAM1_WE         (o_vram1_we),
+    .VRAM1_DI         (16'd0),
+    .GG_EN            (1'd0),
+    .GG_CODE          (129'd0),
+    .GG_RESET         (1'd0),
+    .GG_AVAIL         (o_gg_avail),
+    .SP64             (1'd0),
+    .SGX              (1'd0),
+    .JOY_OUT          (o_joy_out),
+    .JOY_IN           (4'b1111),
+    .CD_EN            (1'd0),
+    .EXT_RAM_A        (o_ext_ram_a),
+    .EXT_RAM_DO       (o_ext_ram_do),
+    .EXT_RAM_DI       (8'd0),
+    .EXT_RAM_CE       (o_ext_ram_ce),
+    .EXT_RAM_RD       (o_ext_ram_rd),
+    .EXT_RAM_WR       (o_ext_ram_wr),
+    .AC_EN            (1'd0),
+    .ADRAM_A          (o_adram_a),
+    .ADRAM_DI         (o_adram_di),
+    .ADRAM_DO         (4'd0),
+    .ADRAM_WE         (o_adram_we),
+    .ADRAM_RD         (o_adram_rd),
+    .CD_STAT          (8'd0),
+    .CD_MSG           (8'd0),
+    .CD_STAT_GET      (1'd0),
+    .CD_COMM          (o_cd_comm),
+    .CD_COMM_SEND     (o_cd_comm_send),
+    .CD_DOUT_REQ      (1'd0),
+    .CD_DOUT          (o_cd_dout),
+    .CD_DOUT_SEND     (o_cd_dout_send),
+    .CD_REGION        (1'd0),
+    .CD_RESET         (o_cd_reset),
+    .CD_DATA          (8'd0),
+    .CD_WR            (1'd0),
+    .CD_DATA_END      (o_cd_data_end),
+    .CD_DM            (1'd0),
+    .CD_FIFO_HALFFULL (o_cd_fifo_halffull),
+    .CDDA_SL          (o_cdda_sl),
+    .CDDA_SR          (o_cdda_sr),
+    .ADPCM_S          (o_adpcm_s),
+    .PSG_SL           (o_psg_sl),
+    .PSG_SR           (o_psg_sr),
+    .BG_EN            (1'b1),
+    .SPR_EN           (1'b1),
+    .GRID_EN          (2'd0),
+    .CPU_PAUSE_EN     (1'd0),
+    .BORDER_EN        (1'd0),
+    .ReducedVBL       (1'd0),
+    .VIDEO_DCC        (o_video_dcc),
+    .VIDEO_R          (o_video_r),
+    .VIDEO_G          (o_video_g),
+    .VIDEO_B          (o_video_b),
+    .VIDEO_BW         (o_video_bw),
+    .VIDEO_CE         (o_video_ce),
+    .VIDEO_CE_FS      (o_video_ce_fs),
+    .VIDEO_VS         (o_video_vs),
+    .VIDEO_HS         (o_video_hs),
+    .VIDEO_HBL        (o_video_hbl),
+    .VIDEO_VBL        (o_video_vbl)
+);
+
+// ---------------------------------------------------------------------------
+// video path
+wire [9:0]  cx, cy;
+wire [9:0]  frame_width, frame_height, screen_width, screen_height;
+wire [9:0]  tmds_internal [2:0];
+wire [23:0] rgb;
+wire        hdmi_resync;
+
+pce_video video (
+    .clk_sys     (clk_sys),
+    .video_ce    (o_video_ce),
+    .video_r     (o_video_r),
+    .video_g     (o_video_g),
+    .video_b     (o_video_b),
+    .video_hbl   (o_video_hbl),
+    .video_vbl   (o_video_vbl),
+
+    .clk_pixel   (clk_pixel),
+    .cx          (cx),
+    .cy          (cy),
+    .rgb         (rgb),
+    .hdmi_resync (hdmi_resync)
+);
+
+// Power-on reset for the display side, plus the per-frame resync pulse that
+// keeps the HDMI timing generator aligned to the PC Engine's.
+reg [7:0] vrst_cnt = 0;
+always @(posedge clk_pixel or negedge pll_locked) begin
+    if (!pll_locked)        vrst_cnt <= 0;
+    else if (!vrst_cnt[7])  vrst_cnt <= vrst_cnt + 1'b1;
+end
+wire hdmi_reset = ~vrst_cnt[7] | hdmi_resync;
+
+wire [15:0] audio_sample_word [1:0];
+assign audio_sample_word[0] = 16'd0;
+assign audio_sample_word[1] = 16'd0;
+
+hdmi #(
+    .VIDEO_ID_CODE (2),
+    .DVI_OUTPUT    (1),
+    .VIDEO_REFRESH_RATE (59.94),
+    .IT_CONTENT    (1),
+    .AUDIO_RATE    (48000),
+    .AUDIO_BIT_WIDTH (16),
+    .START_X       (0),
+    .START_Y       (0)
+) hdmi_inst (
+    .clk_pixel_x5      (clk_pixel_x5),
+    .clk_pixel         (clk_pixel),
+    .clk_audio         (1'b0),
+    .reset             (hdmi_reset),
+    .rgb               (rgb),
+    .audio_sample_word (audio_sample_word),
+    .aspect_16_9       (1'b0),
+    .cx                (cx),
+    .cy                (cy),
+    .frame_width       (frame_width),
+    .frame_height      (frame_height),
+    .screen_width      (screen_width),
+    .screen_height     (screen_height),
+    .tmds_internal     (tmds_internal)
+);
+
+wire [2:0] tmds;
+serializer #(.NUM_CHANNELS(3), .VIDEO_RATE(0)) serializer_inst (
+    .clk_pixel     (clk_pixel),
+    .clk_pixel_x5  (clk_pixel_x5),
+    .reset         (~vrst_cnt[7]),
+    .tmds_internal (tmds_internal),
+    .tmds          (tmds),
+    .tmds_clock    ()
+);
+
+ELVDS_OBUF tmds_bufds [3:0] (
+    .I  ({clk_pixel, tmds}),
+    .O  ({tmds_clk_p, tmds_data_p}),
+    .OB ({tmds_clk_n, tmds_data_n})
+);
+
+// ---------------------------------------------------------------------------
+// LEDs, active low, from the USB-C end. Blink rates chosen to be readable by
+// eye -- phase 0's 43 MHz anchor bits only looked dim, which nearly read as a
+// dead core.
+//   0  HDMI frame tick, ~60 Hz
+//   1  the VDC's own vertical blanking is moving -- the core is scanning
+//   2  a resync fired recently (should settle and stop)
+//   3  out of reset
+//   4  PLLs locked
+reg hdmi_tick = 0, vs_d = 0;
+wire vsync = (cy == 10'd0) && (cx == 10'd0);
+always @(posedge clk_pixel) begin
+    vs_d <= vsync;
+    if (vsync && !vs_d) hdmi_tick <= ~hdmi_tick;
+end
+
+reg src_tick = 0, svbl_d = 0;
+always @(posedge clk_sys) begin
+    svbl_d <= o_video_vbl;
+    if (o_video_vbl && !svbl_d) src_tick <= ~src_tick;
+end
+
+reg [21:0] resync_hold = 0;
+always @(posedge clk_pixel) begin
+    if (hdmi_resync)        resync_hold <= 22'h3FFFFF;
+    else if (|resync_hold)  resync_hold <= resync_hold - 1'b1;
+end
+
+assign led[0] = ~hdmi_tick;
+assign led[1] = ~src_tick;
+assign led[2] = ~(|resync_hold);
+assign led[3] = ~reset_n;
+assign led[4] = ~pll_locked;
+assign led[5] = 1'b1;
+
+endmodule
