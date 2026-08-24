@@ -1,0 +1,42 @@
+// PCEHeroTN phase 1.1 - clock, HDMI and LEDs.
+//
+// HDMI pin pairs taken from MSXHeroTN's tang9k.cst, where they are known to
+// work on this board. Note the two-number form: these are true differential
+// pairs, positive and negative, which is what ELVDS_OBUF drives.
+
+IO_LOC "ex_clk_27m" 4;
+IO_PORT "ex_clk_27m" IO_TYPE=LVCMOS33;
+
+IO_LOC "tmds_data_p[0]" 35,36;
+IO_PORT "tmds_data_p[0]" PULL_MODE=NONE DRIVE=4;
+IO_LOC "tmds_data_p[1]" 37,38;
+IO_PORT "tmds_data_p[1]" PULL_MODE=NONE DRIVE=4;
+IO_LOC "tmds_data_p[2]" 39,40;
+IO_PORT "tmds_data_p[2]" PULL_MODE=NONE DRIVE=4;
+IO_LOC "tmds_clk_p" 33,34;
+IO_PORT "tmds_clk_p" PULL_MODE=NONE DRIVE=4;
+
+// LEDs, active low. Position 0 is nearest the USB-C connector.
+IO_LOC  "led[0]" 20;
+IO_PORT "led[0]" IO_TYPE=LVCMOS33;
+IO_LOC  "led[1]" 19;
+IO_PORT "led[1]" IO_TYPE=LVCMOS33;
+IO_LOC  "led[2]" 18;
+IO_PORT "led[2]" IO_TYPE=LVCMOS33;
+IO_LOC  "led[3]" 17;
+IO_PORT "led[3]" IO_TYPE=LVCMOS33;
+IO_LOC  "led[4]" 16;
+IO_PORT "led[4]" IO_TYPE=LVCMOS33;
+IO_LOC  "led[5]" 15;
+IO_PORT "led[5]" IO_TYPE=LVCMOS33;
+
+// Boot flash, where the HuCard lives. -use_mspi_as_gpio 1 in the build script
+// is what makes these reachable. Pins from CoreSwitch's coreswitch.cst.
+IO_LOC  "mspi_cs" 60;
+IO_PORT "mspi_cs" IO_TYPE=LVCMOS33 DRIVE=4;
+IO_LOC  "mspi_sclk" 59;
+IO_PORT "mspi_sclk" IO_TYPE=LVCMOS33 DRIVE=4;
+IO_LOC  "mspi_miso" 62;
+IO_PORT "mspi_miso" IO_TYPE=LVCMOS33;
+IO_LOC  "mspi_mosi" 61;
+IO_PORT "mspi_mosi" IO_TYPE=LVCMOS33 DRIVE=4;

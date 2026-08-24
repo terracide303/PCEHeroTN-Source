@@ -1,0 +1,182 @@
+//
+// rom_loader.v - copy the HuCard from flash into SDRAM, then serve the CPU.
+//
+// Two jobs, one after the other, sharing `memory_ctrl`'s CPU port:
+//
+//   LOADING   read the ROM out of flash and write it into SDRAM. The core is
+//             held in reset throughout.
+//   RUNNING   answer the CPU's ROM_RD with a byte from SDRAM.
+//
+// Sharing the port serially rather than arbitrating is deliberate: the two
+// phases never overlap, so there is no arbiter to get wrong.
+//
+// WHY ROM_RDY IS THE EASY PART
+// ----------------------------
+// pce_top wires ROM_RDY into the CPU's WAIT_N, so holding it low stalls the
+// CPU until the byte arrives. That is the opposite of the VDC's VRAM port,
+// which cannot be stalled at all and had to be phase-aligned instead. Latency
+// here is free, which is why the ROM was always going to be the easy half of
+// the memory work.
+//
+// ADDRESS MAP
+// -----------
+// memory_ctrl takes bank from ram_addr[22:21], and VRAM already lives in
+// bank 3. So the ROM goes at 0x000000 -- bank 0 -- well clear of it.
+//
+// A 256 KB HuCard is addressed by ROM_A[17:0]; the core drives ROM_A[21:0],
+// so larger cards would work unchanged if the flash held them.
+//
+// UNTESTED. No Gowin build has been run.
+//
+
+module rom_loader #(
+    // Where the ROM sits in the Tang's flash. 0x400000 is clear of the
+    // bitstream (below 0x0E0000) and of MSXHeroTN's BIOS pack and settings,
+    // so a board can hold both without either caring.
+    parameter [23:0] FLASH_BASE = 24'h400000,
+    parameter [23:0] ROM_BYTES  = 24'h040000,   // 256 KB
+    parameter [22:0] SDRAM_BASE = 23'h000000    // bank 0; VRAM is bank 3
+) (
+    input  wire        clk,
+    input  wire        rstn,
+
+    // flash
+    output wire        mspi_sclk,
+    output wire        mspi_cs,
+    output wire        mspi_mosi,
+    input  wire        mspi_miso,
+
+    // memory_ctrl's CPU port
+    output reg  [22:0] ram_addr,
+    output reg  [7:0]  ram_din,
+    output reg         ram_req,
+    output reg         ram_write,
+    input  wire [7:0]  ram_dout,
+    input  wire        ram_busy,
+
+    // the core's ROM interface
+    input  wire [21:0] rom_a,
+    input  wire        rom_rd,
+    output reg  [7:0]  rom_do,
+    output reg         rom_rdy,
+
+    // Held high until the ROM is in SDRAM. Drives the core's reset, so the
+    // CPU never sees an empty memory.
+    output reg         loading
+);
+
+wire [7:0]  fl_dout;
+wire        fl_valid, fl_busy, fl_done;
+wire [23:0] fl_index;
+reg         fl_start;
+
+flash_reader reader (
+    .clk        (clk),
+    .rstn       (rstn),
+    .sclk       (mspi_sclk),
+    .cs_n       (mspi_cs),
+    .mosi       (mspi_mosi),
+    .miso       (mspi_miso),
+    .start      (fl_start),
+    .base_addr  (FLASH_BASE),
+    .length     (ROM_BYTES),
+    .dout       (fl_dout),
+    .dout_valid (fl_valid),
+    .dout_index (fl_index),
+    .busy       (fl_busy),
+    .done       (fl_done)
+);
+
+localparam S_START   = 3'd0;
+localparam S_COPY    = 3'd1;   // waiting for a byte from flash
+localparam S_WRITE   = 3'd2;   // pushing it into SDRAM
+localparam S_WRDONE  = 3'd3;
+localparam S_RUN     = 3'd4;   // serving the CPU
+localparam S_FETCH   = 3'd5;
+localparam S_FETCHED = 3'd6;
+
+reg [2:0] state;
+reg [7:0] hold_byte;
+reg [22:0] hold_addr;
+
+always @(posedge clk or negedge rstn) begin
+    if (!rstn) begin
+        state     <= S_START;
+        loading   <= 1'b1;
+        fl_start  <= 1'b0;
+        ram_req   <= 1'b0;
+        ram_write <= 1'b0;
+        ram_addr  <= 23'd0;
+        ram_din   <= 8'd0;
+        rom_rdy   <= 1'b0;
+        rom_do    <= 8'd0;
+    end else begin
+        case (state)
+
+        S_START: begin
+            // Held, not pulsed: flash_reader latches start when it is idle,
+            // and a one-cycle request can be missed. CoreSwitch lost a build
+            // to exactly that with flash_rw.v.
+            fl_start <= 1'b1;
+            if (fl_busy) begin
+                fl_start <= 1'b0;
+                state    <= S_COPY;
+            end
+        end
+
+        S_COPY: begin
+            if (fl_valid) begin
+                hold_byte <= fl_dout;
+                hold_addr <= SDRAM_BASE + fl_index[22:0];
+                state     <= S_WRITE;
+            end else if (fl_done) begin
+                loading <= 1'b0;
+                state   <= S_RUN;
+            end
+        end
+
+        S_WRITE: begin
+            ram_addr  <= hold_addr;
+            ram_din   <= hold_byte;
+            ram_write <= 1'b1;
+            ram_req   <= 1'b1;
+            if (ram_busy) state <= S_WRDONE;
+        end
+
+        S_WRDONE: begin
+            // memory_ctrl's sequencer returns to idle only once ram_req drops,
+            // so it must be released before the next request.
+            ram_req <= 1'b0;
+            if (!ram_busy) state <= S_COPY;
+        end
+
+        // --- serving the CPU ------------------------------------------------
+        S_RUN: begin
+            rom_rdy   <= 1'b1;         // not stalling
+            ram_write <= 1'b0;
+            if (rom_rd) begin
+                rom_rdy  <= 1'b0;      // stall the CPU while we fetch
+                ram_addr <= SDRAM_BASE + {1'b0, rom_a};
+                ram_req  <= 1'b1;
+                state    <= S_FETCH;
+            end
+        end
+
+        S_FETCH: if (ram_busy) state <= S_FETCHED;
+
+        S_FETCHED: begin
+            ram_req <= 1'b0;
+            if (!ram_busy) begin
+                rom_do  <= ram_dout;
+                rom_rdy <= 1'b1;       // release the CPU
+                state   <= S_RUN;
+            end
+        end
+
+        default: state <= S_START;
+
+        endcase
+    end
+end
+
+endmodule
