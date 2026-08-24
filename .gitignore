@@ -3,3 +3,4 @@ source/**/*.bak
 .DS_Store
 impl/
 *.fs
+!compiled/*.fs
