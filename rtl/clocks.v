@@ -44,17 +44,22 @@ module clocks (
 
     output wire clk_sys,      // 43.2 MHz  -> pce_top CLK
     output wire clk_ram,      // 86.4 MHz  -> SDRAM
+    output wire clk_pixel,    // 27 MHz    -> HDMI pixel clock
+    output wire clk_pixel_x5, // 135 MHz   -> HDMI serialiser
     output wire locked
 );
 
 wire gnd = 1'b0;
 wire vcc = 1'b1;
 
+wire core_locked, hdmi_locked;
+assign locked = core_locked & hdmi_locked;
+
 // ---------------------------------------------------------------------------
 // 27 MHz -> 86.4 MHz
 rPLL rpll_inst (
     .CLKOUT   (clk_ram),
-    .LOCK     (locked),
+    .LOCK     (core_locked),
     .CLKOUTP  (),
     .CLKOUTD  (),
     .CLKOUTD3 (),
@@ -94,11 +99,61 @@ defparam rpll_inst.CLKOUTD3_SRC = "CLKOUT";
 defparam rpll_inst.DEVICE = "GW2AR-18C";
 
 // ---------------------------------------------------------------------------
+// HDMI: 720x480p60, VIDEO_ID_CODE 2, which wants a 27 MHz pixel clock and 5x
+// that for the TMDS serialiser. Copied from MSXHeroTN's CLK_135, which drives
+// the same hdl-util/hdmi library on this board.
+//
+// The pixel clock is the crystal itself, not a PLL output -- 27 MHz is exactly
+// what 480p60 needs, which is a convenient accident of this board.
+assign clk_pixel = clkin_27m;
+
+rPLL rpll_hdmi (
+    .CLKOUT   (clk_pixel_x5),
+    .LOCK     (hdmi_locked),
+    .CLKOUTP  (),
+    .CLKOUTD  (),
+    .CLKOUTD3 (),
+    .RESET    (gnd),
+    .RESET_P  (gnd),
+    .CLKIN    (clkin_27m),
+    .CLKFB    (gnd),
+    .FBDSEL   ({gnd,gnd,gnd,gnd,gnd,gnd}),
+    .IDSEL    ({gnd,gnd,gnd,gnd,gnd,gnd}),
+    .ODSEL    ({gnd,gnd,gnd,gnd,gnd,gnd}),
+    .PSDA     ({gnd,gnd,gnd,gnd}),
+    .DUTYDA   ({gnd,gnd,gnd,gnd}),
+    .FDLY     ({vcc,vcc,vcc,vcc})
+);
+
+defparam rpll_hdmi.FCLKIN = "27";
+defparam rpll_hdmi.DYN_IDIV_SEL = "false";
+defparam rpll_hdmi.IDIV_SEL = 0;            // divide by 1
+defparam rpll_hdmi.DYN_FBDIV_SEL = "false";
+defparam rpll_hdmi.FBDIV_SEL = 4;           // multiply by 5 -> 135 MHz
+defparam rpll_hdmi.DYN_ODIV_SEL = "false";
+defparam rpll_hdmi.ODIV_SEL = 4;
+defparam rpll_hdmi.PSDA_SEL = "0000";
+defparam rpll_hdmi.DYN_DA_EN = "false";
+defparam rpll_hdmi.DUTYDA_SEL = "1000";
+defparam rpll_hdmi.CLKOUT_FT_DIR = 1'b1;
+defparam rpll_hdmi.CLKOUTP_FT_DIR = 1'b1;
+defparam rpll_hdmi.CLKOUT_DLY_STEP = 0;
+defparam rpll_hdmi.CLKOUTP_DLY_STEP = 0;
+defparam rpll_hdmi.CLKFB_SEL = "internal";
+defparam rpll_hdmi.CLKOUT_BYPASS = "false";
+defparam rpll_hdmi.CLKOUTP_BYPASS = "false";
+defparam rpll_hdmi.CLKOUTD_BYPASS = "false";
+defparam rpll_hdmi.DYN_SDIV_SEL = 2;
+defparam rpll_hdmi.CLKOUTD_SRC = "CLKOUT";
+defparam rpll_hdmi.CLKOUTD3_SRC = "CLKOUT";
+defparam rpll_hdmi.DEVICE = "GW2AR-18C";
+
+// ---------------------------------------------------------------------------
 // 86.4 MHz -> 43.2 MHz
 CLKDIV clkdiv_inst (
     .CLKOUT (clk_sys),
     .HCLKIN (clk_ram),
-    .RESETN (locked),
+    .RESETN (core_locked),
     .CALIB  (gnd)
 );
 defparam clkdiv_inst.DIV_MODE = "2";
