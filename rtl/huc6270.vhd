@@ -1,7 +1,7 @@
 --
 -- huc6270.vhd - PCEHeroTN's copy, modified from source/mister/huc6270.vhd
 --
--- ONE change, forced by GowinSynthesis. See docs/BUILD_NOTES.md, 2026-08-24.
+-- TWO changes, both forced by GowinSynthesis. See docs/BUILD_NOTES.md, 2026-08-24.
 --
 -- The original wrote:
 --
@@ -19,6 +19,12 @@
 -- avoids adding state to a timing-critical decode.
 --
 -- Checked: this is the only such case expression in the whole non-CD tree.
+--
+-- Second change: the SPR_CACHE reset aggregate gave PAL only 2 bits ("00")
+-- against the 4-bit width Sprite_r declares for PAL (Gowin: EX4923,
+-- "Expression has 2u elements, expected 4u"). Widened to "0000" -- same
+-- all-zero reset value, just the correct width. Not a design change, purely
+-- a width typo in the vendored aggregate.
 --
 library IEEE;
 use IEEE.std_logic_1164.all;
@@ -818,7 +824,7 @@ begin
 			SPR_EVAL_FULL <= '0';
 			SPR_EVAL_CNT <= (others=>'0');
 			SPR_FIND <= '0';
-			SPR_CACHE <= (others=>((others=>'0'),(others=>'0'),(others=>'0'),'0',"00",'0','0',"00",'0','0','0','0','0'));
+			SPR_CACHE <= (others=>((others=>'0'),(others=>'0'),(others=>'0'),'0',"0000",'0','0',"00",'0','0','0','0','0'));
 			SPR_Y <= (others=>'0');
 			SPR_X <= (others=>'0');
 			SPR_PC <= (others=>'0');
