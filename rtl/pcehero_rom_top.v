@@ -488,7 +488,7 @@ ELVDS_OBUF tmds_bufds [3:0] (
 //        1     | led[4] | flash read good (STICKY -- survives restarts)
 //        2     | led[3] | out of reset
 //        3     | led[2] | SDRAM kept the ROM (STICKY -- survives restarts)
-//        4     | led[1] | LOOPED -- dark = loaded exactly once, LIT = it restarted.
+//        4     | led[1] | CPU FETCH ACTIVITY -- blinking = executing, steady = frozen.
 //              |        | A level, not a toggle: readable without catching a blink.
 //        5     | led[0] | HEARTBEAT ~1.3 Hz -- steady means the FPGA never restarts, ~60 Hz
 //
@@ -575,12 +575,43 @@ assign led[0] = ~heartbeat[24];
 // a fast toggle is not a diagnostic.
 //
 // Now it is a level: dark = loaded exactly once, lit = it restarted.
-assign led[1] = ~(reloads > 4'd1);
+// CPU FETCH ACTIVITY. Blinks while the CPU executes; steady = frozen.
+// Replaces the restart indicator, proven off across several builds.
+assign led[1] = ~fetches[21];
 assign led[2] = ~sticky_sdram_ok;
+
+// ---------------------------------------------------------------------------
+// IS THE CPU ACTUALLY RUNNING?
+//
+// Every diagnostic so far checks a VALUE -- flash byte, stored byte, init
+// done -- and all of them were already correct while the CPU sat deadlocked on
+// its first read. A value can be right in a machine that is doing nothing.
+// These two measure ACTIVITY instead.
+//
+// The screen supports this reading: side bars mean hbl/vbl are toggling and
+// huc6260 is drawing the border palette, so the video path works. The active
+// area is black because the VDC is rendering an empty VRAM. Nothing has been
+// written to it.
+reg [21:0] fetches = 0;
+reg        vram_written = 0;
+reg [21:0] rom_a_d = 0;
+
+always @(posedge clk_sys) begin
+    rom_a_d <= o_rom_a;
+    // Count address CHANGES, not the level: rom_rd is held across many cycles.
+    if (!loading && o_rom_rd && (o_rom_a != rom_a_d))
+        fetches <= fetches + 1'b1;
+    // The CPU programming video memory is the real proof of life. Anything on
+    // screen has to pass through here first.
+    if (!loading && o_vram0_we)
+        vram_written <= 1'b1;
+end
+
 // SDRAM INITIALISED (sticky). Was ~reset_n, which is lit in every build and
 // told us nothing. This distinguishes "the loader waited and SDRAM came up"
 // from "the wait was never satisfied" if the read-back still fails.
-assign led[3] = ~sticky_mem_rdy;
+// CPU HAS WRITTEN VRAM (sticky). Replaces mem_ready, now proven lit.
+assign led[3] = ~vram_written;
 assign led[4] = ~sticky_rom_ok;
 assign led[5] = ~loading;
 
