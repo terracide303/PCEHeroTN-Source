@@ -167,7 +167,12 @@ entity pce_top is
 		-- halves. The VDC takes the CPU's writes and never asserts WE, and only
 		-- these two signals can explain it.
 		DBG_VRAM_WRITE : out std_logic;
-		DBG_VRAM_A15   : out std_logic
+		DBG_VRAM_A15   : out std_logic;
+
+		-- From inside the VDC. See huc6270.vhd for why these three.
+		DBG_IRQ_VBL    : out std_logic;
+		DBG_CPUWR_PEND : out std_logic;
+		DBG_SLOT_CPU   : out std_logic
 	);
 end pce_top;
 
@@ -461,6 +466,10 @@ port map(
 	BUSY_N	=> VDC0_BUSY_N,
 	IRQ_N		=> VDC0_IRQ_N,
 
+	DBG_IRQ_VBL    => DBG_IRQ_VBL,
+	DBG_CPUWR_PEND => DBG_CPUWR_PEND,
+	DBG_SLOT_CPU   => DBG_SLOT_CPU,
+
 	-- VCE Interface
 	DCK_CE	=> VDC_CLKEN,
 	HSYNC_F	=> VCE_HSYNC_F,
@@ -511,6 +520,10 @@ generate_SGX: if (LITE = 0) generate begin
 		DO 		=> VDC1_DO,
 		BUSY_N	=> VDC1_BUSY_N,
 		IRQ_N		=> VDC1_IRQ_N,
+
+		DBG_IRQ_VBL    => open,
+		DBG_CPUWR_PEND => open,
+		DBG_SLOT_CPU   => open,
 
 		-- VCE Interface
 		DCK_CE	=> VDC_CLKEN,

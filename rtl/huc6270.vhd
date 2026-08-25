@@ -68,6 +68,18 @@ entity HUC6270 is
 		BG_EN		: in std_logic;
 		SPR_EN	: in std_logic;
 		
+		-- PCEHeroTN diagnostics. RAM_WE never asserts on hardware, and it can
+		-- only do so when SLOT = CPU and CPUWR_EXEC = '1'. These three expose
+		-- the chain that leads there:
+		--   DBG_IRQ_VBL     the VDC's own vertical blank -- if this never
+		--                   fires, a game waiting on vblank waits forever and
+		--                   never gets as far as loading VRAM
+		--   DBG_CPUWR_PEND  the CPU wrote VDC register $02, the VRAM data port
+		--   DBG_SLOT_CPU    the slot machine actually reaches a CPU slot
+		DBG_IRQ_VBL			: out std_logic;
+		DBG_CPUWR_PEND		: out std_logic;
+		DBG_SLOT_CPU		: out std_logic;
+
 		IW_DBG 				: out std_logic_vector(1 downto 0);
 		VM_DBG 				: out std_logic_vector(1 downto 0);
 		CM_DBG 				: out std_logic;
@@ -1519,6 +1531,10 @@ begin
 		end case;
 	end process;
 	
+	DBG_IRQ_VBL    <= IRQ_VBL;
+	DBG_CPUWR_PEND <= CPUWR_PEND;
+	DBG_SLOT_CPU   <= '1' when SLOT = CPU else '0';
+
 	IW_DBG <= CR_IW;
 	VM_DBG <= VM;
 	CM_DBG <= CM;
