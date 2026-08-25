@@ -65,6 +65,20 @@ module memory_ctrl (
 	output reg [15:0] vram_dout,
     output reg ram_busy,
 
+    //-- PCEHeroTN: SDRAM INITIALISATION DONE.
+    //--
+    //-- No CPU or VDP access is issued until RstSeq[4:3] == 2'b11 (see the
+    //-- SdrSta selection below). Nothing exposed that, so a master could
+    //-- happily transact into the void: the CPU sequencer handshakes ram_busy
+    //-- without ever consulting RstSeq, so every write "succeeds" and none of
+    //-- them reach the chip.
+    //--
+    //-- RstSeq steps every 65536 FreeCounter ticks, and FreeCounter advances
+    //-- once per 4 clk_108m, so at 86.4 MHz that is 3.03 ms per step and
+    //-- ~73 ms to reach 24. Any master that starts before then is writing to
+    //-- nothing.
+    output wire mem_ready,
+
     // Magic ports for SDRAM to be inferred
     output wire O_sdram_clk,
     output wire O_sdram_cke,
@@ -180,6 +194,7 @@ module memory_ctrl (
 
     reg [2:0] ff_sdr_seq;
     reg [4:0]  RstSeq = 0;
+    assign mem_ready = ( RstSeq[4:3] == 2'b11 );
     // SDRAM control signals
     reg  [2:0] SdrSta;
     reg  [3:0] SdrCmd;

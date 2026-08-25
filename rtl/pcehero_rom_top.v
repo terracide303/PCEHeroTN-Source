@@ -101,6 +101,10 @@ end
 // memory_ctrl and pce_slots, which it was itself holding in reset. Symptom on
 // hardware was `loading` lit forever with the core stuck in reset.
 wire sys_rst_n  = rst_cnt[17];
+
+// SDRAM init done, from memory_ctrl. Declared here so it precedes both the
+// rom_loader and memory_ctrl instances that share it.
+wire mem_ready;
 wire reset_n    = sys_rst_n & ~loading;
 wire core_reset = ~reset_n;
 wire cold_reset = ~reset_n;
@@ -305,6 +309,7 @@ wire        rom_rdy, loading, rom_ok, sdram_ok;
 rom_loader loader (
     .clk        (clk_sys),
     .rstn       (rst_cnt[17]),
+    .mem_ready  (mem_ready),
     .mspi_sclk  (mspi_sclk),
     .mspi_cs    (mspi_cs),
     .mspi_mosi  (mspi_mosi),
@@ -368,6 +373,7 @@ memory_ctrl memory (
     .ram_write    (ram_write),
     .ram_addr     (ram_addr),
     .bus_rfsh_n   (rfsh_n),   // NOT 1'b1 -- see above
+    .mem_ready    (mem_ready),
     .ram_dout     (ram_dout),
     .ram_busy     (ram_busy),
 
@@ -528,6 +534,7 @@ end
 reg sticky_rom_ok   = 0;
 reg sticky_sdram_ok = 0;
 reg sticky_loaded   = 0;
+reg sticky_mem_rdy  = 0;
 reg loading_d       = 0;
 reg [3:0] reloads   = 0;
 
@@ -536,6 +543,7 @@ always @(posedge clk_sys) begin
     if (rom_ok)             sticky_rom_ok   <= 1'b1;
     if (sdram_ok)           sticky_sdram_ok <= 1'b1;
     if (!loading)           sticky_loaded   <= 1'b1;
+    if (mem_ready)          sticky_mem_rdy  <= 1'b1;
     if (loading & ~loading_d) reloads <= reloads + 1'b1;   // a restart
 end
 
@@ -569,7 +577,10 @@ assign led[0] = ~heartbeat[24];
 // Now it is a level: dark = loaded exactly once, lit = it restarted.
 assign led[1] = ~(reloads > 4'd1);
 assign led[2] = ~sticky_sdram_ok;
-assign led[3] = ~reset_n;
+// SDRAM INITIALISED (sticky). Was ~reset_n, which is lit in every build and
+// told us nothing. This distinguishes "the loader waited and SDRAM came up"
+// from "the wait was never satisfied" if the read-back still fails.
+assign led[3] = ~sticky_mem_rdy;
 assign led[4] = ~sticky_rom_ok;
 assign led[5] = ~loading;
 

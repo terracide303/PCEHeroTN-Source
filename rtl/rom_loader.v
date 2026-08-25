@@ -44,6 +44,17 @@ module rom_loader #(
     input  wire        clk,
     input  wire        rstn,
 
+    // SDRAM initialisation done. **Starting without this was the bug.**
+    //
+    // memory_ctrl issues no access at all until its init sequence completes at
+    // ~73 ms, but it still handshakes ram_busy throughout. The loader started
+    // at 3 ms and finished the 256 KB copy by ~55 ms, so ALL 262144 writes were
+    // acknowledged and discarded, and the verify read ran before init too.
+    //
+    // rom_ok stayed lit because that checks the flash side, which was always
+    // fine. Only sdram_ok could see it, and it is the one that never lit.
+    input  wire        mem_ready,
+
     // flash
     output wire        mspi_sclk,
     output wire        mspi_cs,
@@ -171,7 +182,10 @@ always @(posedge clk or negedge rstn) begin
             // Held, not pulsed: flash_reader latches start when it is idle,
             // and a one-cycle request can be missed. CoreSwitch lost a build
             // to exactly that with flash_rw.v.
-            fl_start <= 1'b1;
+            //
+            // Gated on mem_ready so the copy cannot begin until SDRAM will
+            // actually accept it.
+            if (mem_ready) fl_start <= 1'b1;
             if (fl_busy) begin
                 fl_start <= 1'b0;
                 state    <= S_COPY;
