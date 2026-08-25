@@ -160,6 +160,7 @@ wire o_video_hs;
 wire o_video_hbl;
 wire o_video_vbl;
 wire o_vdc_irq_n;
+wire o_vce_wr, o_vdc_wr;
 
 pce_top pce (
 .RESET            (core_reset),
@@ -259,7 +260,9 @@ pce_top pce (
     .VIDEO_HS         (o_video_hs),
     .VIDEO_HBL        (o_video_hbl),
     .VIDEO_VBL        (o_video_vbl),
-    .DBG_VDC_IRQ_N    (o_vdc_irq_n)
+    .DBG_VDC_IRQ_N    (o_vdc_irq_n),
+    .DBG_VCE_WR       (o_vce_wr),
+    .DBG_VDC_WR       (o_vdc_wr)
 );
 
 // ---------------------------------------------------------------------------
@@ -599,7 +602,8 @@ assign led[1] = ~fetches[21];
 // non-zero garbage, so it could not tell data from noise.
 // VDC RAISED ITS INTERRUPT (sticky). Replaces reset_vec_ok, now proven lit --
 // the cache is correct and has nothing further to tell us.
-assign led[2] = ~vdc_irq_seen;
+// CPU WROTE THE VCE (sticky) -- the sixth instruction of the game.
+assign led[2] = ~vce_written;
 
 // ---------------------------------------------------------------------------
 // IS THE CPU ACTUALLY RUNNING?
@@ -661,6 +665,29 @@ always @(posedge clk_sys)
 // Lit  -> the VDC does interrupt; the stall is elsewhere in the boot code.
 // Dark -> the VDC never interrupts, and the game is waiting for a vertical
 //         blank that never arrives.
+// HOW FAR INTO THE BOOT SEQUENCE DOES THE CPU ACTUALLY GET?
+//
+// The VDC-interrupt check came back dark, but that was a weaker test than I
+// claimed: the VDC does not raise IRQ until the game ENABLES it in the control
+// register, and a game may poll the status register instead. Dark there does
+// not prove the VDC's timing is broken.
+//
+// These are hard checkpoints from the disassembly instead. R-Type II's boot is:
+//
+//     SEI / CSH / CLD / LDA #$FF / TAM #$01 / LDA #$F8 / TAM #$02
+//     LDA #$05 / STA $0400      <-- VCE control register, instruction 6
+//
+// So DBG_VCE_WR must fire almost immediately. If it does not, the CPU is
+// failing within a handful of instructions while still fetching happily --
+// which would mean TAM is mismapping and everything after it runs from the
+// wrong bank.
+reg vce_written = 0;
+reg vdc_written = 0;
+always @(posedge clk_sys) begin
+    if (!loading && o_vce_wr) vce_written <= 1'b1;
+    if (!loading && o_vdc_wr) vdc_written <= 1'b1;
+end
+
 reg vdc_irq_seen = 0;
 always @(posedge clk_sys)
     if (!loading && !o_vdc_irq_n) vdc_irq_seen <= 1'b1;
@@ -692,7 +719,9 @@ end
 assign led[3] = ~vram_written;
 // CORE EMITS A NON-BLACK PIXEL (sticky). Replaces sticky_rom_ok, proven lit
 // for several builds now and with nothing further to contribute.
-assign led[4] = ~core_pixel_nonzero;
+// CPU WROTE A VDC REGISTER (sticky). Replaces core_pixel_nonzero: no pixel can
+// be non-black until the VDC is programmed, so this comes strictly first.
+assign led[4] = ~vdc_written;
 assign led[5] = ~loading;
 
 endmodule

@@ -154,7 +154,14 @@ entity pce_top is
 		-- forever and never writes a byte of video memory -- which is exactly
 		-- the state on the board: correct ROM, CPU executing continuously,
 		-- VRAM0_WE never asserted.
-		DBG_VDC_IRQ_N : out std_logic
+		DBG_VDC_IRQ_N : out std_logic;
+
+		-- Has the CPU written the VCE, and the VDC? R-Type II writes the VCE
+		-- control register ($0400) as its SIXTH instruction, so DBG_VCE_WR is a
+		-- very early checkpoint: if it never fires the CPU is failing within a
+		-- handful of instructions despite fetching continuously.
+		DBG_VCE_WR    : out std_logic;
+		DBG_VDC_WR    : out std_logic
 	);
 end pce_top;
 
@@ -814,6 +821,8 @@ end generate;
 -- this one -- it would output the least significant bits of a 24-bit sample,
 -- i.e. quiet noise instead of the signal.
 DBG_VDC_IRQ_N <= VDC0_IRQ_N;
+DBG_VCE_WR    <= '1' when CPU_VCE_SEL_N  = '0' and CPU_WR_N = '0' and CPU_CE = '1' else '0';
+DBG_VDC_WR    <= '1' when CPU_VDC0_SEL_N = '0' and CPU_WR_N = '0' and CPU_CE = '1' else '0';
 
 PSG_SR <= signed(PCE_SR(23 downto 24-PSG_O_WIDTH));
 PSG_SL <= signed(PCE_SL(23 downto 24-PSG_O_WIDTH));
