@@ -631,6 +631,18 @@ assign led[2] = ~reset_vec_ok;
 //         elsewhere.
 // Dark -> the CPU never read $001FFE correctly, and it has been executing
 //         nonsense from its first instruction.
+// DOES pce_top EMIT ANY NON-BLACK PIXEL?
+//
+// Sampled only while the VDC says we are inside the active area, so blanking
+// cannot set it. Lit means the core produces colour and the loss is in
+// pce_video or HDMI; dark means the VDC/VCE outputs black, which points at the
+// palette and the display-enable bits rather than at memory.
+reg core_pixel_nonzero = 0;
+always @(posedge clk_sys)
+    if (!loading && o_video_ce && !o_video_hbl && !o_video_vbl &&
+        {o_video_r, o_video_g, o_video_b} != 9'd0)
+        core_pixel_nonzero <= 1'b1;
+
 reg reset_vec_ok = 0;
 always @(posedge clk_sys)
     if (!loading && rom_rdy && o_rom_a == 22'h001FFE && rom_do == 8'h27)
