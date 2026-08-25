@@ -165,6 +165,7 @@ wire o_vram_write_raw, o_vram_a15;
 wire o_vdisp, o_cpuwr_pend, o_slot_cpu;
 wire [4:0] o_ar;
 wire [1:0] o_vdc_wr_a;
+wire [7:0] o_cpu_do;
 
 pce_top pce (
 .RESET            (core_reset),
@@ -272,6 +273,7 @@ pce_top pce (
     .DBG_VDISP        (o_vdisp),
     .DBG_AR           (o_ar),
     .DBG_VDC_WR_A     (o_vdc_wr_a),
+    .DBG_CPU_DO       (o_cpu_do),
     .DBG_CPUWR_PEND   (o_cpuwr_pend),
     .DBG_SLOT_CPU     (o_slot_cpu)
 );
@@ -639,9 +641,9 @@ assign led[0] = ~heartbeat[24];
 // Now it is a level: dark = loaded exactly once, lit = it restarted.
 // CPU FETCH ACTIVITY. Blinks while the CPU executes; steady = frozen.
 // Replaces the restart indicator, proven off across several builds.
-// VRAM DATA REGISTER EVER SELECTED (sticky). Replaces the slot check, now
-// proven lit.
-assign led[1] = ~ar2_seen;
+// AR EVER NON-ZERO (sticky). Replaces the AR==2 check: AR is never 2 and
+// never 5, so the question is now whether the pointer moves at all.
+assign led[1] = ~ar_nonzero_seen;
 // VDC READ A NON-ZERO VRAM WORD (sticky). Replaces sticky_sdram_ok, which is
 // proven lit and has no more to tell us.
 // RESET VECTOR READ CORRECTLY (sticky). Replaces vram_read_nonzero, which was
@@ -652,9 +654,8 @@ assign led[1] = ~ar2_seen;
 // CPU WROTE THE VCE (sticky) -- the sixth instruction of the game.
 // VDC ATTEMPTED A VRAM WRITE, before the address mask (sticky). Replaces
 // vce_written, which read inconsistently across boots and is not trustworthy.
-// CONTROL REGISTER EVER SELECTED (sticky). Replaces the vblank check, now
-// proven lit -- the VDC's vertical timing is confirmed running.
-assign led[2] = ~ar5_seen;
+// CPU PRESENTED NON-ZERO WRITE DATA TO THE VDC (sticky).
+assign led[2] = ~cpu_do_nonzero;
 
 // ---------------------------------------------------------------------------
 // IS THE CPU ACTUALLY RUNNING?
@@ -774,6 +775,29 @@ always @(posedge clk_sys)
 //              game polling the status bit would spin forever
 //   wr_hi_seen a VDC write to $03, the high byte, which is what actually
 //              triggers a VRAM write
+// IS THE CPU'S WRITE DATA REACHING THE VDC AT ALL?
+//
+// Hardware says AR is NEVER 2 and NEVER 5, yet VDC writes definitely happen.
+// The VDC sets its register pointer with
+//
+//     when "00" => AR <= DI(4 downto 0);
+//
+// so if DI arrives as zero, AR can only ever be zero -- and every register
+// write stores zero too. The CPU would appear to program the VDC while
+// configuring nothing, which matches every symptom exactly.
+//
+//   ar_nonzero_seen  AR ever held any non-zero value
+//   cpu_do_nonzero   the CPU ever presented non-zero write data to the VDC
+//
+// Both dark -> the write-data path to the VDC is broken.
+// AR non-zero  -> the pointer works and the game genuinely never selects 2 or 5.
+reg ar_nonzero_seen = 0;
+reg cpu_do_nonzero = 0;
+always @(posedge clk_sys) begin
+    if (!loading && o_ar != 5'd0)                   ar_nonzero_seen <= 1'b1;
+    if (!loading && o_vdc_wr && o_cpu_do != 8'd0)   cpu_do_nonzero  <= 1'b1;
+end
+
 reg ar2_seen = 0;
 reg ar5_seen = 0;
 reg wr_hi_seen = 0;

@@ -173,6 +173,13 @@ entity pce_top is
 		DBG_VDISP      : out std_logic;
 		DBG_AR         : out std_logic_vector(4 downto 0);
 		DBG_VDC_WR_A   : out std_logic_vector(1 downto 0);
+
+		-- The CPU's write data as the VDC sees it. AR is never 2 or 5 on
+		-- hardware, yet VDC writes definitely happen -- and AR <= DI(4 downto 0)
+		-- on a write to $00. If DI arrives as zero then every VDC register
+		-- write stores zero, nothing is ever configured, and the machine hangs
+		-- exactly where it does with everything else looking healthy.
+		DBG_CPU_DO     : out std_logic_vector(7 downto 0);
 		DBG_CPUWR_PEND : out std_logic;
 		DBG_SLOT_CPU   : out std_logic
 	);
@@ -845,6 +852,7 @@ end generate;
 -- i.e. quiet noise instead of the signal.
 DBG_VDC_IRQ_N <= VDC0_IRQ_N;
 DBG_VDC_WR_A   <= CPU_A(1 downto 0);
+DBG_CPU_DO     <= CPU_DO;
 DBG_VRAM_WRITE <= VRAM0_WRITE;
 DBG_VRAM_A15   <= VRAM0_ADDR(15);
 DBG_VCE_WR    <= '1' when CPU_VCE_SEL_N  = '0' and CPU_WR_N = '0' and CPU_CE = '1' else '0';
