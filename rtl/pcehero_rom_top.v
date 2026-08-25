@@ -657,8 +657,7 @@ assign led[0] = ~heartbeat[24];
 // AR EVER NON-ZERO (sticky). Replaces the AR==2 check: AR is never 2 and
 // never 5, so the question is now whether the pointer moves at all.
 // GAME ENABLED THE VBLANK INTERRUPT IN CR (sticky). Replaces the AR
-// non-zero check, now proven lit.
-assign led[1] = ~cr_ie_vc_seen;
+assign led[1] = ~ar_or[0];
 // VDC READ A NON-ZERO VRAM WORD (sticky). Replaces sticky_sdram_ok, which is
 // proven lit and has no more to tell us.
 // RESET VECTOR READ CORRECTLY (sticky). Replaces vram_read_nonzero, which was
@@ -669,9 +668,7 @@ assign led[1] = ~cr_ie_vc_seen;
 // CPU WROTE THE VCE (sticky) -- the sixth instruction of the game.
 // VDC ATTEMPTED A VRAM WRITE, before the address mask (sticky). Replaces
 // vce_written, which read inconsistently across boots and is not trustworthy.
-// AR EVER EXACTLY 2 (sticky) -- the VRAM data register specifically.
-// Replaces the write-data check, now proven lit.
-assign led[2] = ~ar2_seen;
+assign led[2] = ~ar_or[1];
 
 // ---------------------------------------------------------------------------
 // IS THE CPU ACTUALLY RUNNING?
@@ -812,31 +809,26 @@ always @(posedge clk_sys)
 //
 // Both dark -> the write-data path to the VDC is broken.
 // AR non-zero  -> the pointer works and the game genuinely never selects 2 or 5.
-// THE VBLANK WAIT
+// SHOW AR ITSELF, ALL FIVE BITS.
 //
-// AR is non-zero but NEVER exactly 2, so the game never reaches step 4 of the
-// manual's VRAM sequence -- it configures VDC registers and stalls before
-// loading any graphics. The usual thing in between is waiting for vertical
-// blank, detected by polling bit 5 of the status register.
+// The game never enables the vblank interrupt, so it is not stalling there.
+// And AR is non-zero but never 2 and never 5 -- which means I have been
+// testing one value per build when I could simply READ THE REGISTER.
 //
-// That bit is IRQ_VBL, and IRQ_VBL only sets if the game enabled it:
+// A sticky bitwise OR of AR says which bits have ever been set, and so which
+// registers the game has ever selected. Five LEDs carry it, with the
+// heartbeat keeping the sixth.
 //
-//     if VDISP = '0' and VDISP_OLD = '1' then
-//         if CR_IE_VC = '1' then IRQ_VBL <= '1';
+//     00001  only registers 0 and 1  -- MAWR/MARR, the VRAM address
+//     00011  0..3, so VWR (2) was reached after all
+//     00101  includes 4 or 5, so CR was selected
+//     01011  reaches 8..11, the scroll registers
 //
-// So both halves matter.
-//   cr_ie_vc_seen  the game enabled the vblank interrupt in CR
-//   irq_vbl_seen   the flag actually set
-//
-// enabled + set     -> the wait should complete; the stall is elsewhere
-// enabled + never   -> the flag never fires though VDISP works. A real bug.
-// never enabled     -> the game is not waiting on vblank at all
-reg cr_ie_vc_seen = 0;
-reg irq_vbl_seen = 0;
-always @(posedge clk_sys) begin
-    if (!loading && o_cr_ie_vc) cr_ie_vc_seen <= 1'b1;
-    if (!loading && o_irq_vbl)  irq_vbl_seen  <= 1'b1;
-end
+// This is worth more than any further single-bit test: it turns "which of my
+// guesses is right" into "what is the machine actually doing".
+reg [4:0] ar_or = 0;
+always @(posedge clk_sys)
+    if (!loading) ar_or <= ar_or | o_ar;
 
 reg ar_nonzero_seen = 0;
 reg ar2_seen = 0;
@@ -898,7 +890,7 @@ end
 // told us nothing. This distinguishes "the loader waited and SDRAM came up"
 // from "the wait was never satisfied" if the read-back still fails.
 // CPU HAS WRITTEN VRAM (sticky). Replaces mem_ready, now proven lit.
-assign led[3] = ~vram_written;
+assign led[3] = ~ar_or[2];
 // CORE EMITS A NON-BLACK PIXEL (sticky). Replaces sticky_rom_ok, proven lit
 // for several builds now and with nothing further to contribute.
 // CPU WROTE A VDC REGISTER (sticky). Replaces core_pixel_nonzero: no pixel can
@@ -906,9 +898,7 @@ assign led[3] = ~vram_written;
 // VDC's VRAM ADDRESS BIT 15 EVER SET (sticky) -- the mask condition itself.
 // Replaces vdc_written, now proven lit.
 // CPU WROTE THE VRAM DATA PORT, VDC register $02 (sticky).
-// VBLANK FLAG ACTUALLY SET (sticky) -- bit 5 of the status register the CPU
-// polls. Replaces CPUWR_PEND, proven dark and downstream of this.
-assign led[4] = ~irq_vbl_seen;
-assign led[5] = ~loading;
+assign led[4] = ~ar_or[3];
+assign led[5] = ~ar_or[4];
 
 endmodule
