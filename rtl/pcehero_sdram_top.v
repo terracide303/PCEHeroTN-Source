@@ -307,6 +307,7 @@ memory_ctrl memory (
     .ram_addr     (23'd0),
     .bus_rfsh_n   (rfsh_n),   // NOT 1'b1 -- see above
     .mem_ready    (),
+    .ram_dout_w   (),
     .ram_dout     (ram_dout),
     .ram_busy     (ram_busy),
 

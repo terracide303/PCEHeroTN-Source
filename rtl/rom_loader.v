@@ -67,6 +67,7 @@ module rom_loader #(
     output reg         ram_req,
     output reg         ram_write,
     input  wire [7:0]  ram_dout,
+    input  wire [31:0] ram_dout_w,
     input  wire        ram_busy,
 
     // the core's ROM interface
@@ -87,7 +88,7 @@ module rom_loader #(
     // Unused since the deadlock fix below -- kept so the port list still
     // matches pce_top's ROM_CLKEN and the instantiations do not change.
     input  wire        rom_clken,
-    output reg  [7:0]  rom_do,
+    output wire [7:0]  rom_do,
     output wire        rom_rdy,
 
     // Held high until the ROM is in SDRAM. Drives the core's reset, so the
@@ -158,8 +159,7 @@ reg       verified;
 // Which ROM address the byte in rom_do was fetched for, and whether it is
 // valid at all. ROM_RDY is derived from these rather than from state, so the
 // CPU can never be told stale data is ready.
-reg [21:0] held_addr;
-reg        held_ok;
+
 
 // A fetch is in flight. **ROM_RDY is derived from this, not from addr_match.**
 //
@@ -173,7 +173,30 @@ reg        held_ok;
 // MiSTer ties ROM_RDY to its SDRAM's rd_rdy, which is high when idle. This is
 // the same thing.
 reg        fetching;
-wire       addr_match = held_ok && (held_addr == rom_a);
+
+// A ONE-LINE ROM CACHE. **This is the fix for CPU starvation.**
+//
+// Every SDRAM read returns 32 bits and memory_ctrl used to discard three of
+// the four bytes. Torlus's FPGAPCE returns 64 bits per ROM read for exactly
+// this reason: one access feeds many CPU bytes, so the CPU never waits on
+// memory for sequential code.
+//
+// Our VDC cannot take Torlus's req/ack arbitration -- huc6270 has no ack or
+// busy input and expects fixed-latency VRAM, which is why the phase alignment
+// has to stay. But the ROM half of his design ports over unchanged, and it is
+// the half that was starving the CPU.
+//
+// A 6502-family CPU fetches almost entirely sequentially, so roughly three of
+// every four reads hit this line and need NO SDRAM access at all. rom_rdy
+// stays high through a hit, so the CPU does not stall.
+//
+// No invalidation: the ROM is read-only after loading.
+reg [31:0] line_data;
+reg [19:0] line_tag;
+reg        line_valid;
+
+wire line_hit = line_valid && (rom_a[21:2] == line_tag);
+
 
 always @(posedge clk or negedge rstn) begin
     if (!rstn) begin
@@ -184,10 +207,10 @@ always @(posedge clk or negedge rstn) begin
         ram_write <= 1'b0;
         ram_addr  <= 23'd0;
         ram_din   <= 8'd0;
-        rom_do    <= 8'd0;
-        held_addr <= 22'd0;
-        held_ok   <= 1'b0;
-        fetching  <= 1'b0;
+        line_valid <= 1'b0;
+        line_tag   <= 20'd0;
+        line_data  <= 32'd0;
+        fetching   <= 1'b0;
         rom_ok    <= 1'b0;
         sdram_ok  <= 1'b0;
         verified  <= 1'b0;
@@ -285,8 +308,9 @@ always @(posedge clk or negedge rstn) begin
         //     .rd(use_sdr & (rom_rd | cd_ram_rd) & ce_rom)
         S_RUN: begin
             ram_write <= 1'b0;
-            if (rom_rd && rom_clken && !addr_match) begin
-                ram_addr <= SDRAM_BASE + {1'b0, rom_a};
+            if (rom_rd && rom_clken && !line_hit) begin
+                // Fetch the ALIGNED word containing this byte.
+                ram_addr <= SDRAM_BASE + {1'b0, rom_a[21:2], 2'b00};
                 ram_req  <= 1'b1;
                 fetching <= 1'b1;
                 state    <= S_FETCH;
@@ -298,10 +322,10 @@ always @(posedge clk or negedge rstn) begin
         S_FETCHED: begin
             ram_req <= 1'b0;
             if (!ram_busy) begin
-                rom_do    <= ram_dout;
-                held_addr <= ram_addr[21:0] - SDRAM_BASE[21:0];
-                held_ok   <= 1'b1;
-                fetching  <= 1'b0;
+                line_data  <= ram_dout_w;
+                line_tag   <= ram_addr[21:2] - SDRAM_BASE[21:2];
+                line_valid <= 1'b1;
+                fetching   <= 1'b0;
                 state     <= S_RUN;
             end
         end
@@ -312,14 +336,17 @@ always @(posedge clk or negedge rstn) begin
     end
 end
 
-// Ready means NOT BUSY, and it is high out of reset. See `fetching` above for
-// why anything else deadlocks the CPU before it can issue a single read.
+// Ready means NOT BUSY, and it is high out of reset -- see `fetching`.
 //
-// The CPU cannot latch stale data through the window before we notice its
-// request: it only completes a read on a CE pulse, CE needs WAIT_N high, and
-// its next CE is ~6 clk_sys cycles away at 7.16 MHz -- long after we have
-// dropped rom_rdy. addr_match is still used, but only to decide whether a
-// fetch is NEEDED, never to gate readiness.
+// On a cache hit this never drops, so the CPU runs without stalling at all.
+// That is the whole point: most reads are hits.
 assign rom_rdy = ~loading & ~fetching;
+
+// The requested byte, selected out of the cached word. memory_ctrl stores the
+// byte for address A in lane A[1:0], so the same select applies here.
+assign rom_do = (rom_a[1:0] == 2'd0) ? line_data[7:0]   :
+                (rom_a[1:0] == 2'd1) ? line_data[15:8]  :
+                (rom_a[1:0] == 2'd2) ? line_data[23:16] :
+                                       line_data[31:24];
 
 endmodule

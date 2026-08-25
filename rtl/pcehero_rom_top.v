@@ -105,6 +105,7 @@ wire sys_rst_n  = rst_cnt[17];
 // SDRAM init done, from memory_ctrl. Declared here so it precedes both the
 // rom_loader and memory_ctrl instances that share it.
 wire mem_ready;
+wire [31:0] ram_dout_w;   // full SDRAM word, for the ROM cache
 wire reset_n    = sys_rst_n & ~loading;
 wire core_reset = ~reset_n;
 wire cold_reset = ~reset_n;
@@ -319,6 +320,7 @@ rom_loader loader (
     .clk        (clk_sys),
     .rstn       (rst_cnt[17]),
     .mem_ready  (mem_ready),
+    .ram_dout_w (ram_dout_w),
     .mspi_sclk  (mspi_sclk),
     .mspi_cs    (mspi_cs),
     .mspi_mosi  (mspi_mosi),
@@ -383,6 +385,7 @@ memory_ctrl memory (
     .ram_addr     (ram_addr),
     .bus_rfsh_n   (rfsh_n),   // NOT 1'b1 -- see above
     .mem_ready    (mem_ready),
+    .ram_dout_w   (ram_dout_w),
     .ram_dout     (ram_dout),
     .ram_busy     (ram_busy),
 

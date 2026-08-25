@@ -62,6 +62,18 @@ module memory_ctrl (
     input wire bus_rfsh_n,
 	
 	output reg [7:0] ram_dout,
+
+    //-- PCEHeroTN: the WHOLE 32-bit word behind ram_dout.
+    //--
+    //-- Every SDRAM read already returns 32 bits and this controller threw
+    //-- three of the four bytes away. Torlus's FPGAPCE controller returns 64
+    //-- bits per ROM read for exactly this reason -- one access feeds many CPU
+    //-- bytes, which is why his CPU does not starve on ROM.
+    //--
+    //-- Handing the full word up lets rom_loader cache it. A 6502-family CPU
+    //-- fetches almost entirely sequentially, so most reads then need no SDRAM
+    //-- access at all.
+    output reg [31:0] ram_dout_w,
 	output reg [15:0] vram_dout,
     output reg ram_busy,
 
@@ -204,6 +216,7 @@ module memory_ctrl (
                     sdram_write <= 0;
                     if ( video_dlclk == 1 && video_dhclk == 1 ) begin
                         ram_dout <= RamDbi;
+                        ram_dout_w <= RamDbiW;
                         sdram_seq <= 3'd4;
                         ram_busy <= 0;
                     end
@@ -246,6 +259,7 @@ module memory_ctrl (
     localparam [3:0] SdrCmd_wr = 4'b0100;            //-- write
 
     reg [7:0]  RamDbi;
+    reg [31:0] RamDbiW;
     reg [1:0] ff_mem_seq;
     reg [15:0] FreeCounter = 0;
 
@@ -538,6 +552,7 @@ module memory_ctrl (
     always @ ( posedge clk_108m ) begin
         if( ff_sdr_seq_5 == 1 || ff_sdr_seq_6 == 1 ) begin
             if( SdrSta_4 == 1 ) begin                        //-- read cpu
+                RamDbiW <= SdrDat;                           //-- keep all four bytes
                 if( sdram_addr[1:0] == 2'b00 )
                     RamDbi <= SdrDat[7:0];
                 else if( sdram_addr[1:0] == 2'b01 )
