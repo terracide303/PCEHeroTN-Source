@@ -454,7 +454,7 @@ ELVDS_OBUF tmds_bufds [3:0] (
 //        3     | led[2] | SDRAM kept the ROM (STICKY -- survives restarts)
 //        4     | led[1] | RELOAD COUNTER bit 0 -- toggles on every loader restart.
 //              |        | Steady = loaded once. Blinking = looping.
-//        5     | led[0] | HDMI frame tick, ~60 Hz
+//        5     | led[0] | HEARTBEAT ~1.3 Hz -- steady means the FPGA never restarts, ~60 Hz
 //
 // So the two that should be seen blinking are the two FURTHEST from USB-C.
 // led[1] is the meaningful one: led[0] only says the display is running,
@@ -509,7 +509,25 @@ always @(posedge clk_sys) begin
     if (loading & ~loading_d) reloads <= reloads + 1'b1;   // a restart
 end
 
-assign led[0] = ~hdmi_tick;
+// A heartbeat that NOTHING in this design can reset or stall.
+//
+// After the PLL-lock fix, rst_cnt is a free-running counter with no reset: it
+// counts once to its limit and latches high forever. Nothing in the logic can
+// pull it back down. Yet `loading` still cycles, and `loading` only returns
+// high in rom_loader's reset branch.
+//
+// The remaining explanation is that the FPGA itself is reconfiguring rather
+// than the logic resetting -- which would reinitialise every register,
+// including the sticky bits and rst_cnt, and would look exactly like this.
+//
+// This counter starts at power-up and is never cleared, so bit 24 gives a
+// steady ~1.3 Hz at 43.2 MHz. **Steady blink = the FPGA is running
+// continuously and the fault is in the logic. Stuttering or irregular = the
+// FPGA is restarting**, and nothing in the RTL can fix that.
+reg [24:0] heartbeat = 0;
+always @(posedge clk_sys) heartbeat <= heartbeat + 1'b1;
+
+assign led[0] = ~heartbeat[24];
 assign led[1] = ~reloads[0];   // toggles on every restart
 assign led[2] = ~sticky_sdram_ok;
 assign led[3] = ~reset_n;
