@@ -75,7 +75,7 @@ module rom_loader #(
     // is meaningful.
     input  wire        rom_clken,
     output reg  [7:0]  rom_do,
-    output reg         rom_rdy,
+    output wire        rom_rdy,
 
     // Held high until the ROM is in SDRAM. Drives the core's reset, so the
     // CPU never sees an empty memory.
@@ -142,6 +142,13 @@ reg [7:0] hold_byte;
 reg [22:0] hold_addr;
 reg       verified;
 
+// Which ROM address the byte in rom_do was fetched for, and whether it is
+// valid at all. ROM_RDY is derived from these rather than from state, so the
+// CPU can never be told stale data is ready.
+reg [21:0] held_addr;
+reg        held_ok;
+wire       addr_match = held_ok && (held_addr == rom_a);
+
 always @(posedge clk or negedge rstn) begin
     if (!rstn) begin
         state     <= S_START;
@@ -151,8 +158,9 @@ always @(posedge clk or negedge rstn) begin
         ram_write <= 1'b0;
         ram_addr  <= 23'd0;
         ram_din   <= 8'd0;
-        rom_rdy   <= 1'b0;
         rom_do    <= 8'd0;
+        held_addr <= 22'd0;
+        held_ok   <= 1'b0;
         rom_ok    <= 1'b0;
         sdram_ok  <= 1'b0;
         verified  <= 1'b0;
@@ -214,11 +222,23 @@ always @(posedge clk or negedge rstn) begin
         end
 
         // --- serving the CPU ------------------------------------------------
+        //
+        // ROM_RDY means "the byte on ROM_DO belongs to the address you are
+        // asking for", NOT "I am not busy". Those are different, and getting
+        // it backwards is silently fatal.
+        //
+        // MiSTer wires ROM_RDY to its SDRAM's rd_rdy -- read-ready, i.e. the
+        // data for this request is valid. The first version here held rom_rdy
+        // HIGH by default and only dropped it after noticing rom_rd, which is
+        // a level seen one clock late. For that one clock the CPU is told its
+        // data is ready while ROM_DO still holds the PREVIOUS byte. A CPU
+        // reading its reset vector one byte stale jumps somewhere random.
+        //
+        // So readiness is now derived from the address: ready only while the
+        // byte being held was fetched for the address currently on rom_a.
         S_RUN: begin
-            rom_rdy   <= 1'b1;         // not stalling
             ram_write <= 1'b0;
-            if (rom_rd && rom_clken) begin
-                rom_rdy  <= 1'b0;      // stall the CPU while we fetch
+            if (rom_rd && rom_clken && !addr_match) begin
                 ram_addr <= SDRAM_BASE + {1'b0, rom_a};
                 ram_req  <= 1'b1;
                 state    <= S_FETCH;
@@ -230,9 +250,10 @@ always @(posedge clk or negedge rstn) begin
         S_FETCHED: begin
             ram_req <= 1'b0;
             if (!ram_busy) begin
-                rom_do  <= ram_dout;
-                rom_rdy <= 1'b1;       // release the CPU
-                state   <= S_RUN;
+                rom_do    <= ram_dout;
+                held_addr <= ram_addr[21:0] - SDRAM_BASE[21:0];
+                held_ok   <= 1'b1;
+                state     <= S_RUN;
             end
         end
 
@@ -241,5 +262,10 @@ always @(posedge clk or negedge rstn) begin
         endcase
     end
 end
+
+// Ready exactly when the held byte belongs to the requested address. While
+// the ROM is still loading, hold the CPU off entirely -- it is in reset then
+// anyway, but this makes the intent explicit rather than incidental.
+assign rom_rdy = ~loading & addr_match;
 
 endmodule
