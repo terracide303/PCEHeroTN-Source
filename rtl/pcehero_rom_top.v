@@ -285,23 +285,39 @@ pce_slots slots (
     .video_dlclk (video_dlclk)
 );
 
-// Register the VDC's VRAM signals into clk_sys before handing them to the
-// controller. This is a timing fix, not cosmetic.
+// VRAM: BLOCK RAM OR SDRAM
+// ------------------------
+// **VRAM_BRAM = 1 puts VRAM in block RAM, the way MiSTer does.**
 //
-// huc6270 drives RAM_A combinationally -- a deep mux over the background,
-// sprite, CPU and DMA address sources. In MiSTer that path ends at a block RAM
-// clocked by clk_sys, so it has a full 23 ns. Here it ended at memory_ctrl's
-// SdrAdr registers on clk_ram, which is 11.57 ns: **half the time for the same
-// logic.** That produced 11 genuine setup violations, worst -4.62 ns, all
-// landing on SdrAdr[0..10] -- the live SDRAM address bus.
+// This does not fix the VDP path through memory_ctrl -- it DELETES it, and
+// with it a whole class of bug that consumed 2026-08-25:
 //
-// Registering here breaks the path at a clk_sys boundary, so what reaches
-// SdrAdr is a register output and routing rather than that mux.
+//   * the phase alignment between pce_slots and the VDC
+//   * VDP write capture -- the VDC drives RAM_WE combinationally for one dot
+//     period and an aligned memory cycle has to catch that transient
+//   * dot-clock fragility: which (dhclk,dlclk) corners exist depends on a dot
+//     clock the GAME changes at runtime, and logic keyed to a corner that
+//     stops occurring simply stops working
 //
-// The extra cycle is free: the VDC holds each address for a whole dot, which
-// is four clk_sys cycles at the fastest dot clock and more at the others, and
-// pce_slots restarts the memory cycle on VIDEO_CE. So the registered value is
-// ready well before the access phase.
+// It is also the VDC's native timing. huc6270 has no ack, no busy and no wait
+// -- it was adapted by MiSTer to talk to fixed-latency block RAM, which is
+// exactly what this is. Driving it from o_vram0_* directly is right here:
+// the registered vram_addr_r below existed only because the path ended at
+// memory_ctrl's SdrAdr registers on clk_ram with 11.57 ns for a deep
+// combinational mux. A block RAM on clk_sys gives the full 23 ns, as MiSTer's
+// does.
+//
+// **BUDGET IS THE RISK.** 32K x 16 = 512 Kbit needs 32 of the GW2AR-18C's 46
+// blocks, plus ~8 for the PSG volume table, 1 for the palette and ~2 for
+// pce_video's line buffers: about 43 of 46. If synthesis will not fit it, set
+// VRAM_BRAM to 0 and everything reverts to the SDRAM path unchanged.
+localparam VRAM_BRAM = 1;
+
+wire [15:0] vram_dout;
+wire [15:0] vram_dout_sdram;
+
+// Kept for the VRAM_BRAM = 0 path. See the note above on why registering was
+// necessary there and is not here.
 reg [14:0] vram_addr_r;
 reg [15:0] vram_din_r;
 reg        vram_we_r;
@@ -311,7 +327,23 @@ always @(posedge clk_sys) begin
     vram_we_r   <= o_vram0_we;
 end
 
-wire [15:0] vram_dout;
+generate
+if (VRAM_BRAM) begin : g_vram_bram
+    // 32768 x 16. Uninitialised, exactly like real hardware at power-up --
+    // every game clears VRAM before using it.
+    (* syn_ramstyle = "block_ram" *)
+    reg [15:0] vram_mem [0:32767];
+    reg [15:0] vram_q;
+    always @(posedge clk_sys) begin
+        if (o_vram0_we) vram_mem[o_vram0_a[14:0]] <= o_vram0_do;
+        vram_q <= vram_mem[o_vram0_a[14:0]];
+    end
+    assign vram_dout = vram_q;
+end else begin : g_vram_sdram
+    assign vram_dout = vram_dout_sdram;
+end
+endgenerate
+
 wire [7:0]  ram_dout;
 wire        ram_busy;
 wire [22:0] ram_addr;
@@ -398,10 +430,12 @@ memory_ctrl memory (
     .ram_busy     (ram_busy),
 
     // VRAM port, from REGISTERED copies -- see the always block above.
+    // With VRAM in block RAM the VDP port is unused. Writes are held off so
+    // the controller never issues a VDP access; its slots simply go idle.
     .vram_din     (vram_din_r),
-    .vram_write   (vram_we_r),
+    .vram_write   (VRAM_BRAM ? 1'b0 : vram_we_r),
     .vram_addr    ({2'b00, vram_addr_r}),
-    .vram_dout    (vram_dout),
+    .vram_dout    (vram_dout_sdram),
 
     .O_sdram_clk  (O_sdram_clk),
     .O_sdram_cke  (O_sdram_cke),
