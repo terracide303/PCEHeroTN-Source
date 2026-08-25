@@ -91,7 +91,19 @@ module rom_loader #(
     // So the first byte is compared against a known value from the ROM image.
     // One byte is not a checksum, but it distinguishes "read real data" from
     // "read nothing", which is the distinction that matters here.
-    output reg         rom_ok
+    output reg         rom_ok,
+
+    // Did SDRAM actually keep it?
+    //
+    // rom_ok proves the FLASH read is good. It says nothing about whether the
+    // byte survived the write into SDRAM -- the CPU port writes single bytes
+    // using DQM byte-selects, and if that is wrong the ROM in memory is
+    // corrupt while rom_ok still lights.
+    //
+    // So after the copy, address 0 is read straight back and compared. This is
+    // the same bisection that found the flash path was fine: prove the next
+    // link rather than guess at the one after it.
+    output reg         sdram_ok
 );
 
 wire [7:0]  fl_dout;
@@ -123,10 +135,12 @@ localparam S_WRDONE  = 3'd3;
 localparam S_RUN     = 3'd4;   // serving the CPU
 localparam S_FETCH   = 3'd5;
 localparam S_FETCHED = 3'd6;
+localparam S_VERIFY  = 3'd7;   // read address 0 back out of SDRAM
 
 reg [2:0] state;
 reg [7:0] hold_byte;
 reg [22:0] hold_addr;
+reg       verified;
 
 always @(posedge clk or negedge rstn) begin
     if (!rstn) begin
@@ -140,6 +154,8 @@ always @(posedge clk or negedge rstn) begin
         rom_rdy   <= 1'b0;
         rom_do    <= 8'd0;
         rom_ok    <= 1'b0;
+        sdram_ok  <= 1'b0;
+        verified  <= 1'b0;
     end else begin
         case (state)
 
@@ -163,8 +179,12 @@ always @(posedge clk or negedge rstn) begin
                 if (fl_index == 24'd0 && fl_dout == FIRST_BYTE)
                     rom_ok <= 1'b1;
             end else if (fl_done) begin
-                loading <= 1'b0;
-                state   <= S_RUN;
+                // Read address 0 back before releasing the core, so a corrupt
+                // SDRAM write cannot masquerade as a broken CPU.
+                ram_addr  <= SDRAM_BASE;
+                ram_write <= 1'b0;
+                ram_req   <= 1'b1;
+                state     <= S_VERIFY;
             end
         end
 
@@ -181,6 +201,16 @@ always @(posedge clk or negedge rstn) begin
             // so it must be released before the next request.
             ram_req <= 1'b0;
             if (!ram_busy) state <= S_COPY;
+        end
+
+        S_VERIFY: begin
+            if (ram_busy) ram_req <= 1'b0;
+            else if (!ram_req) begin
+                if (ram_dout == FIRST_BYTE) sdram_ok <= 1'b1;
+                verified <= 1'b1;
+                loading  <= 1'b0;       // release the core either way
+                state    <= S_RUN;
+            end
         end
 
         // --- serving the CPU ------------------------------------------------

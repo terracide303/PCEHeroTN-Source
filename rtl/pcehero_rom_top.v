@@ -285,7 +285,7 @@ wire [22:0] ram_addr;
 wire [7:0]  ram_din;
 wire        ram_req, ram_write;
 wire [7:0]  rom_do;
-wire        rom_rdy, loading, rom_ok;
+wire        rom_rdy, loading, rom_ok, sdram_ok;
 
 // The loader owns memory_ctrl's CPU port: first to copy the HuCard from flash
 // into SDRAM, then to serve the CPU's fetches from it. Serial rather than
@@ -310,7 +310,8 @@ rom_loader loader (
     .rom_do     (rom_do),
     .rom_rdy    (rom_rdy),
     .loading    (loading),
-    .rom_ok     (rom_ok)
+    .rom_ok     (rom_ok),
+    .sdram_ok   (sdram_ok)
 );
 
 memory_ctrl memory (
@@ -437,8 +438,7 @@ ELVDS_OBUF tmds_bufds [3:0] (
 //        0     | led[5] | loading the ROM from flash (should go out)
 //        1     | led[4] | ROM's first byte matched -- flash really read
 //        2     | led[3] | out of reset
-//        3     | led[2] | source frame tick, from the VDC's vertical blank,
-//              |        | divided so it is countable by eye
+//        3     | led[2] | SDRAM kept the ROM -- address 0 read back and matched
 //        4     | led[1] | the VDC's own vertical blanking -- CORE IS SCANNING
 //        5     | led[0] | HDMI frame tick, ~60 Hz
 //
@@ -471,7 +471,7 @@ end
 
 assign led[0] = ~hdmi_tick;
 assign led[1] = ~src_tick;
-assign led[2] = ~src_div[3];
+assign led[2] = ~sdram_ok;
 assign led[3] = ~reset_n;
 assign led[4] = ~rom_ok;
 assign led[5] = ~loading;
