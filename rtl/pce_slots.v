@@ -41,7 +41,29 @@
 // UNTESTED. No Gowin build has been run.
 //
 
-module pce_slots (
+module pce_slots #(
+    // clk_sys cycles per phase. **Not 1, and that was the bug.**
+    //
+    // memory_ctrl's SDRAM sequencer needs several clk_ram cycles inside each
+    // phase to issue activate, then read or write, then latch the result. In
+    // MSXHeroTN each phase lasts about FIVE SDRAM clocks -- its phase clock is
+    // 21.48 MHz against 108 MHz SDRAM.
+    //
+    // Advancing one phase per clk_sys cycle gave only TWO clk_ram clocks per
+    // phase at 86.4 MHz. The transactions completed but returned wrong data,
+    // which is what the SDRAM read-back check caught: the ROM was read
+    // correctly from flash and did not survive into memory.
+    //
+    // At 2, a phase is 46.3 ns -- essentially MSXHeroTN's 46.6 ns -- and a
+    // four-phase memory cycle is 185 ns against their 186. The VDC's actual
+    // demand is one access per 199 ns (docs/INTEGRATION.md's slot budget), so
+    // that fits. The earlier "one access per dot, 93 ns" figure confused the
+    // VDC's slot rate with its VRAM demand; most slots are NOP.
+    //
+    // If the read-back still fails, try 3 -- six SDRAM clocks per phase, at
+    // the cost of a 278 ns cycle which is slower than the VDC wants.
+    parameter PHASE_DIV = 2
+) (
     input  wire clk_sys,
     input  wire reset,
 
@@ -55,19 +77,34 @@ module pce_slots (
 // The four-state counter, restarted by each dot so the memory cycle keeps a
 // fixed relationship to the VDC's address.
 reg [1:0] phase = 2'd0;
+reg [7:0] tick  = 0;
+
+// The next phase value, so the outputs stay one step ahead exactly as
+// vdp_ssg's registered outputs do.
+reg [1:0] nxt;
+always @* begin
+    if (video_ce)                  nxt = 2'd0;
+    else if (tick == PHASE_DIV-1)  nxt = phase + 2'd1;
+    else                           nxt = phase;
+end
 
 always @(posedge clk_sys) begin
     if (reset) begin
         phase       <= 2'd0;
+        tick        <= 0;
         video_dhclk <= 1'b0;
         video_dlclk <= 1'b1;
     end else begin
-        if (video_ce) phase <= 2'd0;
-        else          phase <= phase + 2'd1;
+        if (video_ce) begin
+            phase <= 2'd0;
+            tick  <= 0;
+        end else if (tick == PHASE_DIV-1) begin
+            phase <= phase + 2'd1;
+            tick  <= 0;
+        end else
+            tick <= tick + 1'b1;
 
-        // Emitted one cycle behind the phase, exactly as vdp_ssg registers
-        // its outputs. The pattern, not the encoding, is what matters.
-        case (video_ce ? 2'd0 : (phase + 2'd1))
+        case (nxt)
             2'd0: begin video_dhclk <= 1'b0; video_dlclk <= 1'b1; end
             2'd1: begin video_dhclk <= 1'b1; video_dlclk <= 1'b0; end
             2'd2: begin video_dhclk <= 1'b0; video_dlclk <= 1'b0; end
