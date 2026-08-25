@@ -186,6 +186,13 @@ entity pce_top is
 
 		-- From inside the VDC. See huc6270.vhd for why these three.
 		DBG_VDISP      : out std_logic;
+		-- Work RAM, newly enabled and never verified. The stack and zero page
+		-- live here; if reads do not return what was written the CPU executes
+		-- garbage, which is what the AR pattern and the boot-to-boot variation
+		-- both look like.
+		DBG_RAM_WE     : out std_logic;
+		DBG_RAM_DO     : out std_logic_vector(7 downto 0);
+
 		DBG_CR_IE_VC   : out std_logic;
 		DBG_IRQ_VBL    : out std_logic;
 		DBG_AR         : out std_logic_vector(4 downto 0);

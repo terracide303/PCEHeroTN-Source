@@ -164,6 +164,8 @@ wire o_vce_wr, o_vdc_wr;
 wire o_vram_write_raw, o_vram_a15;
 wire o_vdisp, o_cpuwr_pend, o_slot_cpu;
 wire o_cr_ie_vc, o_irq_vbl;
+wire o_ram_we;
+wire [7:0] o_ram_do;
 wire [4:0] o_ar;
 wire [1:0] o_vdc_wr_a;
 wire [7:0] o_cpu_do;
@@ -272,6 +274,8 @@ pce_top pce (
     .DBG_VRAM_WRITE   (o_vram_write_raw),
     .DBG_VRAM_A15     (o_vram_a15),
     .DBG_VDISP        (o_vdisp),
+    .DBG_RAM_WE       (o_ram_we),
+    .DBG_RAM_DO       (o_ram_do),
     .DBG_CR_IE_VC     (o_cr_ie_vc),
     .DBG_IRQ_VBL      (o_irq_vbl),
     .DBG_AR           (o_ar),
@@ -657,7 +661,7 @@ assign led[0] = ~heartbeat[24];
 // AR EVER NON-ZERO (sticky). Replaces the AR==2 check: AR is never 2 and
 // never 5, so the question is now whether the pointer moves at all.
 // GAME ENABLED THE VBLANK INTERRUPT IN CR (sticky). Replaces the AR
-assign led[1] = ~ar_or[0];
+assign led[1] = ~loading;
 // VDC READ A NON-ZERO VRAM WORD (sticky). Replaces sticky_sdram_ok, which is
 // proven lit and has no more to tell us.
 // RESET VECTOR READ CORRECTLY (sticky). Replaces vram_read_nonzero, which was
@@ -668,7 +672,7 @@ assign led[1] = ~ar_or[0];
 // CPU WROTE THE VCE (sticky) -- the sixth instruction of the game.
 // VDC ATTEMPTED A VRAM WRITE, before the address mask (sticky). Replaces
 // vce_written, which read inconsistently across boots and is not trustworthy.
-assign led[2] = ~ar_or[1];
+assign led[2] = ~ar_or[4];
 
 // ---------------------------------------------------------------------------
 // IS THE CPU ACTUALLY RUNNING?
@@ -826,6 +830,35 @@ always @(posedge clk_sys)
 //
 // This is worth more than any further single-bit test: it turns "which of my
 // guesses is right" into "what is the machine actually doing".
+// DOES WORK RAM ACTUALLY WORK?
+//
+// It was enabled today and never verified -- the same mistake as this morning,
+// when the ROM path was assumed rather than measured. The stack and zero page
+// both live here, so if reads do not return what was written the CPU executes
+// garbage.
+//
+// And garbage is what the evidence looks like: AR's sticky OR is all ones,
+// which random values produce just as readily as a full register sweep, and
+// the pattern CHANGES BETWEEN BOOTS. A deterministic system does not vary
+// unless something uninitialised or marginal is feeding it.
+//
+//   ram_write_seen    the CPU ever wrote work RAM at all
+//   ram_read_nonzero  a read ever returned a non-zero byte. Block RAM powers up
+//                     zeroed, so this only lights if something written came
+//                     back -- which is the property that matters.
+reg ram_write_seen = 0;
+reg ram_read_nonzero = 0;
+always @(posedge clk_sys) begin
+    if (!loading && o_ram_we)          ram_write_seen   <= 1'b1;
+    if (!loading && o_ram_do != 8'd0)  ram_read_nonzero <= 1'b1;
+end
+
+// AR held exactly 2 -- re-checked, since the sticky OR cannot distinguish
+// "selected register 2" from "held a value with bit 1 set".
+reg ar2_exact = 0;
+always @(posedge clk_sys)
+    if (!loading && o_ar == 5'd2) ar2_exact <= 1'b1;
+
 reg [4:0] ar_or = 0;
 always @(posedge clk_sys)
     if (!loading) ar_or <= ar_or | o_ar;
@@ -890,7 +923,7 @@ end
 // told us nothing. This distinguishes "the loader waited and SDRAM came up"
 // from "the wait was never satisfied" if the read-back still fails.
 // CPU HAS WRITTEN VRAM (sticky). Replaces mem_ready, now proven lit.
-assign led[3] = ~ar_or[2];
+assign led[3] = ~ar2_exact;
 // CORE EMITS A NON-BLACK PIXEL (sticky). Replaces sticky_rom_ok, proven lit
 // for several builds now and with nothing further to contribute.
 // CPU WROTE A VDC REGISTER (sticky). Replaces core_pixel_nonzero: no pixel can
@@ -898,7 +931,7 @@ assign led[3] = ~ar_or[2];
 // VDC's VRAM ADDRESS BIT 15 EVER SET (sticky) -- the mask condition itself.
 // Replaces vdc_written, now proven lit.
 // CPU WROTE THE VRAM DATA PORT, VDC register $02 (sticky).
-assign led[4] = ~ar_or[3];
-assign led[5] = ~ar_or[4];
+assign led[4] = ~ram_read_nonzero;
+assign led[5] = ~ram_write_seen;
 
 endmodule
