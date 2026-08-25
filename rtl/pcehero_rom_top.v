@@ -878,12 +878,10 @@ always @(posedge clk_sys)
 // distance every run. That alone would explain the boot-to-boot variation.
 //
 // Dark = loaded exactly once. Lit = it restarted.
-reg loading_d = 0;
+// Reuses the existing loading_d and sticky_loaded above.
 reg loader_restarted = 0;
-always @(posedge clk_sys) begin
-    loading_d <= loading;
+always @(posedge clk_sys)
     if (loading & ~loading_d & sticky_loaded) loader_restarted <= 1'b1;
-end
 reg rom_mismatch = 0;
 always @(posedge clk_sys) begin
     if (!loading && rom_rdy) begin
