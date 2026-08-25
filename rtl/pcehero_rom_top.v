@@ -321,7 +321,17 @@ pce_slots slots (
 // blocks, plus ~8 for the PSG volume table, 1 for the palette and ~2 for
 // pce_video's line buffers: about 43 of 46. If synthesis will not fit it, set
 // VRAM_BRAM to 0 and everything reverts to the SDRAM path unchanged.
-localparam VRAM_BRAM = 1;
+// **0 again: work RAM needs the blocks more than VRAM does.**
+//
+// VRAM in block RAM cost 32 of 46 blocks and took the design to 46/46 with
+// nothing spare -- and it was argued from a false premise anyway. The VDC was
+// never attempting VRAM writes, because the CPU was executing garbage for want
+// of a working stack.
+//
+// Work RAM is only 4 blocks and is not optional: the stack and zero page both
+// live in it. VRAM goes back through memory_ctrl, whose VDP path was never
+// actually shown to be broken -- nothing ever asked it to write.
+localparam VRAM_BRAM = 0;
 
 wire [15:0] vram_dout;
 wire [15:0] vram_dout_sdram;

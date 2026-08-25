@@ -43,7 +43,22 @@ entity pce_top is
 		WITH_CD : integer := 0;          -- no CD unit, no Arcade Card
 		PSG_O_WIDTH: integer := 16;
 		MAX_SPRITES: integer := 64;      -- the real hardware's limit
-		USE_INTERNAL_RAM: integer := 0   -- work RAM external too, 4 blocks saved
+		-- **MUST BE 1. Setting this to 0 broke the machine completely.**
+		--
+		-- With 0 the internal work RAM is removed and RAM_DO is tied to zero,
+		-- on the assumption that the work RAM is provided externally through
+		-- EXT_RAM_*. PCEHeroTN never implemented that and tied EXT_RAM_DI to
+		-- zero, so every read of working RAM returned 0.
+		--
+		-- The HuC6280's zero page AND hardware stack both live at $2000-$21FF,
+		-- inside working RAM. So every JSR/BSR pushed into nothing and every
+		-- RTS pulled zeros and returned to a garbage address. The CPU executed
+		-- nonsense from its first subroutine call onward -- fetching happily,
+		-- writing a few VDC registers before that first call, and never
+		-- reaching any real initialisation.
+		--
+		-- Four block RAMs. Not a saving worth making.
+		USE_INTERNAL_RAM: integer := 1
 	);
 	port(
 		RESET       : in  std_logic;
