@@ -163,6 +163,8 @@ wire o_vdc_irq_n;
 wire o_vce_wr, o_vdc_wr;
 wire o_vram_write_raw, o_vram_a15;
 wire o_vdisp, o_cpuwr_pend, o_slot_cpu;
+wire [4:0] o_ar;
+wire [1:0] o_vdc_wr_a;
 
 pce_top pce (
 .RESET            (core_reset),
@@ -268,6 +270,8 @@ pce_top pce (
     .DBG_VRAM_WRITE   (o_vram_write_raw),
     .DBG_VRAM_A15     (o_vram_a15),
     .DBG_VDISP        (o_vdisp),
+    .DBG_AR           (o_ar),
+    .DBG_VDC_WR_A     (o_vdc_wr_a),
     .DBG_CPUWR_PEND   (o_cpuwr_pend),
     .DBG_SLOT_CPU     (o_slot_cpu)
 );
@@ -635,9 +639,9 @@ assign led[0] = ~heartbeat[24];
 // Now it is a level: dark = loaded exactly once, lit = it restarted.
 // CPU FETCH ACTIVITY. Blinks while the CPU executes; steady = frozen.
 // Replaces the restart indicator, proven off across several builds.
-// VDC SLOT MACHINE REACHES A CPU SLOT (sticky). Replaces fetch activity,
-// which is proven blinking and has nothing left to say.
-assign led[1] = ~slot_cpu_seen;
+// VRAM DATA REGISTER EVER SELECTED (sticky). Replaces the slot check, now
+// proven lit.
+assign led[1] = ~ar2_seen;
 // VDC READ A NON-ZERO VRAM WORD (sticky). Replaces sticky_sdram_ok, which is
 // proven lit and has no more to tell us.
 // RESET VECTOR READ CORRECTLY (sticky). Replaces vram_read_nonzero, which was
@@ -648,9 +652,9 @@ assign led[1] = ~slot_cpu_seen;
 // CPU WROTE THE VCE (sticky) -- the sixth instruction of the game.
 // VDC ATTEMPTED A VRAM WRITE, before the address mask (sticky). Replaces
 // vce_written, which read inconsistently across boots and is not trustworthy.
-// VDC ENTERED VERTICAL BLANK (sticky), from a VDISP falling edge -- not from
-// IRQ_VBL, which the game must enable before it can ever fire.
-assign led[2] = ~vbl_seen;
+// CONTROL REGISTER EVER SELECTED (sticky). Replaces the vblank check, now
+// proven lit -- the VDC's vertical timing is confirmed running.
+assign led[2] = ~ar5_seen;
 
 // ---------------------------------------------------------------------------
 // IS THE CPU ACTUALLY RUNNING?
@@ -754,6 +758,31 @@ always @(posedge clk_sys)
 //                   this is dark the CPU never asks for a VRAM write at all.
 //   slot_cpu_seen   the slot machine reaches a CPU slot. If dark, the VDC
 //                   could not service a write even if one were pending.
+// HOW FAR DOES THE GAME'S VDC SETUP GET?
+//
+// Hardware says the VDC is healthy: VDISP falls every frame and the slot
+// machine reaches CPU slots. But the CPU never writes register $02, the VRAM
+// data port. So the game programs SOME registers and never reaches the code
+// that fills video memory.
+//
+// The CPU selects a register by writing $00, then accesses it via $02/$03.
+// These say which it selects and whether it ever drives the data port at all.
+//
+//   ar2_seen   the VRAM data register was ever selected
+//   ar5_seen   the control register was ever selected -- CR holds the vblank
+//              interrupt enable, and without it IRQ_VBL can never fire, so a
+//              game polling the status bit would spin forever
+//   wr_hi_seen a VDC write to $03, the high byte, which is what actually
+//              triggers a VRAM write
+reg ar2_seen = 0;
+reg ar5_seen = 0;
+reg wr_hi_seen = 0;
+always @(posedge clk_sys) begin
+    if (!loading && o_ar == 5'd2) ar2_seen <= 1'b1;
+    if (!loading && o_ar == 5'd5) ar5_seen <= 1'b1;
+    if (!loading && o_vdc_wr && o_vdc_wr_a == 2'b11) wr_hi_seen <= 1'b1;
+end
+
 reg vbl_seen = 0;
 reg vdisp_d = 0;
 reg cpuwr_pend_seen = 0;
@@ -815,7 +844,8 @@ assign led[3] = ~vram_written;
 // VDC's VRAM ADDRESS BIT 15 EVER SET (sticky) -- the mask condition itself.
 // Replaces vdc_written, now proven lit.
 // CPU WROTE THE VRAM DATA PORT, VDC register $02 (sticky).
-assign led[4] = ~cpuwr_pend_seen;
+// VDC WRITE TO $03, THE HIGH BYTE -- what actually triggers a VRAM write.
+assign led[4] = ~wr_hi_seen;
 assign led[5] = ~loading;
 
 endmodule

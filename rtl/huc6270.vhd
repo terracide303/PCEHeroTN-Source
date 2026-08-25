@@ -84,6 +84,14 @@ entity HUC6270 is
 		--   DBG_CPUWR_PEND  the CPU wrote VDC register $02, the VRAM data port
 		--   DBG_SLOT_CPU    the slot machine actually reaches a CPU slot
 		DBG_VDISP			: out std_logic;
+
+		-- The register pointer. The CPU selects a VDC register by writing $00,
+		-- then reads or writes it through $02/$03. Knowing WHICH register it
+		-- selects says how far the game's VDC setup actually gets.
+		--   AR = 0  MAWR, the VRAM write address
+		--   AR = 2  VWR,  the VRAM data port   <- never written, per hardware
+		--   AR = 5  CR,   control, incl. the vblank interrupt enable
+		DBG_AR				: out std_logic_vector(4 downto 0);
 		DBG_CPUWR_PEND		: out std_logic;
 		DBG_SLOT_CPU		: out std_logic;
 
@@ -1539,6 +1547,7 @@ begin
 	end process;
 	
 	DBG_VDISP      <= VDISP;
+	DBG_AR         <= AR;
 	DBG_CPUWR_PEND <= CPUWR_PEND;
 	DBG_SLOT_CPU   <= '1' when SLOT = CPU else '0';
 

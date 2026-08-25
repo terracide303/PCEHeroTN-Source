@@ -171,6 +171,8 @@ entity pce_top is
 
 		-- From inside the VDC. See huc6270.vhd for why these three.
 		DBG_VDISP      : out std_logic;
+		DBG_AR         : out std_logic_vector(4 downto 0);
+		DBG_VDC_WR_A   : out std_logic_vector(1 downto 0);
 		DBG_CPUWR_PEND : out std_logic;
 		DBG_SLOT_CPU   : out std_logic
 	);
@@ -467,6 +469,7 @@ port map(
 	IRQ_N		=> VDC0_IRQ_N,
 
 	DBG_VDISP      => DBG_VDISP,
+	DBG_AR         => DBG_AR,
 	DBG_CPUWR_PEND => DBG_CPUWR_PEND,
 	DBG_SLOT_CPU   => DBG_SLOT_CPU,
 
@@ -522,6 +525,7 @@ generate_SGX: if (LITE = 0) generate begin
 		IRQ_N		=> VDC1_IRQ_N,
 
 		DBG_VDISP      => open,
+		DBG_AR         => open,
 		DBG_CPUWR_PEND => open,
 		DBG_SLOT_CPU   => open,
 
@@ -840,6 +844,7 @@ end generate;
 -- this one -- it would output the least significant bits of a 24-bit sample,
 -- i.e. quiet noise instead of the signal.
 DBG_VDC_IRQ_N <= VDC0_IRQ_N;
+DBG_VDC_WR_A   <= CPU_A(1 downto 0);
 DBG_VRAM_WRITE <= VRAM0_WRITE;
 DBG_VRAM_A15   <= VRAM0_ADDR(15);
 DBG_VCE_WR    <= '1' when CPU_VCE_SEL_N  = '0' and CPU_WR_N = '0' and CPU_CE = '1' else '0';
