@@ -663,7 +663,7 @@ assign led[0] = ~heartbeat[24];
 // AR EVER NON-ZERO (sticky). Replaces the AR==2 check: AR is never 2 and
 // never 5, so the question is now whether the pointer moves at all.
 // GAME ENABLED THE VBLANK INTERRUPT IN CR (sticky). Replaces the AR
-assign led[1] = ~loading;
+assign led[1] = ~loader_restarted;   // LIT = LOADER RESTARTED
 // VDC READ A NON-ZERO VRAM WORD (sticky). Replaces sticky_sdram_ok, which is
 // proven lit and has no more to tell us.
 // RESET VECTOR READ CORRECTLY (sticky). Replaces vram_read_nonzero, which was
@@ -865,6 +865,25 @@ always @(posedge clk_sys)
 // **A lit LED here means corruption.** That is the opposite polarity to every
 // other check on the board, and it is deliberate: a mismatch detector that
 // only lights on failure cannot be confused with a pass.
+// DID THE LOADER RESTART?
+//
+// Dennis thought `loading` might be blinking fast at power-up and could not
+// tell -- which is rule 4 exactly: nobody can read a fast toggle by eye, so
+// the instrument was wrong, not the observation. Measured as a LEVEL instead.
+//
+// `loading` should be one pulse: high at power-up, ~125 ms while the loader
+// waits for SDRAM init and copies the ROM, then low forever. Any second rising
+// edge means it restarted -- re-copying the ROM and holding the core in reset
+// each time, which would reset the CPU mid-execution and give a different
+// distance every run. That alone would explain the boot-to-boot variation.
+//
+// Dark = loaded exactly once. Lit = it restarted.
+reg loading_d = 0;
+reg loader_restarted = 0;
+always @(posedge clk_sys) begin
+    loading_d <= loading;
+    if (loading & ~loading_d & sticky_loaded) loader_restarted <= 1'b1;
+end
 reg rom_mismatch = 0;
 always @(posedge clk_sys) begin
     if (!loading && rom_rdy) begin
