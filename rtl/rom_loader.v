@@ -84,6 +84,8 @@ module rom_loader #(
     //     .rd(use_sdr & (rom_rd | cd_ram_rd) & ce_rom)
     // where ce_rom is ROM_CLKEN. It marks the one cycle where a ROM access
     // is meaningful.
+    // Unused since the deadlock fix below -- kept so the port list still
+    // matches pce_top's ROM_CLKEN and the instantiations do not change.
     input  wire        rom_clken,
     output reg  [7:0]  rom_do,
     output wire        rom_rdy,
@@ -250,9 +252,32 @@ always @(posedge clk or negedge rstn) begin
         //
         // So readiness is now derived from the address: ready only while the
         // byte being held was fetched for the address currently on rom_a.
+        //
+        // **DO NOT GATE THIS ON ROM_CLKEN. That was a deadlock.**
+        //
+        // HUC6280.vhd only pulses its clock enable while WAIT_N is high:
+        //
+        //     if WAIT_N = '1' then CPU_CE <= '1';
+        //     CE <= CPU_CE and CPU_RDY;
+        //
+        // and pce_top wires WAIT_N to ROM_RDY, ROM_CLKEN to CPU_CE. So gating
+        // the fetch on rom_clken closes a loop: rom_rdy is low until we fetch,
+        // the CPU stops pulsing CE because rom_rdy is low, and we wait for a CE
+        // that can no longer arrive. The CPU froze on its first reset-vector
+        // read and never executed an instruction.
+        //
+        // rom_clken was added because rom_rd is a LEVEL and triggering on it
+        // alone re-fetches every cycle. That reason was sound; the cure was
+        // wrong. `!addr_match` already prevents re-fetching -- once the byte
+        // for this address is held, no new fetch starts -- so the level is
+        // harmless without any clock enable.
+        //
+        // The CPU holds rom_a and rom_rd steady while stalled, so latching the
+        // address here is safe. If rom_a is momentarily unstable, addr_match
+        // simply goes false again and we re-fetch, which is self-correcting.
         S_RUN: begin
             ram_write <= 1'b0;
-            if (rom_rd && rom_clken && !addr_match) begin
+            if (rom_rd && !addr_match) begin
                 ram_addr <= SDRAM_BASE + {1'b0, rom_a};
                 ram_req  <= 1'b1;
                 state    <= S_FETCH;
