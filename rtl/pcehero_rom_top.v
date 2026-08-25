@@ -436,10 +436,11 @@ ELVDS_OBUF tmds_bufds [3:0] (
 //   from USB-C | signal | meaning
 //   -----------|--------|--------------------------------------------------
 //        0     | led[5] | loading the ROM from flash (should go out)
-//        1     | led[4] | ROM's first byte matched -- flash really read
+//        1     | led[4] | flash read good (STICKY -- survives restarts)
 //        2     | led[3] | out of reset
-//        3     | led[2] | SDRAM kept the ROM -- address 0 read back and matched
-//        4     | led[1] | the VDC's own vertical blanking -- CORE IS SCANNING
+//        3     | led[2] | SDRAM kept the ROM (STICKY -- survives restarts)
+//        4     | led[1] | RELOAD COUNTER bit 0 -- toggles on every loader restart.
+//              |        | Steady = loaded once. Blinking = looping.
 //        5     | led[0] | HDMI frame tick, ~60 Hz
 //
 // So the two that should be seen blinking are the two FURTHEST from USB-C.
@@ -469,11 +470,37 @@ always @(posedge clk_sys) begin
     if (o_video_vbl && !svbl_d) src_div <= src_div + 1'b1;
 end
 
+// ---------------------------------------------------------------------------
+// Sticky progress, and a reload counter.
+//
+// The loader turned out to be LOOPING -- copying, verifying, then starting
+// again -- which made the LEDs unreadable: they showed instantaneous state, so
+// `loading` and `sdram_ok` appeared lit at the same time even though they are
+// set in the same line of code.
+//
+// These registers have NO reset, so they survive whatever is restarting the
+// loader and report the furthest point ever reached rather than where it
+// happens to be. `reloads` counts restarts directly, which is the measurement
+// that was missing.
+reg sticky_rom_ok   = 0;
+reg sticky_sdram_ok = 0;
+reg sticky_loaded   = 0;
+reg loading_d       = 0;
+reg [3:0] reloads   = 0;
+
+always @(posedge clk_sys) begin
+    loading_d <= loading;
+    if (rom_ok)             sticky_rom_ok   <= 1'b1;
+    if (sdram_ok)           sticky_sdram_ok <= 1'b1;
+    if (!loading)           sticky_loaded   <= 1'b1;
+    if (loading & ~loading_d) reloads <= reloads + 1'b1;   // a restart
+end
+
 assign led[0] = ~hdmi_tick;
-assign led[1] = ~src_tick;
-assign led[2] = ~sdram_ok;
+assign led[1] = ~reloads[0];   // toggles on every restart
+assign led[2] = ~sticky_sdram_ok;
 assign led[3] = ~reset_n;
-assign led[4] = ~rom_ok;
+assign led[4] = ~sticky_rom_ok;
 assign led[5] = ~loading;
 
 endmodule
