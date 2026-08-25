@@ -72,10 +72,21 @@ clocks clocks_inst (
 
 // Held in reset until the PLL is up. COLD_RESET drives the sweep that clears
 // VRAM and work RAM, so it must outlast 32K clocks.
+// Power-on reset, deliberately NOT gated on pll_locked.
+//
+// This previously used `negedge pll_locked` as an asynchronous reset, with
+// pll_locked being the AND of BOTH PLLs' lock outputs. Lock signals glitch --
+// that is normal behaviour, not a fault -- and ANDing two of them doubles the
+// chance of a momentary drop. Every glitch cleared this counter and restarted
+// the whole design about 3 ms later, which showed on the board as the ROM
+// loader looping forever with `loading` and `rom_ok` blinking fast.
+//
+// Gating on lock bought nothing anyway: clk_sys is a CLKDIV output off the
+// PLL, so it does not run at all until the PLL is locked. The counter cannot
+// advance before then, which is exactly the guarantee the gating was for.
 reg [17:0] rst_cnt = 0;
-always @(posedge clk_sys or negedge pll_locked) begin
-    if (!pll_locked) rst_cnt <= 0;
-    else if (!rst_cnt[17]) rst_cnt <= rst_cnt + 1'b1;
+always @(posedge clk_sys) begin
+    if (!rst_cnt[17]) rst_cnt <= rst_cnt + 1'b1;
 end
 // TWO resets, and the difference matters.
 //
@@ -374,10 +385,12 @@ pce_video video (
 
 // Power-on reset for the display side, plus the per-frame resync pulse that
 // keeps the HDMI timing generator aligned to the PC Engine's.
+// Same reasoning as rst_cnt above: not gated on pll_locked, because clk_pixel
+// is the crystal and clk_pixel_x5 comes from the HDMI PLL, so a glitching lock
+// output can only cause spurious resets, never prevent a real one.
 reg [7:0] vrst_cnt = 0;
-always @(posedge clk_pixel or negedge pll_locked) begin
-    if (!pll_locked)        vrst_cnt <= 0;
-    else if (!vrst_cnt[7])  vrst_cnt <= vrst_cnt + 1'b1;
+always @(posedge clk_pixel) begin
+    if (!vrst_cnt[7]) vrst_cnt <= vrst_cnt + 1'b1;
 end
 wire hdmi_reset = ~vrst_cnt[7] | hdmi_resync;
 
