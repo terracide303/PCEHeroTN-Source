@@ -71,12 +71,19 @@ entity HUC6270 is
 		-- PCEHeroTN diagnostics. RAM_WE never asserts on hardware, and it can
 		-- only do so when SLOT = CPU and CPUWR_EXEC = '1'. These three expose
 		-- the chain that leads there:
-		--   DBG_IRQ_VBL     the VDC's own vertical blank -- if this never
-		--                   fires, a game waiting on vblank waits forever and
-		--                   never gets as far as loading VRAM
+		--   DBG_VDISP       the VDC's vertical display flag. NOT IRQ_VBL:
+		--                   IRQ_VBL is gated on CR_IE_VC, the game's interrupt
+		--                   ENABLE bit --
+		--                       if VDISP = '0' and VDISP_OLD = '1' then
+		--                           if CR_IE_VC = '1' then IRQ_VBL <= '1';
+		--                   -- so a dark IRQ_VBL proves nothing; the game may
+		--                   simply poll the status register instead. VDISP
+		--                   falls every frame no matter what the game sets, so
+		--                   it answers "is the VDC's vertical timing running"
+		--                   on its own.
 		--   DBG_CPUWR_PEND  the CPU wrote VDC register $02, the VRAM data port
 		--   DBG_SLOT_CPU    the slot machine actually reaches a CPU slot
-		DBG_IRQ_VBL			: out std_logic;
+		DBG_VDISP			: out std_logic;
 		DBG_CPUWR_PEND		: out std_logic;
 		DBG_SLOT_CPU		: out std_logic;
 
@@ -1531,7 +1538,7 @@ begin
 		end case;
 	end process;
 	
-	DBG_IRQ_VBL    <= IRQ_VBL;
+	DBG_VDISP      <= VDISP;
 	DBG_CPUWR_PEND <= CPUWR_PEND;
 	DBG_SLOT_CPU   <= '1' when SLOT = CPU else '0';
 

@@ -170,7 +170,7 @@ entity pce_top is
 		DBG_VRAM_A15   : out std_logic;
 
 		-- From inside the VDC. See huc6270.vhd for why these three.
-		DBG_IRQ_VBL    : out std_logic;
+		DBG_VDISP      : out std_logic;
 		DBG_CPUWR_PEND : out std_logic;
 		DBG_SLOT_CPU   : out std_logic
 	);
@@ -466,7 +466,7 @@ port map(
 	BUSY_N	=> VDC0_BUSY_N,
 	IRQ_N		=> VDC0_IRQ_N,
 
-	DBG_IRQ_VBL    => DBG_IRQ_VBL,
+	DBG_VDISP      => DBG_VDISP,
 	DBG_CPUWR_PEND => DBG_CPUWR_PEND,
 	DBG_SLOT_CPU   => DBG_SLOT_CPU,
 
@@ -521,7 +521,7 @@ generate_SGX: if (LITE = 0) generate begin
 		BUSY_N	=> VDC1_BUSY_N,
 		IRQ_N		=> VDC1_IRQ_N,
 
-		DBG_IRQ_VBL    => open,
+		DBG_VDISP      => open,
 		DBG_CPUWR_PEND => open,
 		DBG_SLOT_CPU   => open,
 

@@ -162,7 +162,7 @@ wire o_video_vbl;
 wire o_vdc_irq_n;
 wire o_vce_wr, o_vdc_wr;
 wire o_vram_write_raw, o_vram_a15;
-wire o_irq_vbl, o_cpuwr_pend, o_slot_cpu;
+wire o_vdisp, o_cpuwr_pend, o_slot_cpu;
 
 pce_top pce (
 .RESET            (core_reset),
@@ -267,7 +267,7 @@ pce_top pce (
     .DBG_VDC_WR       (o_vdc_wr),
     .DBG_VRAM_WRITE   (o_vram_write_raw),
     .DBG_VRAM_A15     (o_vram_a15),
-    .DBG_IRQ_VBL      (o_irq_vbl),
+    .DBG_VDISP        (o_vdisp),
     .DBG_CPUWR_PEND   (o_cpuwr_pend),
     .DBG_SLOT_CPU     (o_slot_cpu)
 );
@@ -648,7 +648,8 @@ assign led[1] = ~slot_cpu_seen;
 // CPU WROTE THE VCE (sticky) -- the sixth instruction of the game.
 // VDC ATTEMPTED A VRAM WRITE, before the address mask (sticky). Replaces
 // vce_written, which read inconsistently across boots and is not trustworthy.
-// VDC REACHED VERTICAL BLANK (sticky) -- the prime suspect.
+// VDC ENTERED VERTICAL BLANK (sticky), from a VDISP falling edge -- not from
+// IRQ_VBL, which the game must enable before it can ever fire.
 assign led[2] = ~vbl_seen;
 
 // ---------------------------------------------------------------------------
@@ -744,18 +745,22 @@ always @(posedge clk_sys)
 // INSIDE THE VDC. RAM_WE never asserts, and it can only do so when
 // SLOT = CPU and CPUWR_EXEC = '1'. These follow the chain to that point.
 //
-//   vbl_seen        the VDC's own vertical blank. A game waiting on vblank
-//                   before loading VRAM waits forever without it, which fits
-//                   every symptom: CPU executing, VDC programmed, no VRAM.
+//   vbl_seen        a FALLING EDGE of VDISP -- the VDC entering vertical
+//                   blank. Deliberately not IRQ_VBL: that is gated on the
+//                   game's CR_IE_VC enable bit, so a dark IRQ proves nothing.
+//                   VDISP falls every frame regardless, so this answers "is
+//                   the VDC's vertical timing running at all".
 //   cpuwr_pend_seen the CPU wrote VDC register $02, the VRAM data port. If
 //                   this is dark the CPU never asks for a VRAM write at all.
 //   slot_cpu_seen   the slot machine reaches a CPU slot. If dark, the VDC
 //                   could not service a write even if one were pending.
 reg vbl_seen = 0;
+reg vdisp_d = 0;
 reg cpuwr_pend_seen = 0;
 reg slot_cpu_seen = 0;
 always @(posedge clk_sys) begin
-    if (!loading && o_irq_vbl)     vbl_seen        <= 1'b1;
+    vdisp_d <= o_vdisp;
+    if (!loading && vdisp_d && !o_vdisp) vbl_seen <= 1'b1;   // falling edge
     if (!loading && o_cpuwr_pend)  cpuwr_pend_seen <= 1'b1;
     if (!loading && o_slot_cpu)    slot_cpu_seen   <= 1'b1;
 end
