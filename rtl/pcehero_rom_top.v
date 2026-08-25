@@ -587,7 +587,9 @@ assign led[0] = ~heartbeat[24];
 // CPU FETCH ACTIVITY. Blinks while the CPU executes; steady = frozen.
 // Replaces the restart indicator, proven off across several builds.
 assign led[1] = ~fetches[21];
-assign led[2] = ~sticky_sdram_ok;
+// VDC READ A NON-ZERO VRAM WORD (sticky). Replaces sticky_sdram_ok, which is
+// proven lit and has no more to tell us.
+assign led[2] = ~vram_read_nonzero;
 
 // ---------------------------------------------------------------------------
 // IS THE CPU ACTUALLY RUNNING?
@@ -601,6 +603,26 @@ assign led[2] = ~sticky_sdram_ok;
 // huc6260 is drawing the border palette, so the video path works. The active
 // area is black because the VDC is rendering an empty VRAM. Nothing has been
 // written to it.
+// DOES THE VDC EVER READ A NON-ZERO BYTE OUT OF VRAM?
+//
+// The CPU writes VRAM (led[3] proves it) and the screen is still empty. The
+// remaining link is the VDP READ path, and it is the one thing never checked.
+//
+// ram_dout was re-timed to latch at the (1,1) corner because the sequencer
+// steps twice per phase at 43.2 MHz. vram_dout got no equivalent fix -- it
+// goes straight from memory_ctrl to the VDC. If writes land while reads come
+// back stale or zero, the CPU fills video memory correctly and the VDC still
+// renders nothing, which is precisely what is on screen.
+//
+// Zero is the telling value: an all-zero BAT means tile 0 everywhere, which
+// draws as a blank picture inside a correct border. Exactly what we see.
+//
+// Lit   -> reads work; the fault is VDC configuration, not memory.
+// Dark  -> every VRAM read returns zero; the read path is broken.
+reg vram_read_nonzero = 0;
+always @(posedge clk_sys)
+    if (!loading && vram_dout != 16'd0) vram_read_nonzero <= 1'b1;
+
 reg [21:0] fetches = 0;
 reg        vram_written = 0;
 reg [21:0] rom_a_d = 0;
