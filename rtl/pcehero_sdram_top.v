@@ -263,6 +263,36 @@ wire [15:0] vram_dout;
 wire [7:0]  ram_dout;
 wire        ram_busy;
 
+// ---------------------------------------------------------------------------
+// SDRAM refresh. **This was tied to 1'b1, which disabled refresh entirely.**
+//
+// memory_ctrl only issues an auto-refresh when bus_rfsh_n is LOW:
+//
+//     else if( bus_rfsh_n == 0 && video_dlclk == 1 && vram_write == 0 )
+//         SdrSta <= 3'b010;   //-- refresh
+//
+// In MSXHeroTN that pin came straight from the Z80's RFSH_N, which pulses low
+// once per M1 cycle -- its own comment counts ">100k ciclos RFSH del Z80 por
+// frame". The controller never had a refresh timer of its own; it piggybacked
+// on the CPU. The HuC6280 has no equivalent signal, so tying it high looked
+// harmless and silently switched refresh off for good.
+//
+// Why VRAM survived that and the ROM did not: the VDC reads VRAM continuously,
+// and every row activation refreshes that row as a side effect. Phase 1.2 and
+// 1.3 therefore looked fine. The HuCard is written once into bank 0 and then
+// left alone, so nothing kept it alive -- and address 0 is written FIRST and
+// verified LAST, sitting untouched for the whole ~48 ms copy. That is the one
+// byte most likely to have decayed, which is why the read-back never passed.
+//
+// So: one refresh per 7.8 us is required (8192 rows / 64 ms). The window is
+// 8 cycles wide -- 185 ns, four phases -- so at least one video_dlclk==1 slot
+// always falls inside it, and it opens every 128 cycles (2.96 us). Even if
+// only a single refresh lands per window that is 2.6x the requirement, and the
+// cost is under 2% of the VDP's slots.
+reg [6:0] rfsh_cnt = 0;
+always @(posedge clk_sys) rfsh_cnt <= rfsh_cnt + 1'b1;
+wire rfsh_n = |rfsh_cnt[6:3];
+
 memory_ctrl memory (
     .clk_27m      (clk_sys),      // the sequencer is phase-driven, not
     .clk_108m     (clk_ram),      // ratio-driven -- see docs/INTEGRATION.md
@@ -275,7 +305,7 @@ memory_ctrl memory (
     .ram_req      (1'b0),
     .ram_write    (1'b0),
     .ram_addr     (23'd0),
-    .bus_rfsh_n   (1'b1),
+    .bus_rfsh_n   (rfsh_n),   // NOT 1'b1 -- see above
     .ram_dout     (ram_dout),
     .ram_busy     (ram_busy),
 
