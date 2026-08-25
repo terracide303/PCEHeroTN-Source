@@ -186,6 +186,8 @@ entity pce_top is
 
 		-- From inside the VDC. See huc6270.vhd for why these three.
 		DBG_VDISP      : out std_logic;
+		DBG_CR_IE_VC   : out std_logic;
+		DBG_IRQ_VBL    : out std_logic;
 		DBG_AR         : out std_logic_vector(4 downto 0);
 		DBG_VDC_WR_A   : out std_logic_vector(1 downto 0);
 
@@ -491,6 +493,8 @@ port map(
 	IRQ_N		=> VDC0_IRQ_N,
 
 	DBG_VDISP      => DBG_VDISP,
+	DBG_CR_IE_VC   => DBG_CR_IE_VC,
+	DBG_IRQ_VBL    => DBG_IRQ_VBL,
 	DBG_AR         => DBG_AR,
 	DBG_CPUWR_PEND => DBG_CPUWR_PEND,
 	DBG_SLOT_CPU   => DBG_SLOT_CPU,
@@ -547,6 +551,8 @@ generate_SGX: if (LITE = 0) generate begin
 		IRQ_N		=> VDC1_IRQ_N,
 
 		DBG_VDISP      => open,
+		DBG_CR_IE_VC   => open,
+		DBG_IRQ_VBL    => open,
 		DBG_AR         => open,
 		DBG_CPUWR_PEND => open,
 		DBG_SLOT_CPU   => open,

@@ -163,6 +163,7 @@ wire o_vdc_irq_n;
 wire o_vce_wr, o_vdc_wr;
 wire o_vram_write_raw, o_vram_a15;
 wire o_vdisp, o_cpuwr_pend, o_slot_cpu;
+wire o_cr_ie_vc, o_irq_vbl;
 wire [4:0] o_ar;
 wire [1:0] o_vdc_wr_a;
 wire [7:0] o_cpu_do;
@@ -271,6 +272,8 @@ pce_top pce (
     .DBG_VRAM_WRITE   (o_vram_write_raw),
     .DBG_VRAM_A15     (o_vram_a15),
     .DBG_VDISP        (o_vdisp),
+    .DBG_CR_IE_VC     (o_cr_ie_vc),
+    .DBG_IRQ_VBL      (o_irq_vbl),
     .DBG_AR           (o_ar),
     .DBG_VDC_WR_A     (o_vdc_wr_a),
     .DBG_CPU_DO       (o_cpu_do),
@@ -653,7 +656,9 @@ assign led[0] = ~heartbeat[24];
 // Replaces the restart indicator, proven off across several builds.
 // AR EVER NON-ZERO (sticky). Replaces the AR==2 check: AR is never 2 and
 // never 5, so the question is now whether the pointer moves at all.
-assign led[1] = ~ar_nonzero_seen;
+// GAME ENABLED THE VBLANK INTERRUPT IN CR (sticky). Replaces the AR
+// non-zero check, now proven lit.
+assign led[1] = ~cr_ie_vc_seen;
 // VDC READ A NON-ZERO VRAM WORD (sticky). Replaces sticky_sdram_ok, which is
 // proven lit and has no more to tell us.
 // RESET VECTOR READ CORRECTLY (sticky). Replaces vram_read_nonzero, which was
@@ -807,6 +812,32 @@ always @(posedge clk_sys)
 //
 // Both dark -> the write-data path to the VDC is broken.
 // AR non-zero  -> the pointer works and the game genuinely never selects 2 or 5.
+// THE VBLANK WAIT
+//
+// AR is non-zero but NEVER exactly 2, so the game never reaches step 4 of the
+// manual's VRAM sequence -- it configures VDC registers and stalls before
+// loading any graphics. The usual thing in between is waiting for vertical
+// blank, detected by polling bit 5 of the status register.
+//
+// That bit is IRQ_VBL, and IRQ_VBL only sets if the game enabled it:
+//
+//     if VDISP = '0' and VDISP_OLD = '1' then
+//         if CR_IE_VC = '1' then IRQ_VBL <= '1';
+//
+// So both halves matter.
+//   cr_ie_vc_seen  the game enabled the vblank interrupt in CR
+//   irq_vbl_seen   the flag actually set
+//
+// enabled + set     -> the wait should complete; the stall is elsewhere
+// enabled + never   -> the flag never fires though VDISP works. A real bug.
+// never enabled     -> the game is not waiting on vblank at all
+reg cr_ie_vc_seen = 0;
+reg irq_vbl_seen = 0;
+always @(posedge clk_sys) begin
+    if (!loading && o_cr_ie_vc) cr_ie_vc_seen <= 1'b1;
+    if (!loading && o_irq_vbl)  irq_vbl_seen  <= 1'b1;
+end
+
 reg ar_nonzero_seen = 0;
 reg ar2_seen = 0;
 reg cpuwr_pend_seen = 0;
@@ -875,9 +906,9 @@ assign led[3] = ~vram_written;
 // VDC's VRAM ADDRESS BIT 15 EVER SET (sticky) -- the mask condition itself.
 // Replaces vdc_written, now proven lit.
 // CPU WROTE THE VRAM DATA PORT, VDC register $02 (sticky).
-// VDC ACCEPTED A VRAM WRITE REQUEST (sticky) -- CPUWR_PEND, the last link
-// before CPUWR_EXEC and RAM_WE. Replaces the $03 check, now proven lit.
-assign led[4] = ~cpuwr_pend_seen;
+// VBLANK FLAG ACTUALLY SET (sticky) -- bit 5 of the status register the CPU
+// polls. Replaces CPUWR_PEND, proven dark and downstream of this.
+assign led[4] = ~irq_vbl_seen;
 assign led[5] = ~loading;
 
 endmodule

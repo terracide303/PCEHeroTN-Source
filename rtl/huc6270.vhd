@@ -85,6 +85,16 @@ entity HUC6270 is
 		--   DBG_SLOT_CPU    the slot machine actually reaches a CPU slot
 		DBG_VDISP			: out std_logic;
 
+		-- The vblank wait, which is where a boot sequence stalls between
+		-- configuring the VDC and loading VRAM.
+		--   DBG_CR_IE_VC  the game ENABLED the vblank interrupt in CR. Without
+		--                 this, IRQ_VBL can never set and the status bit a game
+		--                 polls never appears.
+		--   DBG_IRQ_VBL   the vblank flag actually set. This is bit 5 of the
+		--                 status register the CPU reads.
+		DBG_CR_IE_VC		: out std_logic;
+		DBG_IRQ_VBL			: out std_logic;
+
 		-- The register pointer. The CPU selects a VDC register by writing $00,
 		-- then reads or writes it through $02/$03. Knowing WHICH register it
 		-- selects says how far the game's VDC setup actually gets.
@@ -1547,6 +1557,8 @@ begin
 	end process;
 	
 	DBG_VDISP      <= VDISP;
+	DBG_CR_IE_VC   <= CR_IE_VC;
+	DBG_IRQ_VBL    <= IRQ_VBL;
 	DBG_AR         <= AR;
 	DBG_CPUWR_PEND <= CPUWR_PEND;
 	DBG_SLOT_CPU   <= '1' when SLOT = CPU else '0';
