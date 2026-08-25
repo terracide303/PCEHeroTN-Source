@@ -452,8 +452,8 @@ ELVDS_OBUF tmds_bufds [3:0] (
 //        1     | led[4] | flash read good (STICKY -- survives restarts)
 //        2     | led[3] | out of reset
 //        3     | led[2] | SDRAM kept the ROM (STICKY -- survives restarts)
-//        4     | led[1] | RELOAD COUNTER bit 0 -- toggles on every loader restart.
-//              |        | Steady = loaded once. Blinking = looping.
+//        4     | led[1] | LOOPED -- dark = loaded exactly once, LIT = it restarted.
+//              |        | A level, not a toggle: readable without catching a blink.
 //        5     | led[0] | HEARTBEAT ~1.3 Hz -- steady means the FPGA never restarts, ~60 Hz
 //
 // So the two that should be seen blinking are the two FURTHEST from USB-C.
@@ -528,7 +528,16 @@ reg [24:0] heartbeat = 0;
 always @(posedge clk_sys) heartbeat <= heartbeat + 1'b1;
 
 assign led[0] = ~heartbeat[24];
-assign led[1] = ~reloads[0];   // toggles on every restart
+// LOOPED: lit only if the loader ever restarted after the first load.
+//
+// This was reloads[0], which TOGGLES per reload -- so "loaded once" and
+// "looping fast" both look like a lit LED, and telling them apart by eye is
+// impossible. That is the same trap as phase 0's anchor bits, which toggled
+// at 43 MHz and merely looked dim. A diagnostic that needs the eye to resolve
+// a fast toggle is not a diagnostic.
+//
+// Now it is a level: dark = loaded exactly once, lit = it restarted.
+assign led[1] = ~(reloads > 4'd1);
 assign led[2] = ~sticky_sdram_ok;
 assign led[3] = ~reset_n;
 assign led[4] = ~sticky_rom_ok;
