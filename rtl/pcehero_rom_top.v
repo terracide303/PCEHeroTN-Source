@@ -159,6 +159,7 @@ wire o_video_vs;
 wire o_video_hs;
 wire o_video_hbl;
 wire o_video_vbl;
+wire o_vdc_irq_n;
 
 pce_top pce (
 .RESET            (core_reset),
@@ -257,7 +258,8 @@ pce_top pce (
     .VIDEO_VS         (o_video_vs),
     .VIDEO_HS         (o_video_hs),
     .VIDEO_HBL        (o_video_hbl),
-    .VIDEO_VBL        (o_video_vbl)
+    .VIDEO_VBL        (o_video_vbl),
+    .DBG_VDC_IRQ_N    (o_vdc_irq_n)
 );
 
 // ---------------------------------------------------------------------------
@@ -595,7 +597,9 @@ assign led[1] = ~fetches[21];
 // RESET VECTOR READ CORRECTLY (sticky). Replaces vram_read_nonzero, which was
 // a weak check -- VRAM is bank 3 of SDRAM and uninitialised SDRAM is full of
 // non-zero garbage, so it could not tell data from noise.
-assign led[2] = ~reset_vec_ok;
+// VDC RAISED ITS INTERRUPT (sticky). Replaces reset_vec_ok, now proven lit --
+// the cache is correct and has nothing further to tell us.
+assign led[2] = ~vdc_irq_seen;
 
 // ---------------------------------------------------------------------------
 // IS THE CPU ACTUALLY RUNNING?
@@ -642,6 +646,24 @@ always @(posedge clk_sys)
     if (!loading && o_video_ce && !o_video_hbl && !o_video_vbl &&
         {o_video_r, o_video_g, o_video_b} != 9'd0)
         core_pixel_nonzero <= 1'b1;
+
+// DOES THE VDC EVER RAISE ITS INTERRUPT?
+//
+// The cache is proven correct: the CPU read $001FFE and got 0x27, the real
+// reset vector. So it executes genuine R-Type II code, continuously, and
+// still never writes VRAM. It is stalled somewhere SPECIFIC.
+//
+// A PC Engine game's boot sequence waits for vertical blank before touching
+// video memory -- either polling the VDC status register or waiting on this
+// interrupt. If the VDC never signals VBLANK the game spins forever and never
+// reaches its VRAM setup, which is precisely the observed state.
+//
+// Lit  -> the VDC does interrupt; the stall is elsewhere in the boot code.
+// Dark -> the VDC never interrupts, and the game is waiting for a vertical
+//         blank that never arrives.
+reg vdc_irq_seen = 0;
+always @(posedge clk_sys)
+    if (!loading && !o_vdc_irq_n) vdc_irq_seen <= 1'b1;
 
 reg reset_vec_ok = 0;
 always @(posedge clk_sys)

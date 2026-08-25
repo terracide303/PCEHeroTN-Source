@@ -146,7 +146,15 @@ entity pce_top is
 		VIDEO_VS    : out std_logic;
 		VIDEO_HS    : out std_logic;
 		VIDEO_HBL   : out std_logic;
-		VIDEO_VBL   : out std_logic
+		VIDEO_VBL   : out std_logic;
+
+		-- PCEHeroTN diagnostic: the VDC's interrupt, brought out so the top can
+		-- see it. A PC Engine game's boot sequence waits for vertical blank
+		-- before it touches VRAM, so if this never asserts the game spins
+		-- forever and never writes a byte of video memory -- which is exactly
+		-- the state on the board: correct ROM, CPU executing continuously,
+		-- VRAM0_WE never asserted.
+		DBG_VDC_IRQ_N : out std_logic
 	);
 end pce_top;
 
@@ -805,6 +813,8 @@ end generate;
 -- MiST's took the low bits, which is right for its 16-bit PSG and wrong for
 -- this one -- it would output the least significant bits of a 24-bit sample,
 -- i.e. quiet noise instead of the signal.
+DBG_VDC_IRQ_N <= VDC0_IRQ_N;
+
 PSG_SR <= signed(PCE_SR(23 downto 24-PSG_O_WIDTH));
 PSG_SL <= signed(PCE_SL(23 downto 24-PSG_O_WIDTH));
 
