@@ -664,8 +664,9 @@ assign led[1] = ~ar_nonzero_seen;
 // CPU WROTE THE VCE (sticky) -- the sixth instruction of the game.
 // VDC ATTEMPTED A VRAM WRITE, before the address mask (sticky). Replaces
 // vce_written, which read inconsistently across boots and is not trustworthy.
-// CPU PRESENTED NON-ZERO WRITE DATA TO THE VDC (sticky).
-assign led[2] = ~cpu_do_nonzero;
+// AR EVER EXACTLY 2 (sticky) -- the VRAM data register specifically.
+// Replaces the write-data check, now proven lit.
+assign led[2] = ~ar2_seen;
 
 // ---------------------------------------------------------------------------
 // IS THE CPU ACTUALLY RUNNING?
@@ -796,35 +797,31 @@ always @(posedge clk_sys)
 // write stores zero too. The CPU would appear to program the VDC while
 // configuring nothing, which matches every symptom exactly.
 //
-//   ar_nonzero_seen  AR ever held any non-zero value
-//   cpu_do_nonzero   the CPU ever presented non-zero write data to the VDC
+//   ar_nonzero_seen  AR ever held any non-zero value  -- PROVEN LIT
+//   ar2_seen         AR ever held exactly 2, the VRAM data register. A VRAM
+//                    write needs this specific value when $03 is written;
+//                    non-zero alone could be 5, the control register.
+//   cpuwr_pend_seen  the VDC accepted a VRAM write request, i.e. the write to
+//                    $03 landed WHILE AR was 2. This is the last link before
+//                    CPUWR_EXEC and RAM_WE.
 //
 // Both dark -> the write-data path to the VDC is broken.
 // AR non-zero  -> the pointer works and the game genuinely never selects 2 or 5.
 reg ar_nonzero_seen = 0;
-reg cpu_do_nonzero = 0;
-always @(posedge clk_sys) begin
-    if (!loading && o_ar != 5'd0)                   ar_nonzero_seen <= 1'b1;
-    if (!loading && o_vdc_wr && o_cpu_do != 8'd0)   cpu_do_nonzero  <= 1'b1;
-end
-
 reg ar2_seen = 0;
-reg ar5_seen = 0;
-reg wr_hi_seen = 0;
+reg cpuwr_pend_seen = 0;
 always @(posedge clk_sys) begin
-    if (!loading && o_ar == 5'd2) ar2_seen <= 1'b1;
-    if (!loading && o_ar == 5'd5) ar5_seen <= 1'b1;
-    if (!loading && o_vdc_wr && o_vdc_wr_a == 2'b11) wr_hi_seen <= 1'b1;
+    if (!loading && o_ar != 5'd0)  ar_nonzero_seen <= 1'b1;
+    if (!loading && o_ar == 5'd2)  ar2_seen        <= 1'b1;
+    if (!loading && o_cpuwr_pend)  cpuwr_pend_seen <= 1'b1;
 end
 
 reg vbl_seen = 0;
 reg vdisp_d = 0;
-reg cpuwr_pend_seen = 0;
 reg slot_cpu_seen = 0;
 always @(posedge clk_sys) begin
     vdisp_d <= o_vdisp;
     if (!loading && vdisp_d && !o_vdisp) vbl_seen <= 1'b1;   // falling edge
-    if (!loading && o_cpuwr_pend)  cpuwr_pend_seen <= 1'b1;
     if (!loading && o_slot_cpu)    slot_cpu_seen   <= 1'b1;
 end
 
@@ -878,8 +875,9 @@ assign led[3] = ~vram_written;
 // VDC's VRAM ADDRESS BIT 15 EVER SET (sticky) -- the mask condition itself.
 // Replaces vdc_written, now proven lit.
 // CPU WROTE THE VRAM DATA PORT, VDC register $02 (sticky).
-// VDC WRITE TO $03, THE HIGH BYTE -- what actually triggers a VRAM write.
-assign led[4] = ~wr_hi_seen;
+// VDC ACCEPTED A VRAM WRITE REQUEST (sticky) -- CPUWR_PEND, the last link
+// before CPUWR_EXEC and RAM_WE. Replaces the $03 check, now proven lit.
+assign led[4] = ~cpuwr_pend_seen;
 assign led[5] = ~loading;
 
 endmodule
