@@ -619,6 +619,29 @@ assign led[2] = ~vram_read_nonzero;
 //
 // Lit   -> reads work; the fault is VDC configuration, not memory.
 // Dark  -> every VRAM read returns zero; the read path is broken.
+// DOES pce_top EMIT ANY NON-BLACK PIXEL?
+//
+// VRAM reads come back non-zero, so the CPU writes video memory and the VDC
+// reads real data out of it. The memory path is done. The picture is still
+// black, so the fault is in what the VDC and VCE turn that data INTO.
+//
+// The palette is the obvious suspect: the VDC can fetch perfectly correct
+// tiles and still render black if every huc6260 palette entry is black, and a
+// game programs its palette during initialisation. A CPU that stalls partway
+// through init would leave it exactly so.
+//
+// Sampled only while the VDC says we are inside the active area, so the
+// blanking intervals cannot set it.
+//
+// Lit  -> the core produces colour; the loss is in pce_video or the HDMI path.
+// Dark -> the VDC/VCE outputs black; look at the palette and the display
+//         enable bits, not at memory.
+reg core_pixel_nonzero = 0;
+always @(posedge clk_sys)
+    if (!loading && o_video_ce && !o_video_hbl && !o_video_vbl &&
+        {o_video_r, o_video_g, o_video_b} != 9'd0)
+        core_pixel_nonzero <= 1'b1;
+
 reg vram_read_nonzero = 0;
 always @(posedge clk_sys)
     if (!loading && vram_dout != 16'd0) vram_read_nonzero <= 1'b1;
@@ -643,7 +666,9 @@ end
 // from "the wait was never satisfied" if the read-back still fails.
 // CPU HAS WRITTEN VRAM (sticky). Replaces mem_ready, now proven lit.
 assign led[3] = ~vram_written;
-assign led[4] = ~sticky_rom_ok;
+// CORE EMITS A NON-BLACK PIXEL (sticky). Replaces sticky_rom_ok, proven lit
+// for several builds now and with nothing further to contribute.
+assign led[4] = ~core_pixel_nonzero;
 assign led[5] = ~loading;
 
 endmodule
