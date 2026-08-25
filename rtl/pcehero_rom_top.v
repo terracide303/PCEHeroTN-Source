@@ -170,9 +170,18 @@ pce_top pce (
     // 0x04 selects 256 KB, and the core uses it to MIRROR the HuCard across
     // the CPU's 2 MB space -- see pce_top_extram.vhd's `rom_sz` decode. An
     // earlier comment here claimed this port was unused; that was wrong, the
-    // usage is lowercase and a case-sensitive grep missed it. It matters: the
-    // reset vector sits at the top of the address space, so without the
-    // mirroring the very first fetch would land outside the ROM.
+    // usage is lowercase and a case-sensitive grep missed it.
+    //
+    // The reason given here before was WRONG: it claimed the reset vector
+    // sits at the top of the 2 MB space and that mirroring is what makes the
+    // first fetch land inside the ROM. It is not. At reset the HuC6280 sets
+    // MPR7 = $00, so logical $E000-$FFFF maps to physical $000000-$001FFF and
+    // the vector is read from $001FFE -- inside a 256 KB image with or without
+    // mirroring. R-Type II confirms it: 0x1FFE holds 27 e1, i.e. $E127.
+    //
+    // Mirroring still matters, just later: once the game reprograms its MPRs
+    // it can address banks beyond the image, and rom_sz decides what those
+    // read back as.
     .ROM_SZ           (8'd4),
     .ROM_POP          (1'd0),
     .ROM_CLKEN        (o_rom_clken),
