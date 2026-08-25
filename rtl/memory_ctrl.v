@@ -137,11 +137,34 @@ module memory_ctrl (
                     end
                 end
                 3'd3 : begin
+                    //-- PCEHeroTN: WAIT FOR (1,1) BEFORE LATCHING RamDbi.
+                    //--
+                    //-- This state used to latch ram_dout immediately. That is
+                    //-- correct only when the sequencer advances ONE STATE PER
+                    //-- PHASE, which is what MSXHeroTN had: its clk_27m is
+                    //-- 21.48 MHz and one phase is one clk_27m cycle, so seq3
+                    //-- landed a full phase after (0,0) -- at the (1,1) corner.
+                    //--
+                    //-- Here clk_27m is clk_sys at 43.2 MHz and PHASE_DIV is 2,
+                    //-- so the sequencer steps TWICE per phase and seq3 fired
+                    //-- half a phase early, still inside (0,0). RamDbi is only
+                    //-- written when ff_sdr_seq reaches 5 or 6, so ram_dout
+                    //-- captured the PREVIOUS transaction's data.
+                    //--
+                    //-- Every read was stale: the ROM read-back never matched
+                    //-- even with the ROM correctly stored, and the VDC got
+                    //-- garbage VRAM. Writes were unaffected, which is why the
+                    //-- copy always completed cleanly.
+                    //--
+                    //-- Waiting for (1,1) restores MSXHeroTN's cadence exactly,
+                    //-- and does so independently of PHASE_DIV.
                     enable_sdram <= 1;
                     sdram_write <= 0;
-                    ram_dout <= RamDbi;
-                    sdram_seq <= 3'd4;
-                    ram_busy <= 0;
+                    if ( video_dlclk == 1 && video_dhclk == 1 ) begin
+                        ram_dout <= RamDbi;
+                        sdram_seq <= 3'd4;
+                        ram_busy <= 0;
+                    end
                 end
                 3'd4 : begin
                     if ( ram_req == 0 ) begin
