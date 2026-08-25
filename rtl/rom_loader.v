@@ -160,6 +160,19 @@ reg       verified;
 // CPU can never be told stale data is ready.
 reg [21:0] held_addr;
 reg        held_ok;
+
+// A fetch is in flight. **ROM_RDY is derived from this, not from addr_match.**
+//
+// Readiness must mean NOT BUSY and must be HIGH AT RESET. HUC6280.vhd only
+// pulses its clock enable while WAIT_N is high, pce_top wires WAIT_N to
+// ROM_RDY, and ROM_RD comes from CPU_PRE_RD -- which a stopped CPU never
+// asserts. So a low-at-reset ROM_RDY freezes the CPU before it can request
+// anything, and no fetch trigger of any kind can rescue it. Dropping the
+// rom_clken gate did not help for exactly this reason.
+//
+// MiSTer ties ROM_RDY to its SDRAM's rd_rdy, which is high when idle. This is
+// the same thing.
+reg        fetching;
 wire       addr_match = held_ok && (held_addr == rom_a);
 
 always @(posedge clk or negedge rstn) begin
@@ -174,6 +187,7 @@ always @(posedge clk or negedge rstn) begin
         rom_do    <= 8'd0;
         held_addr <= 22'd0;
         held_ok   <= 1'b0;
+        fetching  <= 1'b0;
         rom_ok    <= 1'b0;
         sdram_ok  <= 1'b0;
         verified  <= 1'b0;
@@ -253,33 +267,28 @@ always @(posedge clk or negedge rstn) begin
         // So readiness is now derived from the address: ready only while the
         // byte being held was fetched for the address currently on rom_a.
         //
-        // **DO NOT GATE THIS ON ROM_CLKEN. That was a deadlock.**
+        // ROM_CLKEN IS SAFE HERE ONLY BECAUSE ROM_RDY IS HIGH WHEN IDLE.
         //
-        // HUC6280.vhd only pulses its clock enable while WAIT_N is high:
+        // Gating on rom_clken while rom_rdy was low-at-reset was a deadlock:
+        // HUC6280.vhd pulses CE only while WAIT_N is high, WAIT_N is ROM_RDY,
+        // and ROM_CLKEN comes from CPU_CE -- so the loader waited for a pulse
+        // its own not-ready signal was suppressing.
         //
-        //     if WAIT_N = '1' then CPU_CE <= '1';
-        //     CE <= CPU_CE and CPU_RDY;
+        // Removing the gate did not fix it, because the trigger still waits on
+        // rom_rd, and rom_rd comes from CPU_PRE_RD, which a stopped CPU never
+        // asserts either. **The gate was never the problem; ROM_RDY was.**
         //
-        // and pce_top wires WAIT_N to ROM_RDY, ROM_CLKEN to CPU_CE. So gating
-        // the fetch on rom_clken closes a loop: rom_rdy is low until we fetch,
-        // the CPU stops pulsing CE because rom_rdy is low, and we wait for a CE
-        // that can no longer arrive. The CPU froze on its first reset-vector
-        // read and never executed an instruction.
-        //
-        // rom_clken was added because rom_rd is a LEVEL and triggering on it
-        // alone re-fetches every cycle. That reason was sound; the cure was
-        // wrong. `!addr_match` already prevents re-fetching -- once the byte
-        // for this address is held, no new fetch starts -- so the level is
-        // harmless without any clock enable.
-        //
-        // The CPU holds rom_a and rom_rd steady while stalled, so latching the
-        // address here is safe. If rom_a is momentarily unstable, addr_match
-        // simply goes false again and we re-fetch, which is self-correcting.
+        // With rom_rdy high when idle the CPU is always running, CE pulses
+        // freely, and rom_clken does its intended job of marking the one cycle
+        // where a ROM access is meaningful -- rom_rd being a level that is held
+        // for many clk_sys cycles. MiSTer gates the same way:
+        //     .rd(use_sdr & (rom_rd | cd_ram_rd) & ce_rom)
         S_RUN: begin
             ram_write <= 1'b0;
-            if (rom_rd && !addr_match) begin
+            if (rom_rd && rom_clken && !addr_match) begin
                 ram_addr <= SDRAM_BASE + {1'b0, rom_a};
                 ram_req  <= 1'b1;
+                fetching <= 1'b1;
                 state    <= S_FETCH;
             end
         end
@@ -292,6 +301,7 @@ always @(posedge clk or negedge rstn) begin
                 rom_do    <= ram_dout;
                 held_addr <= ram_addr[21:0] - SDRAM_BASE[21:0];
                 held_ok   <= 1'b1;
+                fetching  <= 1'b0;
                 state     <= S_RUN;
             end
         end
@@ -302,9 +312,14 @@ always @(posedge clk or negedge rstn) begin
     end
 end
 
-// Ready exactly when the held byte belongs to the requested address. While
-// the ROM is still loading, hold the CPU off entirely -- it is in reset then
-// anyway, but this makes the intent explicit rather than incidental.
-assign rom_rdy = ~loading & addr_match;
+// Ready means NOT BUSY, and it is high out of reset. See `fetching` above for
+// why anything else deadlocks the CPU before it can issue a single read.
+//
+// The CPU cannot latch stale data through the window before we notice its
+// request: it only completes a read on a CE pulse, CE needs WAIT_N high, and
+// its next CE is ~6 clk_sys cycles away at 7.16 MHz -- long after we have
+// dropped rom_rdy. addr_match is still used, but only to decide whether a
+// fetch is NEEDED, never to gate readiness.
+assign rom_rdy = ~loading & ~fetching;
 
 endmodule
