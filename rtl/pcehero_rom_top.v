@@ -306,6 +306,7 @@ rom_loader loader (
     .ram_busy   (ram_busy),
     .rom_a      (o_rom_a),
     .rom_rd     (o_rom_rd),
+    .rom_clken  (o_rom_clken),
     .rom_do     (rom_do),
     .rom_rdy    (rom_rdy),
     .loading    (loading),

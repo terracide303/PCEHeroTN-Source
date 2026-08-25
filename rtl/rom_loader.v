@@ -61,6 +61,19 @@ module rom_loader #(
     // the core's ROM interface
     input  wire [21:0] rom_a,
     input  wire        rom_rd,
+
+    // ROM_CLKEN. **This is not optional and ignoring it was a bug.**
+    //
+    // rom_rd is a LEVEL, held across many clk_sys cycles -- the CPU runs at
+    // 7.16 MHz against clk_sys's 43.2, so one CPU read spans six or more.
+    // Triggering on rom_rd alone therefore re-fetches continuously and
+    // re-stalls the CPU on every cycle, and it never completes a read.
+    //
+    // MiSTer gates on this exactly the same way:
+    //     .rd(use_sdr & (rom_rd | cd_ram_rd) & ce_rom)
+    // where ce_rom is ROM_CLKEN. It marks the one cycle where a ROM access
+    // is meaningful.
+    input  wire        rom_clken,
     output reg  [7:0]  rom_do,
     output reg         rom_rdy,
 
@@ -174,7 +187,7 @@ always @(posedge clk or negedge rstn) begin
         S_RUN: begin
             rom_rdy   <= 1'b1;         // not stalling
             ram_write <= 1'b0;
-            if (rom_rd) begin
+            if (rom_rd && rom_clken) begin
                 rom_rdy  <= 1'b0;      // stall the CPU while we fetch
                 ram_addr <= SDRAM_BASE + {1'b0, rom_a};
                 ram_req  <= 1'b1;
