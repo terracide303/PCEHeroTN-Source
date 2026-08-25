@@ -30,15 +30,35 @@
 // at the fastest dot clock there is exactly one memory cycle per dot, and one
 // and a half or two at the slower ones.
 //
-// Restarting the phase counter on each VIDEO_CE therefore puts the memory
-// cycle inside the window where the address is valid, in every mode. Free
-// running would give an arbitrary and drifting relationship instead.
+// **THE VIDEO_CE RESTART STARVED THE CPU. IT IS GONE.**
 //
-// **This alignment is the assumption to check first if graphics come out
-// nearly right.** Being one phase out does not fail loudly -- it fetches the
-// neighbouring tile or sprite row now and then.
+// Restarting on every VIDEO_CE looked right -- it kept the memory cycle inside
+// the window where the VDC's address is valid. But memory_ctrl only accepts a
+// CPU request at phase 3, (1,1), and with PHASE_DIV=2 that phase does not
+// begin until clk_sys cycle 6 of an 8-cycle group. VIDEO_CE arrives every
+// clk_sys/8, /6 or /4:
 //
-// UNTESTED. No Gowin build has been run.
+//     dot clock   VIDEO_CE every   phases reached   CPU slot
+//     5.37 MHz    8 cycles         0,1,2,3          yes
+//     7.16 MHz    6 cycles         0,1,2            NEVER
+//     10.74 MHz   4 cycles         0,1              NEVER
+//
+// So at two of the three dot clocks the counter was reset before phase 3 could
+// occur and the CPU could never fetch a byte. It stalled on WAIT_N with no
+// fetches at all -- which is exactly what the fetch-activity LED showed.
+//
+// It hid through the whole memory bring-up because pce_top is held in RESET
+// while the ROM is copied. VIDEO_CE does not pulse then, the counter free-runs,
+// phase 3 happens, and every SDRAM transfer works. The starvation begins the
+// instant the core leaves reset -- so the loader was perfect and the machine
+// died immediately after.
+//
+// Free-running is correct here. A four-phase cycle at PHASE_DIV=2 is 185 ns
+// against the VDC's real demand of one access per 199 ns (docs/INTEGRATION.md),
+// so the VDP still gets a slot inside every dot; it simply is not phase-locked
+// to one. If tiles or sprites come out slightly wrong, THAT is when alignment
+// becomes the thing to revisit -- but starving the CPU to get it was never a
+// trade worth making.
 //
 
 module pce_slots #(
@@ -67,7 +87,8 @@ module pce_slots #(
     input  wire clk_sys,
     input  wire reset,
 
-    // one pulse per PC Engine dot, from pce_top's VIDEO_CE
+    // One pulse per PC Engine dot. No longer resets the counter -- see the
+    // header. Kept so the port list and every instantiation are unchanged.
     input  wire video_ce,
 
     output reg  video_dhclk,
@@ -83,9 +104,8 @@ reg [7:0] tick  = 0;
 // vdp_ssg's registered outputs do.
 reg [1:0] nxt;
 always @* begin
-    if (video_ce)                  nxt = 2'd0;
-    else if (tick == PHASE_DIV-1)  nxt = phase + 2'd1;
-    else                           nxt = phase;
+    if (tick == PHASE_DIV-1)  nxt = phase + 2'd1;
+    else                      nxt = phase;
 end
 
 always @(posedge clk_sys) begin
@@ -95,10 +115,7 @@ always @(posedge clk_sys) begin
         video_dhclk <= 1'b0;
         video_dlclk <= 1'b1;
     end else begin
-        if (video_ce) begin
-            phase <= 2'd0;
-            tick  <= 0;
-        end else if (tick == PHASE_DIV-1) begin
+        if (tick == PHASE_DIV-1) begin
             phase <= phase + 2'd1;
             tick  <= 0;
         end else
