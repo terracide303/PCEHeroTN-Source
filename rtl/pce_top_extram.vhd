@@ -161,7 +161,13 @@ entity pce_top is
 		-- very early checkpoint: if it never fires the CPU is failing within a
 		-- handful of instructions despite fetching continuously.
 		DBG_VCE_WR    : out std_logic;
-		DBG_VDC_WR    : out std_logic
+		DBG_VDC_WR    : out std_logic;
+
+		-- Splitting VRAM0_WE <= VRAM0_WRITE and not VRAM0_ADDR(15) into its two
+		-- halves. The VDC takes the CPU's writes and never asserts WE, and only
+		-- these two signals can explain it.
+		DBG_VRAM_WRITE : out std_logic;
+		DBG_VRAM_A15   : out std_logic
 	);
 end pce_top;
 
@@ -821,6 +827,8 @@ end generate;
 -- this one -- it would output the least significant bits of a 24-bit sample,
 -- i.e. quiet noise instead of the signal.
 DBG_VDC_IRQ_N <= VDC0_IRQ_N;
+DBG_VRAM_WRITE <= VRAM0_WRITE;
+DBG_VRAM_A15   <= VRAM0_ADDR(15);
 DBG_VCE_WR    <= '1' when CPU_VCE_SEL_N  = '0' and CPU_WR_N = '0' and CPU_CE = '1' else '0';
 DBG_VDC_WR    <= '1' when CPU_VDC0_SEL_N = '0' and CPU_WR_N = '0' and CPU_CE = '1' else '0';
 

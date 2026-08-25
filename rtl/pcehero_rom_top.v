@@ -161,6 +161,7 @@ wire o_video_hbl;
 wire o_video_vbl;
 wire o_vdc_irq_n;
 wire o_vce_wr, o_vdc_wr;
+wire o_vram_write_raw, o_vram_a15;
 
 pce_top pce (
 .RESET            (core_reset),
@@ -262,7 +263,9 @@ pce_top pce (
     .VIDEO_VBL        (o_video_vbl),
     .DBG_VDC_IRQ_N    (o_vdc_irq_n),
     .DBG_VCE_WR       (o_vce_wr),
-    .DBG_VDC_WR       (o_vdc_wr)
+    .DBG_VDC_WR       (o_vdc_wr),
+    .DBG_VRAM_WRITE   (o_vram_write_raw),
+    .DBG_VRAM_A15     (o_vram_a15)
 );
 
 // ---------------------------------------------------------------------------
@@ -603,7 +606,9 @@ assign led[1] = ~fetches[21];
 // VDC RAISED ITS INTERRUPT (sticky). Replaces reset_vec_ok, now proven lit --
 // the cache is correct and has nothing further to tell us.
 // CPU WROTE THE VCE (sticky) -- the sixth instruction of the game.
-assign led[2] = ~vce_written;
+// VDC ATTEMPTED A VRAM WRITE, before the address mask (sticky). Replaces
+// vce_written, which read inconsistently across boots and is not trustworthy.
+assign led[2] = ~vram_write_raw_seen;
 
 // ---------------------------------------------------------------------------
 // IS THE CPU ACTUALLY RUNNING?
@@ -681,6 +686,27 @@ always @(posedge clk_sys)
 // failing within a handful of instructions while still fetching happily --
 // which would mean TAM is mismapping and everything after it runs from the
 // wrong bank.
+// WHY DOES THE VDC NEVER ASSERT ITS VRAM WRITE STROBE?
+//
+// The CPU writes VDC registers (proven) and vram_written -- which watches
+// o_vram0_we at the top, BEFORE memory_ctrl sees it -- stays dark. pce_top has
+//
+//     VRAM0_WE <= VRAM0_WRITE and not VRAM0_ADDR(15);
+//
+// so there are exactly two possibilities, and these separate them.
+//
+//   raw write lit + A15 lit  -> the mask is discarding every write; the VDC's
+//                               address register has a stray high bit
+//   raw write dark           -> the VDC never even attempts a write, and the
+//                               fault is inside huc6270 or in how the CPU's
+//                               data-port writes reach it
+reg vram_write_raw_seen = 0;
+reg vram_a15_seen = 0;
+always @(posedge clk_sys) begin
+    if (!loading && o_vram_write_raw) vram_write_raw_seen <= 1'b1;
+    if (!loading && o_vram_a15)       vram_a15_seen       <= 1'b1;
+end
+
 reg vce_written = 0;
 reg vdc_written = 0;
 always @(posedge clk_sys) begin
@@ -721,7 +747,9 @@ assign led[3] = ~vram_written;
 // for several builds now and with nothing further to contribute.
 // CPU WROTE A VDC REGISTER (sticky). Replaces core_pixel_nonzero: no pixel can
 // be non-black until the VDC is programmed, so this comes strictly first.
-assign led[4] = ~vdc_written;
+// VDC's VRAM ADDRESS BIT 15 EVER SET (sticky) -- the mask condition itself.
+// Replaces vdc_written, now proven lit.
+assign led[4] = ~vram_a15_seen;
 assign led[5] = ~loading;
 
 endmodule
