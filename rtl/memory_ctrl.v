@@ -129,6 +129,7 @@ module memory_ctrl (
     reg sdram_write;
     wire sdram_dout;
     reg [2:0] sdram_seq;
+    reg [1:0] wait3;
     reg enable_sdram;
 
     always @ (posedge clk_27m) begin
@@ -138,6 +139,7 @@ module memory_ctrl (
             sdram_addr <= 0;
             sdram_write <= 0;
             ram_busy <= 0;
+            wait3 <= 2'd0;
         end
         else begin
             enable_sdram <= 0;
@@ -187,6 +189,7 @@ module memory_ctrl (
                     enable_sdram <= 1;
                     if ( video_dlclk == 0 && video_dhclk == 0 ) begin
                         sdram_write <= 0;
+                        wait3 <= 2'd0;
                         sdram_seq <= 3'd3;
                     end
                 end
@@ -214,12 +217,32 @@ module memory_ctrl (
                     //-- and does so independently of PHASE_DIV.
                     enable_sdram <= 1;
                     sdram_write <= 0;
-                    if ( video_dlclk == 1 && video_dhclk == 1 ) begin
+                    //-- WAIT ONE PHASE, NOT FOR (1,1). **(1,1) DOES NOT EXIST
+                    //-- AT THE 7.16 MHz DOT CLOCK.**
+                    //--
+                    //-- This waited for phase 3, (1,1), to reproduce
+                    //-- MSXHeroTN's one-state-per-phase cadence. But pce_slots
+                    //-- restarts on VIDEO_CE, and at 7.16 MHz that arrives
+                    //-- every 6 clk_sys cycles -- only phases 0,1,2 occur.
+                    //--
+                    //-- R-Type II writes $05 to the VCE at $0400, and bits[1:0]
+                    //-- = 01 selects exactly that dot clock. So the machine
+                    //-- boots at 5.37 MHz where phase 3 exists, the CPU runs,
+                    //-- writes the VCE, writes VDC registers -- and freezes the
+                    //-- moment its own dot-clock change takes effect, because
+                    //-- seq3 then waits forever for a phase that no longer
+                    //-- happens and ram_busy never clears.
+                    //--
+                    //-- Counting cycles instead gives the same one-phase delay
+                    //-- without depending on any phase being reachable. A phase
+                    //-- is PHASE_DIV clk_sys cycles and PHASE_DIV is 2.
+                    if ( wait3 >= 2'd2 ) begin
                         ram_dout <= RamDbi;
                         ram_dout_w <= RamDbiW;
                         sdram_seq <= 3'd4;
                         ram_busy <= 0;
-                    end
+                    end else
+                        wait3 <= wait3 + 2'd1;
                 end
                 3'd4 : begin
                     if ( ram_req == 0 ) begin
