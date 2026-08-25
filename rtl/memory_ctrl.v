@@ -132,7 +132,35 @@ module memory_ctrl (
             case ( sdram_seq )
                 3'd0 : begin
                     sdram_write <= 0;
-                    if  ( ram_req == 1 && ( video_dlclk == 1 && video_dhclk == 1 ) ) begin
+                    //-- PCEHeroTN: START AT (0,1), NOT (1,1).
+                    //--
+                    //-- The original waited for phase 3, (1,1). With
+                    //-- PHASE_DIV=2 that phase does not begin until clk_sys
+                    //-- cycle 6 of an 8-cycle group, and pce_slots restarts on
+                    //-- every VIDEO_CE -- which arrives every 6 cycles at the
+                    //-- 7.16 MHz dot clock and every 4 at 10.74 MHz. Phase 3
+                    //-- was therefore never reached and the CPU could not
+                    //-- fetch a single byte.
+                    //--
+                    //-- Free-running the counter instead was tried and was a
+                    //-- net regression: it gave the CPU slots but destroyed the
+                    //-- VDP's, because the VDC drives its address and write
+                    //-- enable combinationally for one dot period and an
+                    //-- 8-cycle memory cycle simply misses them. The alignment
+                    //-- is load-bearing.
+                    //--
+                    //-- So keep the alignment and ask at a phase that occurs.
+                    //-- Phase 0 is (0,1); completion still happens at (0,0),
+                    //-- phase 2, two phases later. Both are reached at the 5.37
+                    //-- and 7.16 MHz dot clocks.
+                    //--
+                    //-- KNOWN LIMIT: at 10.74 MHz only phases 0 and 1 occur, so
+                    //-- completion at (0,0) is unreachable and the CPU stalls
+                    //-- in that mode. Fixing that properly needs the VDP port
+                    //-- to latch its requests instead of relying on a
+                    //-- transient -- or a PC Engine-specific controller, see
+                    //-- docs/BUILD_NOTES.md.
+                    if  ( ram_req == 1 && ( video_dlclk == 1 && video_dhclk == 0 ) ) begin
                         sdram_seq <= 3'd1;
                         ram_busy <= 1;
                     end
