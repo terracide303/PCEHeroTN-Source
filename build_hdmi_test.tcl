@@ -25,7 +25,7 @@ add_file source/hdmi/auxiliary_video_information_info_frame.sv
 add_file source/hdmi/source_product_description_info_frame.sv
 
 add_file pcehero_hdmi.cst
-add_file pcehero.sdc
+add_file pcehero_hdmi.sdc
 
 set_option -synthesis_tool gowinsynthesis
 set_option -output_base_name pcehero_hdmi_test_tangnano20k

@@ -20,7 +20,7 @@ add_file rtl/init_pkg.vhd  ;# generated -- tools/hex2vhdl.py
 add_file rtl/dpram.vhd
 add_file rtl/dprom.vhd     ;# read-only, for the 24-bit volume table
 add_file rtl/pce_top.vhd
-add_file rtl/huc6270.vhd   ;# overrides source/mister -- Gowin case-expression fix
+add_file rtl/huc6270_mister.vhd ;# MiSTer lineage -- NOT rtl/huc6270.vhd, see its header
 add_file rtl/psg.vhd       ;# overrides source/mister -- LFO xor width
 add_file rtl/cd_stub.vhd   ;# HuCard build only -- see the file header
 

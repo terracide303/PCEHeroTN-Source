@@ -222,6 +222,32 @@ pce_slots slots (
     .video_dlclk (video_dlclk)
 );
 
+// Register the VDC's VRAM signals into clk_sys before handing them to the
+// controller. This is a timing fix, not cosmetic.
+//
+// huc6270 drives RAM_A combinationally -- a deep mux over the background,
+// sprite, CPU and DMA address sources. In MiSTer that path ends at a block RAM
+// clocked by clk_sys, so it has a full 23 ns. Here it ended at memory_ctrl's
+// SdrAdr registers on clk_ram, which is 11.57 ns: **half the time for the same
+// logic.** That produced 11 genuine setup violations, worst -4.62 ns, all
+// landing on SdrAdr[0..10] -- the live SDRAM address bus.
+//
+// Registering here breaks the path at a clk_sys boundary, so what reaches
+// SdrAdr is a register output and routing rather than that mux.
+//
+// The extra cycle is free: the VDC holds each address for a whole dot, which
+// is four clk_sys cycles at the fastest dot clock and more at the others, and
+// pce_slots restarts the memory cycle on VIDEO_CE. So the registered value is
+// ready well before the access phase.
+reg [14:0] vram_addr_r;
+reg [15:0] vram_din_r;
+reg        vram_we_r;
+always @(posedge clk_sys) begin
+    vram_addr_r <= o_vram0_a[14:0];
+    vram_din_r  <= o_vram0_do;
+    vram_we_r   <= o_vram0_we;
+end
+
 wire [15:0] vram_dout;
 wire [7:0]  ram_dout;
 wire        ram_busy;
@@ -242,12 +268,10 @@ memory_ctrl memory (
     .ram_dout     (ram_dout),
     .ram_busy     (ram_busy),
 
-    // VRAM port. 16-bit words: VRAM0_A addresses words directly, and bit 15
-    // is the VDC's "not selected" flag rather than an address bit, so only
-    // [14:0] is meaningful -- 32K words, 64 KB.
-    .vram_din     (o_vram0_do),
-    .vram_write   (o_vram0_we),
-    .vram_addr    ({2'b00, o_vram0_a[14:0]}),
+    // VRAM port, from REGISTERED copies -- see the always block above.
+    .vram_din     (vram_din_r),
+    .vram_write   (vram_we_r),
+    .vram_addr    ({2'b00, vram_addr_r}),
     .vram_dout    (vram_dout),
 
     .O_sdram_clk  (O_sdram_clk),
