@@ -164,7 +164,7 @@ wire o_vce_wr, o_vdc_wr;
 wire o_vram_write_raw, o_vram_a15;
 wire o_vdisp, o_cpuwr_pend, o_slot_cpu;
 wire o_cr_ie_vc, o_irq_vbl;
-wire o_ram_we;
+wire o_ram_we, o_ram_sel, o_any_wr;
 wire [7:0] o_ram_do;
 wire [4:0] o_ar;
 wire [1:0] o_vdc_wr_a;
@@ -274,6 +274,8 @@ pce_top pce (
     .DBG_VRAM_WRITE   (o_vram_write_raw),
     .DBG_VRAM_A15     (o_vram_a15),
     .DBG_VDISP        (o_vdisp),
+    .DBG_RAM_SEL      (o_ram_sel),
+    .DBG_ANY_WR       (o_any_wr),
     .DBG_RAM_WE       (o_ram_we),
     .DBG_RAM_DO       (o_ram_do),
     .DBG_CR_IE_VC     (o_cr_ie_vc),
@@ -672,7 +674,7 @@ assign led[1] = ~loading;
 // CPU WROTE THE VCE (sticky) -- the sixth instruction of the game.
 // VDC ATTEMPTED A VRAM WRITE, before the address mask (sticky). Replaces
 // vce_written, which read inconsistently across boots and is not trustworthy.
-assign led[2] = ~ar_or[4];
+assign led[2] = ~any_wr_seen;
 
 // ---------------------------------------------------------------------------
 // IS THE CPU ACTUALLY RUNNING?
@@ -848,8 +850,14 @@ always @(posedge clk_sys)
 //                     back -- which is the property that matters.
 reg ram_write_seen = 0;
 reg ram_read_nonzero = 0;
+// Does the CPU ever ADDRESS the work RAM page? Needs MPR1 = $F8 from TAM #$02.
+reg ram_sel_seen = 0;
+// Sanity: does the CPU write ANYWHERE? If this is dark, nothing else matters.
+reg any_wr_seen = 0;
 always @(posedge clk_sys) begin
     if (!loading && o_ram_we)          ram_write_seen   <= 1'b1;
+    if (!loading && o_ram_sel)         ram_sel_seen     <= 1'b1;
+    if (!loading && o_any_wr)          any_wr_seen      <= 1'b1;
     if (!loading && o_ram_do != 8'd0)  ram_read_nonzero <= 1'b1;
 end
 
@@ -923,7 +931,7 @@ end
 // told us nothing. This distinguishes "the loader waited and SDRAM came up"
 // from "the wait was never satisfied" if the read-back still fails.
 // CPU HAS WRITTEN VRAM (sticky). Replaces mem_ready, now proven lit.
-assign led[3] = ~ar2_exact;
+assign led[3] = ~ram_write_seen;
 // CORE EMITS A NON-BLACK PIXEL (sticky). Replaces sticky_rom_ok, proven lit
 // for several builds now and with nothing further to contribute.
 // CPU WROTE A VDC REGISTER (sticky). Replaces core_pixel_nonzero: no pixel can
@@ -932,6 +940,6 @@ assign led[3] = ~ar2_exact;
 // Replaces vdc_written, now proven lit.
 // CPU WROTE THE VRAM DATA PORT, VDC register $02 (sticky).
 assign led[4] = ~ram_read_nonzero;
-assign led[5] = ~ram_write_seen;
+assign led[5] = ~ram_sel_seen;
 
 endmodule

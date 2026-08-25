@@ -190,6 +190,13 @@ entity pce_top is
 		-- live here; if reads do not return what was written the CPU executes
 		-- garbage, which is what the AR pattern and the boot-to-boot variation
 		-- both look like.
+		-- Does the CPU ever ADDRESS the work RAM page at all? That needs
+		-- MPR1 = $F8, set by the game's TAM #$02. If it never does, the stack
+		-- is pointing somewhere else entirely and the mapping is the fault --
+		-- not the RAM.
+		DBG_RAM_SEL    : out std_logic;
+		-- Sanity: does the CPU perform ANY write anywhere?
+		DBG_ANY_WR     : out std_logic;
 		DBG_RAM_WE     : out std_logic;
 		DBG_RAM_DO     : out std_logic_vector(7 downto 0);
 
@@ -878,6 +885,15 @@ end generate;
 -- MiST's took the low bits, which is right for its 16-bit PSG and wrong for
 -- this one -- it would output the least significant bits of a 24-bit sample,
 -- i.e. quiet noise instead of the signal.
+-- Work RAM diagnostics. These are pce_top-level signals, NOT ports of the VDC,
+-- so they need explicit assignments -- unlike DBG_VDISP/DBG_AR/etc which are
+-- driven through the HUC6270 port map. Missing these made build 3 measure
+-- undriven outputs.
+DBG_RAM_SEL    <= not CPU_RAM_SEL_N;
+DBG_ANY_WR     <= CPU_CE and not CPU_WR_N;
+DBG_RAM_WE     <= CPU_CE and INT_RAM_SEL and not CPU_WR_N;
+DBG_RAM_DO     <= RAM_DO;
+
 DBG_VDC_IRQ_N <= VDC0_IRQ_N;
 DBG_VDC_WR_A   <= CPU_A(1 downto 0);
 DBG_CPU_DO     <= CPU_DO;
