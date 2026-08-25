@@ -592,7 +592,10 @@ assign led[0] = ~heartbeat[24];
 assign led[1] = ~fetches[21];
 // VDC READ A NON-ZERO VRAM WORD (sticky). Replaces sticky_sdram_ok, which is
 // proven lit and has no more to tell us.
-assign led[2] = ~vram_read_nonzero;
+// RESET VECTOR READ CORRECTLY (sticky). Replaces vram_read_nonzero, which was
+// a weak check -- VRAM is bank 3 of SDRAM and uninitialised SDRAM is full of
+// non-zero garbage, so it could not tell data from noise.
+assign led[2] = ~reset_vec_ok;
 
 // ---------------------------------------------------------------------------
 // IS THE CPU ACTUALLY RUNNING?
@@ -606,48 +609,32 @@ assign led[2] = ~vram_read_nonzero;
 // huc6260 is drawing the border palette, so the video path works. The active
 // area is black because the VDC is rendering an empty VRAM. Nothing has been
 // written to it.
-// DOES THE VDC EVER READ A NON-ZERO BYTE OUT OF VRAM?
+// DOES THE CPU READ THE RESET VECTOR CORRECTLY?
 //
-// The CPU writes VRAM (led[3] proves it) and the screen is still empty. The
-// remaining link is the VDP READ path, and it is the one thing never checked.
+// The CPU now fetches continuously (the cache fixed the starvation) but never
+// asserts VRAM0_WE. Fetching without doing anything is what executing GARBAGE
+// looks like -- so the question is whether the bytes it receives are right.
 //
-// ram_dout was re-timed to latch at the (1,1) corner because the sequencer
-// steps twice per phase at 43.2 MHz. vram_dout got no equivalent fix -- it
-// goes straight from memory_ctrl to the VDC. If writes land while reads come
-// back stale or zero, the CPU fills video memory correctly and the VDC still
-// renders nothing, which is precisely what is on screen.
+// The ROM cache is new, untested, and sits directly in the instruction path.
+// It returns a byte selected out of a cached 32-bit word, and if that lane
+// select is wrong every instruction is wrong while fetches continue happily.
 //
-// Zero is the telling value: an all-zero BAT means tile 0 everywhere, which
-// draws as a blank picture inside a correct border. Exactly what we see.
+// At reset the HuC6280 sets MPR7 = $00, so logical $E000-$FFFF maps to
+// physical $000000-$001FFF and the reset vector is read from $001FFE. In
+// R-Type II that byte is 0x27 (the vector is 27 e1 -> $E127).
 //
-// Lit   -> reads work; the fault is VDC configuration, not memory.
-// Dark  -> every VRAM read returns zero; the read path is broken.
-// DOES pce_top EMIT ANY NON-BLACK PIXEL?
+// This checks the real ROM through the real cache at a known address, so it
+// validates the tag compare, the byte-lane select, and that the CPU is
+// actually reading the vector -- all at once.
 //
-// VRAM reads come back non-zero, so the CPU writes video memory and the VDC
-// reads real data out of it. The memory path is done. The picture is still
-// black, so the fault is in what the VDC and VCE turn that data INTO.
-//
-// The palette is the obvious suspect: the VDC can fetch perfectly correct
-// tiles and still render black if every huc6260 palette entry is black, and a
-// game programs its palette during initialisation. A CPU that stalls partway
-// through init would leave it exactly so.
-//
-// Sampled only while the VDC says we are inside the active area, so the
-// blanking intervals cannot set it.
-//
-// Lit  -> the core produces colour; the loss is in pce_video or the HDMI path.
-// Dark -> the VDC/VCE outputs black; look at the palette and the display
-//         enable bits, not at memory.
-reg core_pixel_nonzero = 0;
+// Lit  -> the cache is correct; the CPU gets right bytes and the fault is
+//         elsewhere.
+// Dark -> the CPU never read $001FFE correctly, and it has been executing
+//         nonsense from its first instruction.
+reg reset_vec_ok = 0;
 always @(posedge clk_sys)
-    if (!loading && o_video_ce && !o_video_hbl && !o_video_vbl &&
-        {o_video_r, o_video_g, o_video_b} != 9'd0)
-        core_pixel_nonzero <= 1'b1;
-
-reg vram_read_nonzero = 0;
-always @(posedge clk_sys)
-    if (!loading && vram_dout != 16'd0) vram_read_nonzero <= 1'b1;
+    if (!loading && rom_rdy && o_rom_a == 22'h001FFE && rom_do == 8'h27)
+        reset_vec_ok <= 1'b1;
 
 reg [21:0] fetches = 0;
 reg        vram_written = 0;
