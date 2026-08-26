@@ -357,12 +357,33 @@ end process;
 --
 -- Nothing is lost: this instance only ever wired address_a and q_a. It is a
 -- ROM, and dprom is a ROM.
-VT : entity work.dprom generic map (12,24,"HUC6280/voltab.mif")
-port map (
-	clock		=> CLK,
-	address	=> VT_ADDR,
-	q			=> VT_DATA
-);
+-- **STUBBED FOR NOW. ~8 BLOCK RAMs RECLAIMED.**
+--
+-- 4096 x 24 bits is about 8 of the GW2AR-18's 46 blocks, and audio is not
+-- wired to the HDMI path yet -- the PSG's output goes nowhere. Those blocks
+-- buy VRAM a home in block RAM instead, at the VDC's native fixed latency,
+-- which deletes the whole VDP-through-SDRAM problem rather than debugging it.
+--
+-- Arithmetic: 46 (VRAM in BRAM) + 4 (work RAM) - 8 (this) = 42 of 46.
+--
+-- **RESTORE THIS BEFORE WIRING SOUND.** The real table is still generated and
+-- present -- rtl/init_pkg.vhd, INIT_VOLTAB, from HUC6280/voltab.mif via
+-- tools/mif2hex.py and tools/hex2vhdl.py. Putting it back is deleting this
+-- block and restoring the dprom instance below it.
+--
+-- Registered, not combinational: dprom's q is clocked, and the mixer
+-- downstream expects one cycle of latency. A combinational stub would change
+-- the pipeline timing as well as the data.
+--
+--     VT : entity work.dprom generic map (12,24,"HUC6280/voltab.mif")
+--     port map ( clock => CLK, address => VT_ADDR, q => VT_DATA );
+--
+process( CLK )
+begin
+	if rising_edge( CLK ) then
+		VT_DATA <= (others => '0');
+	end if;
+end process;
 
 process( CLK )
 begin

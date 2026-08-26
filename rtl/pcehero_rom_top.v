@@ -340,7 +340,7 @@ pce_slots slots (
 // Work RAM is only 4 blocks and is not optional: the stack and zero page both
 // live in it. VRAM goes back through memory_ctrl, whose VDP path was never
 // actually shown to be broken -- nothing ever asked it to write.
-localparam VRAM_BRAM = 0;
+localparam VRAM_BRAM = 1;
 
 wire [15:0] vram_dout;
 wire [15:0] vram_dout_sdram;
