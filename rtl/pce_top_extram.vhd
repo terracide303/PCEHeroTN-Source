@@ -163,29 +163,29 @@ entity pce_top is
 		VIDEO_HBL   : out std_logic;
 		VIDEO_VBL   : out std_logic;
 
+		-- **The one diagnostic kept.** VDC0_IRQ_N is already an internal signal
+		-- here, driven by an output huc6270 has regardless -- so this adds one
+		-- wire at pce_top level and changes nothing inside the VDC, where the
+		-- timing violation landed. Ports threaded through the hierarchy cost
+		-- timing; a wire off an existing signal does not.
+		DBG_IRQ_N   : out std_logic;
+
 		-- PCEHeroTN diagnostic: the VDC's interrupt, brought out so the top can
 		-- see it. A PC Engine game's boot sequence waits for vertical blank
 		-- before it touches VRAM, so if this never asserts the game spins
 		-- forever and never writes a byte of video memory -- which is exactly
 		-- the state on the board: correct ROM, CPU executing continuously,
 		-- VRAM0_WE never asserted.
-		DBG_VDC_IRQ_N : out std_logic;
 
 		-- Has the CPU written the VCE, and the VDC? R-Type II writes the VCE
-		-- control register ($0400) as its SIXTH instruction, so DBG_VCE_WR is a
 		-- very early checkpoint: if it never fires the CPU is failing within a
 		-- handful of instructions despite fetching continuously.
-		DBG_VCE_WR    : out std_logic;
-		DBG_VDC_WR    : out std_logic;
 
 		-- Splitting VRAM0_WE <= VRAM0_WRITE and not VRAM0_ADDR(15) into its two
 		-- halves. The VDC takes the CPU's writes and never asserts WE, and only
 		-- these two signals can explain it.
-		DBG_VRAM_WRITE : out std_logic;
-		DBG_VRAM_A15   : out std_logic;
 
 		-- From inside the VDC. See huc6270.vhd for why these three.
-		DBG_VDISP      : out std_logic;
 		-- Work RAM, newly enabled and never verified. The stack and zero page
 		-- live here; if reads do not return what was written the CPU executes
 		-- garbage, which is what the AR pattern and the boot-to-boot variation
@@ -194,11 +194,7 @@ entity pce_top is
 		-- MPR1 = $F8, set by the game's TAM #$02. If it never does, the stack
 		-- is pointing somewhere else entirely and the mapping is the fault --
 		-- not the RAM.
-		DBG_RAM_SEL    : out std_logic;
 		-- Sanity: does the CPU perform ANY write anywhere?
-		DBG_ANY_WR     : out std_logic;
-		DBG_RAM_WE     : out std_logic;
-		DBG_RAM_DO     : out std_logic_vector(7 downto 0);
 
 		-- **TEST HARNESS: force IRQ1.** The VDC never fires an interrupt, and
 		-- the game waits on one forever. Rather than measure further, fire it
@@ -210,24 +206,13 @@ entity pce_top is
 		-- second fault and we learn that cheaply.
 		--
 		-- NOT A FIX. The VDC must eventually raise its own interrupt.
-		DBG_FORCE_VBL  : in  std_logic := '0';
 
-		DBG_CR_IE_RC   : out std_logic;
-		DBG_IRQ_RCR    : out std_logic;
-		DBG_IRQ_ANY    : out std_logic;
-		DBG_CR_IE_VC   : out std_logic;
-		DBG_IRQ_VBL    : out std_logic;
-		DBG_AR         : out std_logic_vector(4 downto 0);
-		DBG_VDC_WR_A   : out std_logic_vector(1 downto 0);
 
 		-- The CPU's write data as the VDC sees it. AR is never 2 or 5 on
 		-- hardware, yet VDC writes definitely happen -- and AR <= DI(4 downto 0)
 		-- on a write to $00. If DI arrives as zero then every VDC register
 		-- write stores zero, nothing is ever configured, and the machine hangs
 		-- exactly where it does with everything else looking healthy.
-		DBG_CPU_DO     : out std_logic_vector(7 downto 0);
-		DBG_CPUWR_PEND : out std_logic;
-		DBG_SLOT_CPU   : out std_logic
 	);
 end pce_top;
 
@@ -521,16 +506,6 @@ port map(
 	BUSY_N	=> VDC0_BUSY_N,
 	IRQ_N		=> VDC0_IRQ_N,
 
-	DBG_VDISP      => DBG_VDISP,
-	DBG_FORCE_VBL  => DBG_FORCE_VBL,
-	DBG_CR_IE_RC   => DBG_CR_IE_RC,
-	DBG_IRQ_RCR    => DBG_IRQ_RCR,
-	DBG_IRQ_ANY    => DBG_IRQ_ANY,
-	DBG_CR_IE_VC   => DBG_CR_IE_VC,
-	DBG_IRQ_VBL    => DBG_IRQ_VBL,
-	DBG_AR         => DBG_AR,
-	DBG_CPUWR_PEND => DBG_CPUWR_PEND,
-	DBG_SLOT_CPU   => DBG_SLOT_CPU,
 
 	-- VCE Interface
 	DCK_CE	=> VDC_CLKEN,
@@ -583,16 +558,6 @@ generate_SGX: if (LITE = 0) generate begin
 		BUSY_N	=> VDC1_BUSY_N,
 		IRQ_N		=> VDC1_IRQ_N,
 
-		DBG_VDISP      => open,
-		DBG_FORCE_VBL  => '0',
-		DBG_CR_IE_RC   => open,
-		DBG_IRQ_RCR    => open,
-		DBG_IRQ_ANY    => open,
-		DBG_CR_IE_VC   => open,
-		DBG_IRQ_VBL    => open,
-		DBG_AR         => open,
-		DBG_CPUWR_PEND => open,
-		DBG_SLOT_CPU   => open,
 
 		-- VCE Interface
 		DCK_CE	=> VDC_CLKEN,
@@ -908,22 +873,8 @@ end generate;
 -- MiST's took the low bits, which is right for its 16-bit PSG and wrong for
 -- this one -- it would output the least significant bits of a 24-bit sample,
 -- i.e. quiet noise instead of the signal.
--- Work RAM diagnostics. These are pce_top-level signals, NOT ports of the VDC,
--- so they need explicit assignments -- unlike DBG_VDISP/DBG_AR/etc which are
--- driven through the HUC6270 port map. Missing these made build 3 measure
--- undriven outputs.
-DBG_RAM_SEL    <= not CPU_RAM_SEL_N;
-DBG_ANY_WR     <= CPU_CE and not CPU_WR_N;
-DBG_RAM_WE     <= CPU_CE and INT_RAM_SEL and not CPU_WR_N;
-DBG_RAM_DO     <= RAM_DO;
 
-DBG_VDC_IRQ_N <= VDC0_IRQ_N;
-DBG_VDC_WR_A   <= CPU_A(1 downto 0);
-DBG_CPU_DO     <= CPU_DO;
-DBG_VRAM_WRITE <= VRAM0_WRITE;
-DBG_VRAM_A15   <= VRAM0_ADDR(15);
-DBG_VCE_WR    <= '1' when CPU_VCE_SEL_N  = '0' and CPU_WR_N = '0' and CPU_CE = '1' else '0';
-DBG_VDC_WR    <= '1' when CPU_VDC0_SEL_N = '0' and CPU_WR_N = '0' and CPU_CE = '1' else '0';
+DBG_IRQ_N <= VDC0_IRQ_N;
 
 PSG_SR <= signed(PCE_SR(23 downto 24-PSG_O_WIDTH));
 PSG_SL <= signed(PCE_SL(23 downto 24-PSG_O_WIDTH));

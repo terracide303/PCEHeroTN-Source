@@ -159,6 +159,7 @@ wire o_video_vs;
 wire o_video_hs;
 wire o_video_hbl;
 wire o_video_vbl;
+wire o_irq_n;
 wire o_vdc_irq_n;
 wire o_vce_wr, o_vdc_wr;
 wire o_vram_write_raw, o_vram_a15;
@@ -269,27 +270,7 @@ pce_top pce (
     .VIDEO_HS         (o_video_hs),
     .VIDEO_HBL        (o_video_hbl),
     .VIDEO_VBL        (o_video_vbl),
-    .DBG_VDC_IRQ_N    (o_vdc_irq_n),
-    .DBG_VCE_WR       (o_vce_wr),
-    .DBG_VDC_WR       (o_vdc_wr),
-    .DBG_VRAM_WRITE   (o_vram_write_raw),
-    .DBG_VRAM_A15     (o_vram_a15),
-    .DBG_VDISP        (o_vdisp),
-    .DBG_RAM_SEL      (o_ram_sel),
-    .DBG_ANY_WR       (o_any_wr),
-    .DBG_RAM_WE       (o_ram_we),
-    .DBG_RAM_DO       (o_ram_do),
-    .DBG_FORCE_VBL    (force_irq),
-    .DBG_CR_IE_RC     (o_cr_ie_rc),
-    .DBG_IRQ_RCR      (o_irq_rcr),
-    .DBG_IRQ_ANY      (o_irq_any),
-    .DBG_CR_IE_VC     (o_cr_ie_vc),
-    .DBG_IRQ_VBL      (o_irq_vbl),
-    .DBG_AR           (o_ar),
-    .DBG_VDC_WR_A     (o_vdc_wr_a),
-    .DBG_CPU_DO       (o_cpu_do),
-    .DBG_CPUWR_PEND   (o_cpuwr_pend),
-    .DBG_SLOT_CPU     (o_slot_cpu)
+    .DBG_IRQ_N        (o_irq_n),
 );
 
 // ---------------------------------------------------------------------------
@@ -714,7 +695,32 @@ end
 reg [24:0] heartbeat = 0;
 always @(posedge clk_sys) heartbeat <= heartbeat + 1'b1;
 
+// **MINIMAL BUILD. Almost no instrumentation.**
+//
+// The previous build failed timing at 42.789 MHz against a 43.2 constraint,
+// with the violation landing on CPU/CORE/MCODE -> VDC0/CPUWR_PEND -- the exact
+// CPU-to-VDC write path under investigation. Earlier builds ran at 47.2 MHz.
+// Seventeen-plus debug ports threaded through huc6270 and pce_top are the main
+// thing added since, so the instrumentation is a candidate for having caused
+// the violation it was measuring.
+//
+// So: every DBG port removed, and two LEDs kept.
+//
+//   6th (led[0])  heartbeat -- the build is alive and is this one
+//   4th (led[2])  VRAM written -- the game got as far as drawing
+//
+// **The screen is the real measurement.** This build exists to answer one
+// question: does the machine work when we are not perturbing it?
 assign led[0] = ~heartbeat[24];
+// The VDC ever pulled the CPU's interrupt line low. One wire off a signal
+// pce_top already has -- no port added inside the VDC.
+reg irq_seen = 0;
+always @(posedge clk_sys) if (!loading && !o_irq_n) irq_seen <= 1'b1;
+assign led[1] = ~irq_seen;
+assign led[2] = ~vram_written;
+assign led[3] = 1'b1;
+assign led[4] = 1'b1;
+assign led[5] = 1'b1;
 // LOOPED: lit only if the loader ever restarted after the first load.
 //
 // This was reloads[0], which TOGGLES per reload -- so "loaded once" and
@@ -723,24 +729,8 @@ assign led[0] = ~heartbeat[24];
 // at 43 MHz and merely looked dim. A diagnostic that needs the eye to resolve
 // a fast toggle is not a diagnostic.
 //
-// Now it is a level: dark = loaded exactly once, lit = it restarted.
-// CPU FETCH ACTIVITY. Blinks while the CPU executes; steady = frozen.
-// Replaces the restart indicator, proven off across several builds.
-// AR EVER NON-ZERO (sticky). Replaces the AR==2 check: AR is never 2 and
-// never 5, so the question is now whether the pointer moves at all.
-// GAME ENABLED THE VBLANK INTERRUPT IN CR (sticky). Replaces the AR
-assign led[1] = ~force_fired;    // the force actually pulsed
-// VDC READ A NON-ZERO VRAM WORD (sticky). Replaces sticky_sdram_ok, which is
-// proven lit and has no more to tell us.
-// RESET VECTOR READ CORRECTLY (sticky). Replaces vram_read_nonzero, which was
-// a weak check -- VRAM is bank 3 of SDRAM and uninitialised SDRAM is full of
-// non-zero garbage, so it could not tell data from noise.
-// VDC RAISED ITS INTERRUPT (sticky). Replaces reset_vec_ok, now proven lit --
-// the cache is correct and has nothing further to tell us.
-// CPU WROTE THE VCE (sticky) -- the sixth instruction of the game.
-// VDC ATTEMPTED A VRAM WRITE, before the address mask (sticky). Replaces
-// vce_written, which read inconsistently across boots and is not trustworthy.
-assign led[2] = ~irq1_low_seen;  // the CPU's IRQ1 line went low
+
+
 
 // ---------------------------------------------------------------------------
 // IS THE CPU ACTUALLY RUNNING?
@@ -1188,19 +1178,8 @@ always @(posedge clk_sys) begin
         vram_written <= 1'b1;
 end
 
-// SDRAM INITIALISED (sticky). Was ~reset_n, which is lit in every build and
-// told us nothing. This distinguishes "the loader waited and SDRAM came up"
-// from "the wait was never satisfied" if the read-back still fails.
-// CPU HAS WRITTEN VRAM (sticky). Replaces mem_ready, now proven lit.
-assign led[3] = ~irq_rcr_s;
-// CORE EMITS A NON-BLACK PIXEL (sticky). Replaces sticky_rom_ok, proven lit
-// for several builds now and with nothing further to contribute.
-// CPU WROTE A VDC REGISTER (sticky). Replaces core_pixel_nonzero: no pixel can
-// be non-black until the VDC is programmed, so this comes strictly first.
-// VDC's VRAM ADDRESS BIT 15 EVER SET (sticky) -- the mask condition itself.
-// Replaces vdc_written, now proven lit.
-// CPU WROTE THE VRAM DATA PORT, VDC register $02 (sticky).
-assign led[4] = ~vram_written;
-assign led[5] = ~forced_taken;
+
+
+
 
 endmodule

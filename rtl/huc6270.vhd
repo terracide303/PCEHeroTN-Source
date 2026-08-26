@@ -71,7 +71,6 @@ entity HUC6270 is
 		-- PCEHeroTN diagnostics. RAM_WE never asserts on hardware, and it can
 		-- only do so when SLOT = CPU and CPUWR_EXEC = '1'. These three expose
 		-- the chain that leads there:
-		--   DBG_VDISP       the VDC's vertical display flag. NOT IRQ_VBL:
 		--                   IRQ_VBL is gated on CR_IE_VC, the game's interrupt
 		--                   ENABLE bit --
 		--                       if VDISP = '0' and VDISP_OLD = '1' then
@@ -81,16 +80,11 @@ entity HUC6270 is
 		--                   falls every frame no matter what the game sets, so
 		--                   it answers "is the VDC's vertical timing running"
 		--                   on its own.
-		--   DBG_CPUWR_PEND  the CPU wrote VDC register $02, the VRAM data port
-		--   DBG_SLOT_CPU    the slot machine actually reaches a CPU slot
-		DBG_VDISP			: out std_logic;
 
 		-- The vblank wait, which is where a boot sequence stalls between
 		-- configuring the VDC and loading VRAM.
-		--   DBG_CR_IE_VC  the game ENABLED the vblank interrupt in CR. Without
 		--                 this, IRQ_VBL can never set and the status bit a game
 		--                 polls never appears.
-		--   DBG_IRQ_VBL   the vblank flag actually set. This is bit 5 of the
 		--                 status register the CPU reads.
 		-- Which interrupt does the game enable, and does anything fire?
 		-- The boot code waits on an interrupt (LDA $40 / CMP $40 / BEQ) with
@@ -104,13 +98,7 @@ entity HUC6270 is
 		-- with no flag set it would return without doing anything. Setting
 		-- IRQ_VBL here means the status register reports it and a read clears
 		-- it, exactly as a real vblank interrupt behaves.
-		DBG_FORCE_VBL		: in  std_logic := '0';
-
-		DBG_CR_IE_RC		: out std_logic;   -- scanline interrupt enabled
-		DBG_IRQ_RCR			: out std_logic;   -- scanline interrupt fired
-		DBG_IRQ_ANY			: out std_logic;   -- any VDC source asserted IRQ_N
-		DBG_CR_IE_VC		: out std_logic;
-		DBG_IRQ_VBL			: out std_logic;
+   -- scanline interrupt enabled   -- scanline interrupt fired   -- any VDC source asserted IRQ_N
 
 		-- The register pointer. The CPU selects a VDC register by writing $00,
 		-- then reads or writes it through $02/$03. Knowing WHICH register it
@@ -118,9 +106,6 @@ entity HUC6270 is
 		--   AR = 0  MAWR, the VRAM write address
 		--   AR = 2  VWR,  the VRAM data port   <- never written, per hardware
 		--   AR = 5  CR,   control, incl. the vblank interrupt enable
-		DBG_AR				: out std_logic_vector(4 downto 0);
-		DBG_CPUWR_PEND		: out std_logic;
-		DBG_SLOT_CPU		: out std_logic;
 
 		IW_DBG 				: out std_logic_vector(1 downto 0);
 		VM_DBG 				: out std_logic_vector(1 downto 0);
@@ -1381,17 +1366,6 @@ begin
 			
 			-- TEST: external force. Sets the same flag the hardware would, so
 			-- the status register reports it and a read clears it normally.
-			-- **UNGATED.** This was `and CR_IE_VC = '1'`, which sounded careful
-			-- and made the experiment unable to succeed: on hardware the game
-			-- often never sets that bit, so the force never fired and the test
-			-- said nothing either way.
-			--
-			-- The question is "if IRQ_VBL is set, does the game proceed?" --
-			-- so set it, unconditionally.
-			if DBG_FORCE_VBL = '1' then
-				IRQ_VBL <= '1';
-			end if;
-
 			if DCK_CE = '1' then
 				if DOT_CNT(0) = '1' then
 					if CPUWR_PEND = '1' then
@@ -1586,15 +1560,6 @@ begin
 		end case;
 	end process;
 	
-	DBG_VDISP      <= VDISP;
-	DBG_CR_IE_RC   <= CR_IE_RC;
-	DBG_IRQ_RCR    <= IRQ_RCR;
-	DBG_IRQ_ANY    <= IRQ_COL or IRQ_OVF or IRQ_RCR or IRQ_DMAS or IRQ_DMA or IRQ_VBL;
-	DBG_CR_IE_VC   <= CR_IE_VC;
-	DBG_IRQ_VBL    <= IRQ_VBL;
-	DBG_AR         <= AR;
-	DBG_CPUWR_PEND <= CPUWR_PEND;
-	DBG_SLOT_CPU   <= '1' when SLOT = CPU else '0';
 
 	IW_DBG <= CR_IW;
 	VM_DBG <= VM;
