@@ -315,7 +315,18 @@ always @(posedge clk or negedge rstn) begin
         //     .rd(use_sdr & (rom_rd | cd_ram_rd) & ce_rom)
         S_RUN: begin
             ram_write <= 1'b0;
-            if (rom_rd && rom_clken && !line_hit) begin
+            // **rom_clken deliberately NOT required here.** It comes from
+            // CPU_CE, and HUC6280.vhd:98 only pulses CPU_CE while WAIT_N is
+            // high. WAIT_N is rom_rdy, and rom_rdy now drops on a miss -- so
+            // requiring rom_clken would mean the fetch that clears the miss
+            // waits on a pulse the miss itself suppresses. That is the exact
+            // deadlock recorded in the comment above, and it is why the
+            // previous attempt at an address-derived rom_rdy was reverted.
+            //
+            // Safe without it: rom_a is valid whenever rom_rd is asserted, and
+            // the state machine leaves S_RUN on the first matching cycle, so a
+            // level held for many clk_sys cycles cannot retrigger.
+            if (rom_rd && !line_hit) begin
                 // Fetch the ALIGNED word containing this byte.
                 ram_addr <= SDRAM_BASE + {1'b0, rom_a[21:2], 2'b00};
                 ram_req  <= 1'b1;
