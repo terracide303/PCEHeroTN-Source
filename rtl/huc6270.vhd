@@ -194,7 +194,27 @@ entity HUC6270 is
 		--                     the write does not stick. Different fault again.
 		ANY_REG_WR_DBG		: out std_logic;
 		CR_WRITTEN_DBG		: out std_logic;
-		IE_VC_SET_DBG		: out std_logic
+		IE_VC_SET_DBG		: out std_logic;
+
+		-- Round three. Clearing VRAM changed nothing, so the garbage theory is
+		-- dead and the failure is deterministic: the boot never writes register
+		-- $05, the same way every boot.
+		--
+		-- So how far does VDC init actually get? MAX_AR is the highest register
+		-- number ever written with real data (A(1) = '1'), which is one number
+		-- that characterises the whole boot:
+		--
+		--   0      only AR itself is written -- no register ever takes data.
+		--   0-2    only MAWR/MARR/VWR: VRAM access, no configuration at all.
+		--   3-4    reaches CR's neighbours but stops short.
+		--   5+     reaches CR ($05) -- contradicts CR_WRITTEN, so a bug in one
+		--          of the two instruments.
+		--   $08-13 scroll and DMA registers: init got a long way.
+		--
+		-- Self-checking by construction: ANY_REG_WR already measured lit, so
+		-- writes happen. All five bits dark therefore means MAX_AR = 0, which
+		-- is a result, not silence.
+		MAX_AR_DBG			: out std_logic_vector(4 downto 0)
 	);
 end HUC6270;
 
@@ -320,6 +340,7 @@ architecture rtl of HUC6270 is
 	signal DBG_ANY_REG_WR : std_logic := '0';
 	signal DBG_CR_WRITTEN : std_logic := '0';
 	signal DBG_IE_VC_SET  : std_logic := '0';
+	signal DBG_MAX_AR     : std_logic_vector(4 downto 0) := (others => '0');
 	signal HSW				: std_logic_vector(4 downto 0);
 	signal HDS				: std_logic_vector(6 downto 0);
 	signal HDW				: std_logic_vector(6 downto 0);
@@ -1364,6 +1385,11 @@ begin
 		elsif rising_edge(CLK) then
 			if CS_N = '0' and WR_N = '0' and CPU_CE = '1' then
 				DBG_ANY_REG_WR <= '1';
+				-- Highest register written with data. A(1) = '1' is the data
+				-- port; A = "00" writes AR itself and carries no register.
+				if A(1) = '1' and unsigned(AR) > unsigned(DBG_MAX_AR) then
+					DBG_MAX_AR <= AR;
+				end if;
 				case A is
 					when "00" =>
 						AR <= DI(4 downto 0);
@@ -1699,5 +1725,6 @@ begin
 	ANY_REG_WR_DBG <= DBG_ANY_REG_WR;
 	CR_WRITTEN_DBG <= DBG_CR_WRITTEN;
 	IE_VC_SET_DBG  <= DBG_IE_VC_SET;
+	MAX_AR_DBG     <= DBG_MAX_AR;
 	
 end rtl;

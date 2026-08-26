@@ -212,6 +212,7 @@ wire o_guard_hit;
 wire o_vdisp_fell;
 wire o_dck_seen;
 wire o_any_reg_wr, o_cr_written, o_ie_vc_set;
+wire [4:0] o_max_ar;
 wire o_vdc_irq_n;
 wire o_vce_wr, o_vdc_wr;
 wire o_vram_write_raw, o_vram_a15;
@@ -327,7 +328,8 @@ pce_top pce (
     .DCK_SEEN         (o_dck_seen),
     .ANY_REG_WR       (o_any_reg_wr),
     .CR_WRITTEN       (o_cr_written),
-    .IE_VC_SET        (o_ie_vc_set)
+    .IE_VC_SET        (o_ie_vc_set),
+    .MAX_AR           (o_max_ar)
 );
 
 // ---------------------------------------------------------------------------
@@ -805,11 +807,16 @@ always @(posedge clk_sys) heartbeat <= heartbeat + 1'b1;
 // **The screen is the real measurement.** This build exists to answer one
 // question: does the machine work when we are not perturbing it?
 assign led[0] = ~heartbeat[24];
-// his LED 5 -- was ANY_REG_WR, which read LIT, so the VDC demonstrably sees
-// CPU writes and that question is answered. Reused for the new self-check:
-// did the VRAM clear pass actually complete? If this is dark the clear never
-// finished and CR_WRITTEN below says nothing about the theory being tested.
-assign led[1] = ~vclr_cnt[15];
+// MAX_AR[4:0] across his LEDs 5,4,3,2,1 -- the highest VDC register ever
+// written with data. led[0] stays the heartbeat and the position marker.
+//
+//   his LED  5    4    3    2    1
+//   bit      AR0  AR1  AR2  AR3  AR4
+//
+// Active low, so a lit LED is a 1 bit. All dark = MAX_AR 0 = no register ever
+// takes data, which is a result rather than silence: ANY_REG_WR already read
+// lit, so writes are definitely happening.
+assign led[1] = ~o_max_ar[0];
 // **Count VRAM writes, do not just latch one.**
 //
 // `vram_written` is sticky, so it lights on a SINGLE write -- indistinguishable
@@ -825,7 +832,7 @@ assign led[1] = ~vclr_cnt[15];
 reg [12:0] vram_wr_cnt = 0;
 always @(posedge clk_sys)
     if (!loading && o_vram0_we && !vram_wr_cnt[12]) vram_wr_cnt <= vram_wr_cnt + 1'b1;
-assign led[2] = ~vram_wr_cnt[12];
+assign led[2] = ~o_max_ar[1];
 // The "can the CPU address above 256 KB?" question is answered in the source,
 // not by an LED: pce_top masks it by construction --
 //
@@ -851,12 +858,12 @@ assign led[2] = ~vram_wr_cnt[12];
 // EVER happen", which is the question. They are one flop each inside the VDC
 // with fanout one; seventeen wide debug ports once broke timing on this exact
 // path, so the budget here is deliberately tiny.
-assign led[3] = ~o_cr_written;   // his LED 3
-assign led[4] = ~o_ie_vc_set;    // his LED 2
+assign led[3] = ~o_max_ar[2];
+assign led[4] = ~o_max_ar[3];
 // Self-check: both bits above are sampled inside `if DCK_CE = '1'`. If the dot
 // clock is dead they read dark for a reason that has nothing to do with the
 // guard. led[5] MUST be lit for led[3] and led[4] to mean anything.
-assign led[5] = ~o_dck_seen;
+assign led[5] = ~o_max_ar[4];
 // LOOPED: lit only if the loader ever restarted after the first load.
 //
 // This was reloads[0], which TOGGLES per reload -- so "loaded once" and
