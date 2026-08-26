@@ -448,9 +448,25 @@ rom_loader loader (
 // always falls inside it, and it opens every 128 cycles (2.96 us). Even if
 // only a single refresh lands per window that is 2.6x the requirement, and the
 // cost is under 2% of the VDP's slots.
-reg [6:0] rfsh_cnt = 0;
+// **RATE DOUBLED, 2026-08-26.** Was a 7-bit counter: an 8-cycle window every
+// 128 cycles (2.96 us). That assumed every window produces a refresh, but
+// memory_ctrl only refreshes when it can steal a VDP slot:
+//
+//     else if( bus_rfsh_n == 0 && video_dlclk == 1 && vram_write == 0 )
+//
+// so any window overlapping a VDP write is skipped. With VRAM back in SDRAM
+// and the VDC now genuinely writing, skipped windows are no longer rare.
+//
+// And the ROM lives in this same SDRAM, verified ONCE at load and never again.
+// If refresh falls short it decays afterwards -- which is exactly what
+// `rom_mismatch` firing on some boots and not others looks like.
+//
+// 6 bits: an 8-cycle window every 64 cycles (1.48 us), so roughly 5x the
+// 7.8 us requirement even if most windows are lost. Costs about 3% of VDP
+// slots, which is cheap against a ROM that rots.
+reg [5:0] rfsh_cnt = 0;
 always @(posedge clk_sys) rfsh_cnt <= rfsh_cnt + 1'b1;
-wire rfsh_n = |rfsh_cnt[6:3];
+wire rfsh_n = |rfsh_cnt[5:3];
 
 memory_ctrl memory (
     .clk_27m      (clk_sys),      // the sequencer is phase-driven, not
