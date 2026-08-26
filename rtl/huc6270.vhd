@@ -1381,7 +1381,14 @@ begin
 			
 			-- TEST: external force. Sets the same flag the hardware would, so
 			-- the status register reports it and a read clears it normally.
-			if DBG_FORCE_VBL = '1' and CR_IE_VC = '1' then
+			-- **UNGATED.** This was `and CR_IE_VC = '1'`, which sounded careful
+			-- and made the experiment unable to succeed: on hardware the game
+			-- often never sets that bit, so the force never fired and the test
+			-- said nothing either way.
+			--
+			-- The question is "if IRQ_VBL is set, does the game proceed?" --
+			-- so set it, unconditionally.
+			if DBG_FORCE_VBL = '1' then
 				IRQ_VBL <= '1';
 			end if;
 
