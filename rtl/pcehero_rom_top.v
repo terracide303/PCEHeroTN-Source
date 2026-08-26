@@ -806,17 +806,56 @@ always @(posedge clk_sys) heartbeat <= heartbeat + 1'b1;
 //
 // **The screen is the real measurement.** This build exists to answer one
 // question: does the machine work when we are not perturbing it?
+
+// ---------------------------------------------------------------------------
+// RESET VECTOR CHECK
+//
+// MAX_AR reads $13 -- a COMPLETE VDC init -- on about 30% of boots, and 0 on
+// the rest. Not partial corruption: the CPU either runs the whole
+// initialisation or never writes one register. An all-or-nothing fork that
+// early points at the first fetches after reset.
+//
+// At reset the HuC6280 sets MPR7 = $00, so logical $E000-$FFFF maps to
+// physical $000000-$001FFF and the reset vector is read from $001FFE/$001FFF.
+// R-Type II holds 27 e1 there, i.e. $E127. If those bytes come back wrong the
+// CPU starts executing somewhere arbitrary, which is exactly a 70/30 fork.
+//
+// This watches the CPU's OWN fetches rather than the ROM in memory: if the
+// image is intact but the fetch path serves the wrong byte at reset -- a race
+// between reset release and the loader's line cache -- a memory checksum would
+// read clean and miss it entirely.
+reg vec_lo_seen = 0, vec_hi_seen = 0;
+reg vec_lo_bad  = 0, vec_hi_bad  = 0;
+always @(posedge clk_sys) begin
+    if (!loading && rom_rdy && o_rom_rd) begin
+        if (o_rom_a[21:0] == 22'h001FFE) begin
+            vec_lo_seen <= 1'b1;
+            if (rom_do != 8'h27) vec_lo_bad <= 1'b1;
+        end
+        if (o_rom_a[21:0] == 22'h001FFF) begin
+            vec_hi_seen <= 1'b1;
+            if (rom_do != 8'hE1) vec_hi_bad <= 1'b1;
+        end
+    end
+end
+
+// Did the loader run more than once? sys_rst_n latches high and never clears,
+// so a second load means the FPGA reconfigured -- which would also explain a
+// MAX_AR bit appearing to blink, since MAX_AR is a running maximum that no
+// logic reset can clear.
+reg ldr_done = 0, ldr_again = 0;
+always @(posedge clk_sys) begin
+    if (!loading) ldr_done <= 1'b1;
+    else if (ldr_done) ldr_again <= 1'b1;
+end
+
+// Full VDC init on THIS boot -- correlates the diagnosis with the outcome on
+// the same power-up instead of across different ones.
+wire full_init = (o_max_ar == 5'h13);
+
 assign led[0] = ~heartbeat[24];
-// MAX_AR[4:0] across his LEDs 5,4,3,2,1 -- the highest VDC register ever
-// written with data. led[0] stays the heartbeat and the position marker.
-//
-//   his LED  5    4    3    2    1
-//   bit      AR0  AR1  AR2  AR3  AR4
-//
-// Active low, so a lit LED is a 1 bit. All dark = MAX_AR 0 = no register ever
-// takes data, which is a result rather than silence: ANY_REG_WR already read
-// lit, so writes are definitely happening.
-assign led[1] = ~o_max_ar[0];
+// his LED 5 -- SELF-CHECK: did the CPU fetch the reset vector at all?
+assign led[1] = ~(vec_lo_seen & vec_hi_seen);
 // **Count VRAM writes, do not just latch one.**
 //
 // `vram_written` is sticky, so it lights on a SINGLE write -- indistinguishable
@@ -832,7 +871,7 @@ assign led[1] = ~o_max_ar[0];
 reg [12:0] vram_wr_cnt = 0;
 always @(posedge clk_sys)
     if (!loading && o_vram0_we && !vram_wr_cnt[12]) vram_wr_cnt <= vram_wr_cnt + 1'b1;
-assign led[2] = ~o_max_ar[1];
+assign led[2] = ~vec_lo_bad;   // his LED 4: low byte wrong
 // The "can the CPU address above 256 KB?" question is answered in the source,
 // not by an LED: pce_top masks it by construction --
 //
@@ -858,12 +897,12 @@ assign led[2] = ~o_max_ar[1];
 // EVER happen", which is the question. They are one flop each inside the VDC
 // with fanout one; seventeen wide debug ports once broke timing on this exact
 // path, so the budget here is deliberately tiny.
-assign led[3] = ~o_max_ar[2];
-assign led[4] = ~o_max_ar[3];
+assign led[3] = ~vec_hi_bad;   // his LED 3: high byte wrong
+assign led[4] = ~full_init;    // his LED 2: MAX_AR reached $13
 // Self-check: both bits above are sampled inside `if DCK_CE = '1'`. If the dot
 // clock is dead they read dark for a reason that has nothing to do with the
 // guard. led[5] MUST be lit for led[3] and led[4] to mean anything.
-assign led[5] = ~o_max_ar[4];
+assign led[5] = ~ldr_again;    // his LED 1: loader ran twice
 // LOOPED: lit only if the loader ever restarted after the first load.
 //
 // This was reloads[0], which TOGGLES per reload -- so "loaded once" and
