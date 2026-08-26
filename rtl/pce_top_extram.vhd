@@ -200,6 +200,18 @@ entity pce_top is
 		DBG_RAM_WE     : out std_logic;
 		DBG_RAM_DO     : out std_logic_vector(7 downto 0);
 
+		-- **TEST HARNESS: force IRQ1.** The VDC never fires an interrupt, and
+		-- the game waits on one forever. Rather than measure further, fire it
+		-- ourselves from the VCE's vertical blank -- a signal that demonstrably
+		-- works, since it draws the border correctly.
+		--
+		-- If the game springs to life, the diagnosis is confirmed AND
+		-- everything downstream is proven good in one test. If not, there is a
+		-- second fault and we learn that cheaply.
+		--
+		-- NOT A FIX. The VDC must eventually raise its own interrupt.
+		DBG_FORCE_IRQ  : in  std_logic := '0';
+
 		DBG_CR_IE_RC   : out std_logic;
 		DBG_IRQ_RCR    : out std_logic;
 		DBG_IRQ_ANY    : out std_logic;
@@ -408,7 +420,7 @@ port map(
 	RST_N		=> RESET_N,
 	WAIT_N	=> ROM_RDY and not CPU_PAUSE_EN,
 
-	IRQ1_N	=> VDC0_IRQ_N and VDC1_IRQ_N,
+	IRQ1_N	=> (VDC0_IRQ_N and VDC1_IRQ_N) and not DBG_FORCE_IRQ,
 	IRQ2_N	=> CD_IRQ_N,
 	NMI_N		=> '1',
 

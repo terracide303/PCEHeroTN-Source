@@ -279,6 +279,7 @@ pce_top pce (
     .DBG_ANY_WR       (o_any_wr),
     .DBG_RAM_WE       (o_ram_we),
     .DBG_RAM_DO       (o_ram_do),
+    .DBG_FORCE_IRQ    (force_irq),
     .DBG_CR_IE_RC     (o_cr_ie_rc),
     .DBG_IRQ_RCR      (o_irq_rcr),
     .DBG_IRQ_ANY      (o_irq_any),
@@ -1013,6 +1014,33 @@ end
 //
 // Measuring only the VDC side would have meant discovering the other half in a
 // second build.
+// FIRE THE INTERRUPT OURSELVES.
+//
+// The VDC never raises one and the game waits at $0235 forever. VIDEO_VBL
+// from the VCE does work -- it is what draws the border -- so use its rising
+// edge to give the CPU the tap the VDC is withholding.
+//
+// A short pulse, not a level: the CPU takes the interrupt once, runs its
+// service routine, and returns. A held level would re-trigger on return and
+// trap it in the handler.
+//
+// **This is a test, not a fix.** If the game draws, it confirms the diagnosis
+// and proves everything downstream at the same time.
+reg        vbl_d = 0;
+reg [7:0]  irq_hold = 0;
+wire       force_irq = |irq_hold;
+always @(posedge clk_sys) begin
+    vbl_d <= o_video_vbl;
+    if (!loading && o_video_vbl && !vbl_d) irq_hold <= 8'd64;
+    else if (|irq_hold)                    irq_hold <= irq_hold - 1'b1;
+end
+
+// Did the CPU take it? The IRQ1 vector is at physical $001FF8/$001FF9.
+reg forced_taken = 0;
+always @(posedge clk_sys)
+    if (!loading && o_rom_rd && (o_rom_a == 22'h001FF8 || o_rom_a == 22'h001FF9))
+        forced_taken <= 1'b1;
+
 reg ie_any_s = 0, irq_vbl_s = 0, irq_rcr_s = 0, irq_any_s = 0, vec_taken_s = 0;
 always @(posedge clk_sys) if (!loading) begin
     if (o_cr_ie_vc | o_cr_ie_rc) ie_any_s <= 1'b1;
@@ -1135,7 +1163,7 @@ assign led[3] = ~irq_rcr_s;
 // VDC's VRAM ADDRESS BIT 15 EVER SET (sticky) -- the mask condition itself.
 // Replaces vdc_written, now proven lit.
 // CPU WROTE THE VRAM DATA PORT, VDC register $02 (sticky).
-assign led[4] = ~irq_any_s;
-assign led[5] = ~vec_taken_s;
+assign led[4] = ~vram_written;
+assign led[5] = ~forced_taken;
 
 endmodule
