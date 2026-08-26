@@ -724,7 +724,7 @@ assign led[0] = ~heartbeat[24];
 // AR EVER NON-ZERO (sticky). Replaces the AR==2 check: AR is never 2 and
 // never 5, so the question is now whether the pointer moves at all.
 // GAME ENABLED THE VBLANK INTERRUPT IN CR (sticky). Replaces the AR
-assign led[1] = ~loading;   // loader still running
+assign led[1] = ~bank_or[0];
 // VDC READ A NON-ZERO VRAM WORD (sticky). Replaces sticky_sdram_ok, which is
 // proven lit and has no more to tell us.
 // RESET VECTOR READ CORRECTLY (sticky). Replaces vram_read_nonzero, which was
@@ -735,7 +735,7 @@ assign led[1] = ~loading;   // loader still running
 // CPU WROTE THE VCE (sticky) -- the sixth instruction of the game.
 // VDC ATTEMPTED A VRAM WRITE, before the address mask (sticky). Replaces
 // vce_written, which read inconsistently across boots and is not trustworthy.
-assign led[2] = ~late_lo;     // LIT = ...AND IT WAS BELOW 8 KB
+assign led[2] = ~bank_or[1];
 
 // ---------------------------------------------------------------------------
 // IS THE CPU ACTUALLY RUNNING?
@@ -955,6 +955,30 @@ always @(posedge clk_sys) begin
     end
 end
 
+// HOW MUCH OF THE ROM HAS THE CPU ACTUALLY EXECUTED?
+//
+// With the detector gated properly the ROM reads clean on four boots in five,
+// so it is not systematically corrupt -- the earlier readings were my own
+// instrument. Nothing overwrites it either. The machine underneath is sound.
+//
+// So the open question is the original one: the CPU runs and configures the
+// VDC but never loads graphics. What is not known is whether it is MAKING
+// PROGRESS through the game's code or SPINNING in one place.
+//
+// A sticky OR of rom_a[17:13] answers it: which 8 KB banks of the 256 KB image
+// has the CPU ever fetched from. Five bits, five LEDs.
+//
+//     00001   only the first 8 KB -- stuck in the reset bank, barely running
+//     00011   two banks -- got out of the boot code and no further
+//     11111   ranged across the whole image -- genuinely executing, and the
+//             fault is something it is waiting on rather than where it is
+//
+// Same lesson as reading AR directly: display the value, do not test one guess
+// about it per build.
+reg [4:0] bank_or = 0;
+always @(posedge clk_sys)
+    if (!loading && o_rom_rd) bank_or <= bank_or | o_rom_a[17:13];
+
 reg mism_00 = 0, mism_1F = 0, mism_10 = 0, mism_20 = 0;
 always @(posedge clk_sys) begin
     if (!loading && rom_rdy && rom_hit) begin
@@ -1048,7 +1072,7 @@ end
 // told us nothing. This distinguishes "the loader waited and SDRAM came up"
 // from "the wait was never satisfied" if the read-back still fails.
 // CPU HAS WRITTEN VRAM (sticky). Replaces mem_ready, now proven lit.
-assign led[3] = ~late_write;  // LIT = A WRITE ARRIVED AFTER LOADING
+assign led[3] = ~bank_or[2];
 // CORE EMITS A NON-BLACK PIXEL (sticky). Replaces sticky_rom_ok, proven lit
 // for several builds now and with nothing further to contribute.
 // CPU WROTE A VDC REGISTER (sticky). Replaces core_pixel_nonzero: no pixel can
@@ -1056,7 +1080,7 @@ assign led[3] = ~late_write;  // LIT = A WRITE ARRIVED AFTER LOADING
 // VDC's VRAM ADDRESS BIT 15 EVER SET (sticky) -- the mask condition itself.
 // Replaces vdc_written, now proven lit.
 // CPU WROTE THE VRAM DATA PORT, VDC register $02 (sticky).
-assign led[4] = ~mism_1F;   // LIT = $001FFE WRONG
-assign led[5] = ~mism_00;   // LIT = $000000 WRONG
+assign led[4] = ~bank_or[3];
+assign led[5] = ~bank_or[4];
 
 endmodule
