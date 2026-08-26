@@ -161,14 +161,13 @@ entity pce_top is
 		VIDEO_VS    : out std_logic;
 		VIDEO_HS    : out std_logic;
 		VIDEO_HBL   : out std_logic;
-		VIDEO_VBL   : out std_logic;
+		VIDEO_VBL   : out std_logic
 
 		-- **The one diagnostic kept.** VDC0_IRQ_N is already an internal signal
 		-- here, driven by an output huc6270 has regardless -- so this adds one
 		-- wire at pce_top level and changes nothing inside the VDC, where the
 		-- timing violation landed. Ports threaded through the hierarchy cost
 		-- timing; a wire off an existing signal does not.
-		DBG_IRQ_N   : out std_logic
 
 		-- PCEHeroTN diagnostic: the VDC's interrupt, brought out so the top can
 		-- see it. A PC Engine game's boot sequence waits for vertical blank
@@ -874,7 +873,6 @@ end generate;
 -- this one -- it would output the least significant bits of a 24-bit sample,
 -- i.e. quiet noise instead of the signal.
 
-DBG_IRQ_N <= VDC0_IRQ_N;
 
 PSG_SR <= signed(PCE_SR(23 downto 24-PSG_O_WIDTH));
 PSG_SL <= signed(PCE_SL(23 downto 24-PSG_O_WIDTH));

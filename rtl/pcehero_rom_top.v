@@ -159,7 +159,6 @@ wire o_video_vs;
 wire o_video_hs;
 wire o_video_hbl;
 wire o_video_vbl;
-wire o_irq_n;
 wire o_vdc_irq_n;
 wire o_vce_wr, o_vdc_wr;
 wire o_vram_write_raw, o_vram_a15;
@@ -269,8 +268,7 @@ pce_top pce (
     .VIDEO_VS         (o_video_vs),
     .VIDEO_HS         (o_video_hs),
     .VIDEO_HBL        (o_video_hbl),
-    .VIDEO_VBL        (o_video_vbl),
-    .DBG_IRQ_N        (o_irq_n)
+    .VIDEO_VBL        (o_video_vbl)
 );
 
 // ---------------------------------------------------------------------------
@@ -712,11 +710,7 @@ always @(posedge clk_sys) heartbeat <= heartbeat + 1'b1;
 // **The screen is the real measurement.** This build exists to answer one
 // question: does the machine work when we are not perturbing it?
 assign led[0] = ~heartbeat[24];
-// The VDC ever pulled the CPU's interrupt line low. One wire off a signal
-// pce_top already has -- no port added inside the VDC.
-reg irq_seen = 0;
-always @(posedge clk_sys) if (!loading && !o_irq_n) irq_seen <= 1'b1;
-assign led[1] = ~irq_seen;
+assign led[1] = 1'b1;
 assign led[2] = ~vram_written;
 // The "can the CPU address above 256 KB?" question is answered in the source,
 // not by an LED: pce_top masks it by construction --
