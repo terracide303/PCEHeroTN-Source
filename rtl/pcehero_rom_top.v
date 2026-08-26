@@ -270,7 +270,7 @@ pce_top pce (
     .VIDEO_HS         (o_video_hs),
     .VIDEO_HBL        (o_video_hbl),
     .VIDEO_VBL        (o_video_vbl),
-    .DBG_IRQ_N        (o_irq_n),
+    .DBG_IRQ_N        (o_irq_n)
 );
 
 // ---------------------------------------------------------------------------

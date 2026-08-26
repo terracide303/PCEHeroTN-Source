@@ -168,7 +168,7 @@ entity pce_top is
 		-- wire at pce_top level and changes nothing inside the VDC, where the
 		-- timing violation landed. Ports threaded through the hierarchy cost
 		-- timing; a wire off an existing signal does not.
-		DBG_IRQ_N   : out std_logic;
+		DBG_IRQ_N   : out std_logic
 
 		-- PCEHeroTN diagnostic: the VDC's interrupt, brought out so the top can
 		-- see it. A PC Engine game's boot sequence waits for vertical blank
