@@ -464,9 +464,12 @@ rom_loader loader (
 // 6 bits: an 8-cycle window every 64 cycles (1.48 us), so roughly 5x the
 // 7.8 us requirement even if most windows are lost. Costs about 3% of VDP
 // slots, which is cheap against a ROM that rots.
-reg [5:0] rfsh_cnt = 0;
+// **REVERTED to 7 bits.** Doubling the rate did not stop the ROM corruption
+// and cost 8% of timing margin -- clk_sys Fmax fell from 47.237 MHz to 43.658
+// against a 43.2 constraint. Two changes at once, and one undid the other.
+reg [6:0] rfsh_cnt = 0;
 always @(posedge clk_sys) rfsh_cnt <= rfsh_cnt + 1'b1;
-wire rfsh_n = |rfsh_cnt[5:3];
+wire rfsh_n = |rfsh_cnt[6:3];
 
 memory_ctrl memory (
     .clk_27m      (clk_sys),      // the sequencer is phase-driven, not
