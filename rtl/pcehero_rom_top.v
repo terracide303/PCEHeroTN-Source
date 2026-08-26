@@ -724,7 +724,7 @@ assign led[0] = ~heartbeat[24];
 // AR EVER NON-ZERO (sticky). Replaces the AR==2 check: AR is never 2 and
 // never 5, so the question is now whether the pointer moves at all.
 // GAME ENABLED THE VBLANK INTERRUPT IN CR (sticky). Replaces the AR
-assign led[1] = ~bank_or[0];
+assign led[1] = ~bank_now[0];
 // VDC READ A NON-ZERO VRAM WORD (sticky). Replaces sticky_sdram_ok, which is
 // proven lit and has no more to tell us.
 // RESET VECTOR READ CORRECTLY (sticky). Replaces vram_read_nonzero, which was
@@ -735,7 +735,7 @@ assign led[1] = ~bank_or[0];
 // CPU WROTE THE VCE (sticky) -- the sixth instruction of the game.
 // VDC ATTEMPTED A VRAM WRITE, before the address mask (sticky). Replaces
 // vce_written, which read inconsistently across boots and is not trustworthy.
-assign led[2] = ~bank_or[1];
+assign led[2] = ~bank_now[1];
 
 // ---------------------------------------------------------------------------
 // IS THE CPU ACTUALLY RUNNING?
@@ -975,6 +975,27 @@ end
 //
 // Same lesson as reading AR directly: display the value, do not test one guess
 // about it per build.
+// WHERE IS THE CPU RIGHT NOW?
+//
+// The sticky OR proved it ranges over the whole ROM, so it executes properly
+// and is WAITING on something. A sticky bit cannot show where it waits --
+// it accumulates everything the CPU ever touched.
+//
+// This samples the CURRENT fetch bank about twice a second instead. A CPU
+// spinning in a poll loop sits in one bank, so the display holds steady on a
+// single value; a CPU making progress keeps changing it.
+//
+// Read it as a number, 5th LED = bit 0 through 1st LED = bit 4, and tell me
+// whether it is STEADY or CHANGING. Steady is the useful answer: it names the
+// 8 KB bank the wait loop lives in, and the game's code there says what it is
+// polling.
+reg [24:0] slow = 0;
+reg [4:0]  bank_now = 0;
+always @(posedge clk_sys) begin
+    slow <= slow + 1'b1;
+    if (slow == 0 && !loading && o_rom_rd) bank_now <= o_rom_a[17:13];
+end
+
 reg [4:0] bank_or = 0;
 always @(posedge clk_sys)
     if (!loading && o_rom_rd) bank_or <= bank_or | o_rom_a[17:13];
@@ -1072,7 +1093,7 @@ end
 // told us nothing. This distinguishes "the loader waited and SDRAM came up"
 // from "the wait was never satisfied" if the read-back still fails.
 // CPU HAS WRITTEN VRAM (sticky). Replaces mem_ready, now proven lit.
-assign led[3] = ~bank_or[2];
+assign led[3] = ~bank_now[2];
 // CORE EMITS A NON-BLACK PIXEL (sticky). Replaces sticky_rom_ok, proven lit
 // for several builds now and with nothing further to contribute.
 // CPU WROTE A VDC REGISTER (sticky). Replaces core_pixel_nonzero: no pixel can
@@ -1080,7 +1101,7 @@ assign led[3] = ~bank_or[2];
 // VDC's VRAM ADDRESS BIT 15 EVER SET (sticky) -- the mask condition itself.
 // Replaces vdc_written, now proven lit.
 // CPU WROTE THE VRAM DATA PORT, VDC register $02 (sticky).
-assign led[4] = ~bank_or[3];
-assign led[5] = ~bank_or[4];
+assign led[4] = ~bank_now[3];
+assign led[5] = ~bank_now[4];
 
 endmodule
