@@ -733,7 +733,7 @@ assign led[1] = ~loading;   // loader still running
 // CPU WROTE THE VCE (sticky) -- the sixth instruction of the game.
 // VDC ATTEMPTED A VRAM WRITE, before the address mask (sticky). Replaces
 // vce_written, which read inconsistently across boots and is not trustworthy.
-assign led[2] = ~mism_20;   // LIT = $020000 WRONG
+assign led[2] = ~late_lo;     // LIT = ...AND IT WAS BELOW 8 KB
 
 // ---------------------------------------------------------------------------
 // IS THE CPU ACTUALLY RUNNING?
@@ -928,6 +928,31 @@ always @(posedge clk_sys)
 //     $001FFE -> 0x27      $020000 -> 0xE0
 //
 // **Every one of these is LIT-MEANS-BAD**, like rom_mismatch before it.
+// WHO IS WRITING OVER THE FIRST 8 KB?
+//
+// Six boots identical: $000000 and $001FFE wrong, $010000 and $020000 correct.
+// Clustered, not scattered -- so something WRITES over the low 8 KB rather
+// than the memory failing to hold it.
+//
+// rom_loader ties ram_write low in S_RUN, so after loading completes the CPU
+// port of memory_ctrl should see ZERO writes. Any write at all is the culprit,
+// and its address names the source.
+//
+//   late_write   a write arrived on the CPU port after loading finished
+//   late_lo      ...and it was below 8 KB, i.e. on top of the ROM
+//
+// Both lit-means-bad. If late_write is dark the writes are not coming through
+// this port at all, and the corruption arrives some other way -- which would
+// point at the VDP port's address mapping instead.
+reg late_write = 0;
+reg late_lo    = 0;
+always @(posedge clk_sys) begin
+    if (!loading && ram_write && ram_req) begin
+        late_write <= 1'b1;
+        if (ram_addr < 23'h002000) late_lo <= 1'b1;
+    end
+end
+
 reg mism_00 = 0, mism_1F = 0, mism_10 = 0, mism_20 = 0;
 always @(posedge clk_sys) begin
     if (!loading && rom_rdy) begin
@@ -1021,7 +1046,7 @@ end
 // told us nothing. This distinguishes "the loader waited and SDRAM came up"
 // from "the wait was never satisfied" if the read-back still fails.
 // CPU HAS WRITTEN VRAM (sticky). Replaces mem_ready, now proven lit.
-assign led[3] = ~mism_10;   // LIT = $010000 WRONG
+assign led[3] = ~late_write;  // LIT = A WRITE ARRIVED AFTER LOADING
 // CORE EMITS A NON-BLACK PIXEL (sticky). Replaces sticky_rom_ok, proven lit
 // for several builds now and with nothing further to contribute.
 // CPU WROTE A VDC REGISTER (sticky). Replaces core_pixel_nonzero: no pixel can
