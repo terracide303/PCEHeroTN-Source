@@ -159,6 +159,13 @@ wire o_video_vs;
 wire o_video_hs;
 wire o_video_hbl;
 wire o_video_vbl;
+
+// VDC vblank-interrupt diagnostic. Declared here because the instantiation
+// below references them; the LED mapping and the truth table they decide are
+// documented at the led[] assignments.
+wire o_guard_hit;
+wire o_vdisp_fell;
+wire o_dck_seen;
 wire o_vdc_irq_n;
 wire o_vce_wr, o_vdc_wr;
 wire o_vram_write_raw, o_vram_a15;
@@ -268,7 +275,10 @@ pce_top pce (
     .VIDEO_VS         (o_video_vs),
     .VIDEO_HS         (o_video_hs),
     .VIDEO_HBL        (o_video_hbl),
-    .VIDEO_VBL        (o_video_vbl)
+    .VIDEO_VBL        (o_video_vbl),
+    .GUARD_HIT        (o_guard_hit),
+    .VDISP_FELL       (o_vdisp_fell),
+    .DCK_SEEN         (o_dck_seen)
 );
 
 // ---------------------------------------------------------------------------
@@ -349,7 +359,29 @@ pce_slots slots (
 //
 // It fits: proven by build, 46/46, not by my arithmetic, which has been wrong
 // five times.
-localparam VRAM_BRAM = 1;
+//
+// **BACK TO 0, AND THE EXPERIMENT WAS VOID.** It fits, but it does not TIME.
+// The build (bc849e1) came out at 41.966 MHz against the 43.2 MHz constraint
+// -- a real -2.9% failure with ELEVEN same-domain setup violations, up from
+// one, every single path sourced at CPU/CORE/MCODE and fanning out to VDC
+// register clock-enables.
+//
+// That is the CPU-to-VDC write path: the exact mechanism the experiment was
+// meant to test. So a hardware reading off that build could not have told
+// "block RAM removed the randomness" apart from "eleven new failing paths
+// added fresh randomness" -- and the second is at least as likely. Confound,
+// not a result. The PC correctly declined to flash it.
+//
+// It is also NOT strippable this time. The previous violation came from our
+// own debug ports and vanished when they went. This one comes from BSRAM at
+// 46/46 with zero spare, leaving placement no room to route the write path.
+// Architectural, so there is no cheap fix to reach for.
+//
+// Determinism is still worth having, but it has to be bought some other way --
+// zeroing VRAM in SDRAM from the loader costs no block RAM and no timing. That
+// is a CHANGE though, and the diagnostic below is a MEASUREMENT. Measure
+// first: find out where the interrupt dies before altering anything else.
+localparam VRAM_BRAM = 0;
 
 wire [15:0] vram_dout;
 wire [15:0] vram_dout_sdram;
@@ -748,9 +780,29 @@ assign led[2] = ~vram_wr_cnt[12];
 // The top four bits are hardwired zero, so rom_a[21:18] can never be non-zero
 // and a check on it would be a constant, not a measurement. Removed rather
 // than left dark, because an LED that cannot light looks like a passing test.
-assign led[3] = 1'b1;
-assign led[4] = 1'b1;
-assign led[5] = 1'b1;
+// ---------------------------------------------------------------------------
+// The vblank-interrupt diagnostic. See huc6270.vhd's port list for the full
+// truth table; in short, with led[3] = guard reached and led[4] = VDISP fell:
+//
+//   led[3] dark              -> TILE_CNT never reaches HDS_END_POS - 2.
+//                               Horizontal timing: HSYNC_F resets TILE_CNT
+//                               unconditionally, so the compare can miss on
+//                               every line of every frame.
+//   led[3] lit, led[4] dark  -> guard reachable, vertical timing dead.
+//   both lit                 -> timing is fine and CR_IE_VC was never set:
+//                               the game never enabled the interrupt, which
+//                               points back at the boot-path/VRAM theory.
+//
+// Both are sticky, so a single occurrence latches -- these answer "did this
+// EVER happen", which is the question. They are one flop each inside the VDC
+// with fanout one; seventeen wide debug ports once broke timing on this exact
+// path, so the budget here is deliberately tiny.
+assign led[3] = ~o_guard_hit;
+assign led[4] = ~o_vdisp_fell;
+// Self-check: both bits above are sampled inside `if DCK_CE = '1'`. If the dot
+// clock is dead they read dark for a reason that has nothing to do with the
+// guard. led[5] MUST be lit for led[3] and led[4] to mean anything.
+assign led[5] = ~o_dck_seen;
 // LOOPED: lit only if the loader ever restarted after the first load.
 //
 // This was reloads[0], which TOGGLES per reload -- so "loaded once" and

@@ -161,7 +161,13 @@ entity pce_top is
 		VIDEO_VS    : out std_logic;
 		VIDEO_HS    : out std_logic;
 		VIDEO_HBL   : out std_logic;
-		VIDEO_VBL   : out std_logic
+		VIDEO_VBL   : out std_logic;
+
+		-- VDC0's vblank-interrupt diagnostic. See huc6270.vhd's port list for
+		-- the truth table these two decide between.
+		GUARD_HIT   : out std_logic;
+		VDISP_FELL  : out std_logic;
+		DCK_SEEN    : out std_logic
 
 		-- **The one diagnostic kept.** VDC0_IRQ_N is already an internal signal
 		-- here, driven by an output huc6270 has regardless -- so this adds one
@@ -525,7 +531,11 @@ port map(
 	RAM_WE	=> VRAM0_WRITE,
 	
 	BG_EN		=> BG_EN,
-	SPR_EN	=> SPR_EN
+	SPR_EN	=> SPR_EN,
+
+	GUARD_HIT_DBG  => GUARD_HIT,
+	VDISP_FELL_DBG => VDISP_FELL,
+	DCK_SEEN_DBG   => DCK_SEEN
 );
 
 CLR_A  <= CLR_A + 1  when rising_edge(CLK);

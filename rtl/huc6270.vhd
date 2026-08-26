@@ -132,7 +132,42 @@ entity HUC6270 is
 		HDE_DBG 				: out std_logic_vector(6 downto 0);
 		VDS_END_POS_DBG 	: out unsigned(9 downto 0);
 		VDISP_END_POS_DBG : out unsigned(9 downto 0);
-		VDE_END_POS_DBG 	: out unsigned(9 downto 0)
+		VDE_END_POS_DBG 	: out unsigned(9 downto 0);
+
+		-- PCEHeroTN vblank-interrupt diagnostic. Two sticky bits, one flop
+		-- each, fanout one. Deliberately minimal: seventeen debug ports once
+		-- broke timing on this exact path (docs/BUILD_NOTES.md).
+		--
+		-- The core never fires a VDC interrupt, so the CPU spins forever at
+		-- $0235 waiting for an ISR. IRQ_VBL can only set inside
+		--     if TILE_CNT = HDS_END_POS - 2 and DOT_CNT = 7 then
+		--         if VDISP = '0' and VDISP_OLD = '1' then
+		--             if CR_IE_VC = '1' then
+		-- and three different faults produce the same dark screen. These two
+		-- bits separate them:
+		--
+		--   GUARD_HIT   VDISP_FELL   meaning
+		--   ---------   ----------   ----------------------------------------
+		--       0            -       TILE_CNT never reaches HDS_END_POS - 2.
+		--                            HSYNC_F resets TILE_CNT unconditionally
+		--                            (line 411), so if HSYNC truncates the
+		--                            line first, or the 7-bit register sum
+		--                            wraps, this compare never matches on any
+		--                            line of any frame. Horizontal timing.
+		--       1            0       Guard reachable, vertical timing dead.
+		--       1            1       Both fine -- CR_IE_VC was never set, so
+		--                            the game never enabled the interrupt.
+		--                            Points back at the boot-path/VRAM theory.
+		--
+		-- DCK_SEEN_DBG makes the instrument self-checking. Both bits above are
+		-- sampled inside `if DCK_CE = '1'`, so a dead dot clock would leave
+		-- them dark and I would read that as a horizontal-timing fault. That
+		-- is the same error as gating IRQ_VBL on CR_IE_VC: an instrument whose
+		-- silence has two causes. This bit separates them, and it must be lit
+		-- for the other two to mean anything at all.
+		GUARD_HIT_DBG		: out std_logic;
+		VDISP_FELL_DBG		: out std_logic;
+		DCK_SEEN_DBG		: out std_logic
 	);
 end HUC6270;
 
@@ -242,6 +277,19 @@ architecture rtl of HUC6270 is
 	signal VDISP_END_POS : unsigned(9 downto 0);
 	signal VDE_END_POS 	: unsigned(9 downto 0);
 	signal VSW_END_POS 	: unsigned(9 downto 0);
+
+	-- Diagnostic state for GUARD_HIT_DBG / VDISP_FELL_DBG. Initialised at
+	-- declaration rather than in the reset branch so the measurement cannot be
+	-- disturbed by a reset-path edit -- guard a change, never the measurement.
+	--
+	-- DBG_VDISP_PREV is a SEPARATE history bit, not VDISP_OLD. VDISP_OLD only
+	-- updates inside the guard, so if the guard never fires VDISP_OLD is
+	-- frozen and cannot tell us whether VDISP moves. That is the whole
+	-- question, so it needs its own unconditional sampler.
+	signal DBG_VDISP_PREV : std_logic := '0';
+	signal DBG_GUARD_HIT  : std_logic := '0';
+	signal DBG_VDISP_FELL : std_logic := '0';
+	signal DBG_DCK_SEEN   : std_logic := '0';
 	signal HSW				: std_logic_vector(4 downto 0);
 	signal HDS				: std_logic_vector(6 downto 0);
 	signal HDW				: std_logic_vector(6 downto 0);
@@ -1456,6 +1504,18 @@ begin
 					CPU_BUSY <= '0';
 				end if;
 				
+				-- PCEHeroTN diagnostic. Sampled on every DCK_CE, deliberately
+				-- OUTSIDE the guard below, so it reports whether the guard is
+				-- reachable rather than assuming it.
+				DBG_DCK_SEEN <= '1';
+				DBG_VDISP_PREV <= VDISP;
+				if VDISP = '0' and DBG_VDISP_PREV = '1' then
+					DBG_VDISP_FELL <= '1';
+				end if;
+				if TILE_CNT = HDS_END_POS - 2 and DOT_CNT = 7 then
+					DBG_GUARD_HIT <= '1';
+				end if;
+
 				if TILE_CNT = HDS_END_POS - 2 and DOT_CNT = 7 then
 					VDISP_OLD <= VDISP;
 					if VDISP = '0' and VDISP_OLD = '1' then
@@ -1590,5 +1650,9 @@ begin
 	VDS_END_POS_DBG <= VDS_END_POS;
 	VDISP_END_POS_DBG <= VDISP_END_POS;
 	VDE_END_POS_DBG <= VDE_END_POS;
+
+	GUARD_HIT_DBG  <= DBG_GUARD_HIT;
+	VDISP_FELL_DBG <= DBG_VDISP_FELL;
+	DCK_SEEN_DBG   <= DBG_DCK_SEEN;
 	
 end rtl;
