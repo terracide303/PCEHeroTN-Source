@@ -92,6 +92,14 @@ entity HUC6270 is
 		--                 polls never appears.
 		--   DBG_IRQ_VBL   the vblank flag actually set. This is bit 5 of the
 		--                 status register the CPU reads.
+		-- Which interrupt does the game enable, and does anything fire?
+		-- The boot code waits on an interrupt (LDA $40 / CMP $40 / BEQ) with
+		-- the timer off, so it must be IRQ1 -- the VDC. Only IRQ_VBL was ever
+		-- checked, and that reading predates the working-RAM fix so it is void.
+		-- A game using the RCR scanline interrupt looks identical from outside.
+		DBG_CR_IE_RC		: out std_logic;   -- scanline interrupt enabled
+		DBG_IRQ_RCR			: out std_logic;   -- scanline interrupt fired
+		DBG_IRQ_ANY			: out std_logic;   -- any VDC source asserted IRQ_N
 		DBG_CR_IE_VC		: out std_logic;
 		DBG_IRQ_VBL			: out std_logic;
 
@@ -1557,6 +1565,9 @@ begin
 	end process;
 	
 	DBG_VDISP      <= VDISP;
+	DBG_CR_IE_RC   <= CR_IE_RC;
+	DBG_IRQ_RCR    <= IRQ_RCR;
+	DBG_IRQ_ANY    <= IRQ_COL or IRQ_OVF or IRQ_RCR or IRQ_DMAS or IRQ_DMA or IRQ_VBL;
 	DBG_CR_IE_VC   <= CR_IE_VC;
 	DBG_IRQ_VBL    <= IRQ_VBL;
 	DBG_AR         <= AR;

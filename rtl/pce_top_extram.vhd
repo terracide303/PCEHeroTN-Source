@@ -200,6 +200,9 @@ entity pce_top is
 		DBG_RAM_WE     : out std_logic;
 		DBG_RAM_DO     : out std_logic_vector(7 downto 0);
 
+		DBG_CR_IE_RC   : out std_logic;
+		DBG_IRQ_RCR    : out std_logic;
+		DBG_IRQ_ANY    : out std_logic;
 		DBG_CR_IE_VC   : out std_logic;
 		DBG_IRQ_VBL    : out std_logic;
 		DBG_AR         : out std_logic_vector(4 downto 0);
@@ -507,6 +510,9 @@ port map(
 	IRQ_N		=> VDC0_IRQ_N,
 
 	DBG_VDISP      => DBG_VDISP,
+	DBG_CR_IE_RC   => DBG_CR_IE_RC,
+	DBG_IRQ_RCR    => DBG_IRQ_RCR,
+	DBG_IRQ_ANY    => DBG_IRQ_ANY,
 	DBG_CR_IE_VC   => DBG_CR_IE_VC,
 	DBG_IRQ_VBL    => DBG_IRQ_VBL,
 	DBG_AR         => DBG_AR,
@@ -565,6 +571,9 @@ generate_SGX: if (LITE = 0) generate begin
 		IRQ_N		=> VDC1_IRQ_N,
 
 		DBG_VDISP      => open,
+		DBG_CR_IE_RC   => open,
+		DBG_IRQ_RCR    => open,
+		DBG_IRQ_ANY    => open,
 		DBG_CR_IE_VC   => open,
 		DBG_IRQ_VBL    => open,
 		DBG_AR         => open,

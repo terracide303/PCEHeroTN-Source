@@ -164,6 +164,7 @@ wire o_vce_wr, o_vdc_wr;
 wire o_vram_write_raw, o_vram_a15;
 wire o_vdisp, o_cpuwr_pend, o_slot_cpu;
 wire o_cr_ie_vc, o_irq_vbl;
+wire o_cr_ie_rc, o_irq_rcr, o_irq_any;
 wire o_ram_we, o_ram_sel, o_any_wr;
 wire [7:0] o_ram_do;
 wire [4:0] o_ar;
@@ -278,6 +279,9 @@ pce_top pce (
     .DBG_ANY_WR       (o_any_wr),
     .DBG_RAM_WE       (o_ram_we),
     .DBG_RAM_DO       (o_ram_do),
+    .DBG_CR_IE_RC     (o_cr_ie_rc),
+    .DBG_IRQ_RCR      (o_irq_rcr),
+    .DBG_IRQ_ANY      (o_irq_any),
     .DBG_CR_IE_VC     (o_cr_ie_vc),
     .DBG_IRQ_VBL      (o_irq_vbl),
     .DBG_AR           (o_ar),
@@ -724,7 +728,7 @@ assign led[0] = ~heartbeat[24];
 // AR EVER NON-ZERO (sticky). Replaces the AR==2 check: AR is never 2 and
 // never 5, so the question is now whether the pointer moves at all.
 // GAME ENABLED THE VBLANK INTERRUPT IN CR (sticky). Replaces the AR
-assign led[1] = ~bank_now[0];
+assign led[1] = ~ie_vc_s;
 // VDC READ A NON-ZERO VRAM WORD (sticky). Replaces sticky_sdram_ok, which is
 // proven lit and has no more to tell us.
 // RESET VECTOR READ CORRECTLY (sticky). Replaces vram_read_nonzero, which was
@@ -735,7 +739,7 @@ assign led[1] = ~bank_now[0];
 // CPU WROTE THE VCE (sticky) -- the sixth instruction of the game.
 // VDC ATTEMPTED A VRAM WRITE, before the address mask (sticky). Replaces
 // vce_written, which read inconsistently across boots and is not trustworthy.
-assign led[2] = ~bank_now[1];
+assign led[2] = ~ie_rc_s;
 
 // ---------------------------------------------------------------------------
 // IS THE CPU ACTUALLY RUNNING?
@@ -989,6 +993,28 @@ end
 // whether it is STEADY or CHANGING. Steady is the useful answer: it names the
 // 8 KB bank the wait loop lives in, and the game's code there says what it is
 // polling.
+// WHICH INTERRUPT IS THE GAME WAITING FOR?
+//
+// The boot code spins on LDA $40 / CMP $40 / BEQ with the timer off, so it
+// waits on IRQ1 -- the VDC. IRQ_N is the NOR of six sources and only IRQ_VBL
+// was ever measured, during the period when the CPU ran garbage, so that
+// reading is void.
+//
+//   ie_vc / ie_rc   which enable bit the game actually sets
+//   irq_vbl/irq_rcr which source actually fires
+//   irq_any         ANY VDC source asserted
+//
+// All lit-is-good here. If the game enables one and it never fires, that names
+// the bug precisely.
+reg ie_vc_s = 0, ie_rc_s = 0, irq_vbl_s = 0, irq_rcr_s = 0, irq_any_s = 0;
+always @(posedge clk_sys) if (!loading) begin
+    if (o_cr_ie_vc) ie_vc_s   <= 1'b1;
+    if (o_cr_ie_rc) ie_rc_s   <= 1'b1;
+    if (o_irq_vbl)  irq_vbl_s <= 1'b1;
+    if (o_irq_rcr)  irq_rcr_s <= 1'b1;
+    if (o_irq_any)  irq_any_s <= 1'b1;
+end
+
 reg [24:0] slow = 0;
 reg [4:0]  bank_now = 0;
 always @(posedge clk_sys) begin
@@ -1093,7 +1119,7 @@ end
 // told us nothing. This distinguishes "the loader waited and SDRAM came up"
 // from "the wait was never satisfied" if the read-back still fails.
 // CPU HAS WRITTEN VRAM (sticky). Replaces mem_ready, now proven lit.
-assign led[3] = ~bank_now[2];
+assign led[3] = ~irq_vbl_s;
 // CORE EMITS A NON-BLACK PIXEL (sticky). Replaces sticky_rom_ok, proven lit
 // for several builds now and with nothing further to contribute.
 // CPU WROTE A VDC REGISTER (sticky). Replaces core_pixel_nonzero: no pixel can
@@ -1101,7 +1127,7 @@ assign led[3] = ~bank_now[2];
 // VDC's VRAM ADDRESS BIT 15 EVER SET (sticky) -- the mask condition itself.
 // Replaces vdc_written, now proven lit.
 // CPU WROTE THE VRAM DATA PORT, VDC register $02 (sticky).
-assign led[4] = ~bank_now[3];
-assign led[5] = ~bank_now[4];
+assign led[4] = ~irq_rcr_s;
+assign led[5] = ~irq_any_s;
 
 endmodule
