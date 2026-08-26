@@ -1,0 +1,141 @@
+# PCEHeroTN GHDL simulation
+
+Pure-VHDL testbench for the PC Engine interrupt/boot path, per `docs/SIM_PLAN.md`.
+Instantiates `work.pce_top` (`rtl/pce_top_extram.vhd`) directly, with everything
+Verilog (SDRAM, ROM loader, HDMI) replaced by simple VHDL stubs. See
+`docs/SIM_NOTES.md` for status and findings; this file is just how to run it.
+
+## Toolchain
+
+GHDL, mcode backend. Installed on the Windows PC via:
+
+```
+winget install ghdl.ghdl.ucrt64.mcode
+```
+
+`ghdl.exe` lands under WinGet's package cache, not on PATH by default in a
+fresh shell:
+
+```
+<your home>\AppData\Local\Microsoft\WinGet\Packages\ghdl.ghdl.ucrt64.mcode_Microsoft.Winget.Source_8wekyb3d8bbwe\bin\ghdl.exe
+```
+
+Add that directory to PATH for the session, or reference the full path.
+
+## Analyzing (`ghdl -a`)
+
+Order matters -- GHDL requires each file's dependencies already analyzed into
+the work library. This mirrors `build_rom.tcl`'s VHDL subset, in dependency
+order (its own file order doesn't matter to Gowin, but does to GHDL):
+
+```
+ghdl -a --std=08 -frelaxed -fsynopsys --workdir=sim\work ^
+  rtl\init_pkg.vhd ^
+  rtl\dpram.vhd rtl\dprom.vhd ^
+  rtl\huc6270.vhd rtl\psg.vhd rtl\cd_stub_mist.vhd ^
+  source\mist\huc6260.vhd source\mist\huc6202.vhd ^
+  source\mister\CEGen.vhd ^
+  source\mister\HUC6280\HUC6280_PKG.vhd ^
+  source\mister\HUC6280\AddSubBCD.vhd ^
+  source\mister\HUC6280\HUC6280_AG.vhd ^
+  source\mister\HUC6280\HUC6280_ALU.vhd ^
+  source\mister\HUC6280\HUC6280_MC.vhd ^
+  source\mister\HUC6280\HUC6280_CPU.vhd ^
+  source\mister\HUC6280\HUC6280.vhd ^
+  rtl\pce_top_extram.vhd ^
+  sim\pce_tb.vhd
+```
+
+Flags, and why each is needed:
+- `--std=08 -frelaxed`: `--std=93` rejects `2**addr_width-1` as a computed
+  array bound in `rtl/dpram.vhd`/`rtl/dprom.vhd`.
+- `-fsynopsys`: several files (`rtl/psg.vhd`, `source/mist/huc6260.vhd`,
+  `source/mist/huc6202.vhd`, `rtl/pce_top_extram.vhd`) use the non-standard
+  Synopsys `std_logic_unsigned`/`std_logic_arith` packages.
+
+Expect three harmless warnings (`type of a shared variable must be a
+protected type`) for the ROM/VRAM stub storage and `dpram`'s internal RAM --
+`-frelaxed` permits plain shared variables instead of requiring protected
+types; this is fine for a single-writer simulation model.
+
+## Elaborating (`ghdl -e`)
+
+```
+ghdl -e --std=08 -frelaxed -fsynopsys --workdir=sim\work pce_tb
+```
+
+Expect two harmless warnings: `GAMEGENIE`/`CODES` and `AC`/`ARCADE_CARD` are
+unbound, because the Game Genie and Arcade Card Verilog components aren't
+part of this VHDL-only file list. Neither is exercised by the boot path
+under test.
+
+**Known GHDL gotcha**: VHDL-2008 external names (`<< signal .path : type >>`)
+that reach into `dut`'s internals must be declared in a `block` statement
+placed *after* `dut`'s instantiation in the architecture body -- not in the
+architecture's top-level declarative region, which elaborates before any
+instantiation and fails with `component instance "dut" is not yet
+elaborated"`. `pce_tb.vhd`'s `obs` block is built this way; keep any new
+external-name aliases inside it (or another block that also comes after
+`dut`).
+
+## Running (`ghdl -r`)
+
+```
+ghdl -r --workdir=sim\work pce_tb -gROM_PATH=sim/game.pce
+```
+
+**`sim/game.pce` is never committed** -- it's your actual game ROM, drop it
+in `sim/` yourself (`.pce` is gitignored). Any `.pce` works; the testbench
+checks R-Type II's reset vector (`$1FFE`/`$1FFF` = `27 E1`) as a sanity print
+but only warns, not fails, if it doesn't match -- a different game just
+means the boot-divergence questions below are then about that game.
+
+Useful generic overrides (`-g<NAME>=<value>`):
+- `VRAM_INIT=garbage` -- deterministic LFSR-filled VRAM instead of zeros
+  (the plan's step 6 experiment; currently deprioritized -- see SIM_NOTES).
+- `SIM_CYCLES=<n>` -- how many `clk_sys` cycles to run past reset release
+  (default 4,000,000).
+- `ROM_LATENCY=<n>` -- add `n` cycles of registered ROM read latency, to
+  confirm an answer isn't an artefact of the default "infinitely fast ROM."
+
+Reports print to stdout via VHDL `report`; redirect to a file to keep a log:
+
+```
+ghdl -r --workdir=sim\work pce_tb -gROM_PATH=sim/game.pce > sim\run.log 2>&1
+```
+
+If no `.pce` is present, `rom_load_proc` reports `severity failure` and the
+run halts immediately at time 0 -- expected, not a bug.
+
+## What's stubbed, and why it caps what this sim can prove
+
+- **ROM**: a flat 256KB array, `ROM_DO <= rom_mem(ROM_A)` with `ROM_RDY`
+  tied high (no cache, no line-hit logic, no multi-cycle fetch at all).
+  The real hardware ROM path (`rtl/rom_loader.v`) has a cache with its own
+  fetch/ready timing -- that's exactly where the `rom_rdy` cache-miss race
+  bug lived (fixed in commits `01ad78d`/`d4625e9`). **This stub cannot
+  reproduce that bug class**; it's Verilog and out of this pure-VHDL sim's
+  scope by design (see `docs/SIM_PLAN.md`). `rom_fetch_check` in
+  `pce_tb.vhd` checks a narrower thing: whether the VHDL side alone (CPU
+  address generation, MPR mapping, HuC6280 core) ever requests a byte
+  inconsistent with what an infinitely-fast, cache-free ROM would return.
+  A clean result answers that question; it says nothing about whether the
+  Verilog-side bug class is fully gone in general (hardware testing already
+  covers that separately).
+- **VRAM0**: a 32K x 16 array with one cycle of registered read latency
+  (matching the real SDRAM path's timing shape), initialized to zeros or a
+  deterministic LFSR pattern via `VRAM_INIT`.
+- **Backup RAM, CD, Arcade Card, Game Genie, HDMI**: tied off / unbound.
+  Not exercised by the boot path under test (`LITE=1`, `WITH_CD=0`).
+
+## Deviation from the plan: COLD_RESET duration
+
+`docs/SIM_PLAN.md` cites 32768 clocks as the required `COLD_RESET` duration.
+That number traces to an unrelated comment (VRAM word count in
+`rtl/pcehero_rom_top.v`'s `VRAM_BRAM` array), not an actual requirement.
+The real minimum is `pce_top_extram.vhd`'s internal work-RAM clear sweep,
+driven by a free-running 13-bit `CLR_A` counter (8192 entries, work RAM's
+real size). `pce_tb.vhd` uses `RESET_CYCLES = 40_000`, well past the real
+8192-cycle minimum. Separately: VRAM itself is **not** cleared by
+`COLD_RESET` in this design at all, regardless of duration -- directly
+relevant to the (deprioritized) zeros-vs-garbage VRAM experiment.
