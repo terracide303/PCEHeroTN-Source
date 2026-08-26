@@ -391,6 +391,7 @@ wire [22:0] ram_addr;
 wire [7:0]  ram_din;
 wire        ram_req, ram_write;
 wire [7:0]  rom_do;
+wire        rom_hit;
 wire        rom_rdy, loading, rom_ok, sdram_ok;
 
 // The loader owns memory_ctrl's CPU port: first to copy the HuCard from flash
@@ -416,6 +417,7 @@ rom_loader loader (
     .rom_rd     (o_rom_rd),
     .rom_clken  (o_rom_clken),
     .rom_do     (rom_do),
+    .rom_hit    (rom_hit),
     .rom_rdy    (rom_rdy),
     .loading    (loading),
     .rom_ok     (rom_ok),
@@ -955,7 +957,7 @@ end
 
 reg mism_00 = 0, mism_1F = 0, mism_10 = 0, mism_20 = 0;
 always @(posedge clk_sys) begin
-    if (!loading && rom_rdy) begin
+    if (!loading && rom_rdy && rom_hit) begin
         if (o_rom_a == 22'h000000 && rom_do != 8'h62) mism_00 <= 1'b1;
         if (o_rom_a == 22'h001FFE && rom_do != 8'h27) mism_1F <= 1'b1;
         if (o_rom_a == 22'h010000 && rom_do != 8'hCE) mism_10 <= 1'b1;

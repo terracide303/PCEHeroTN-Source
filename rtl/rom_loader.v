@@ -91,6 +91,13 @@ module rom_loader #(
     output wire [7:0]  rom_do,
     output wire        rom_rdy,
 
+    // The cached line actually covers rom_a. **Needed for any diagnostic that
+    // compares rom_do against a known value**: rom_rdy is ~loading & ~fetching,
+    // so it is high even when the cache holds a DIFFERENT line, and rom_do is
+    // then another address's byte. A checker sampling on rom_rdy alone reports
+    // corruption that is not there -- which is exactly what happened.
+    output wire        rom_hit,
+
     // Held high until the ROM is in SDRAM. Drives the core's reset, so the
     // CPU never sees an empty memory.
     output reg         loading,
@@ -341,6 +348,7 @@ end
 // On a cache hit this never drops, so the CPU runs without stalling at all.
 // That is the whole point: most reads are hits.
 assign rom_rdy = ~loading & ~fetching;
+assign rom_hit = line_hit;
 
 // The requested byte, selected out of the cached word. memory_ctrl stores the
 // byte for address A in lane A[1:0], so the same select applies here.
