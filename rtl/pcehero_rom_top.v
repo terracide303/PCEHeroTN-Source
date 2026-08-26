@@ -340,7 +340,19 @@ pce_slots slots (
 // Work RAM is only 4 blocks and is not optional: the stack and zero page both
 // live in it. VRAM goes back through memory_ctrl, whose VDP path was never
 // actually shown to be broken -- nothing ever asked it to write.
-localparam VRAM_BRAM = 1;
+// **0: recover timing margin.**
+//
+// VRAM in block RAM landed at 46/46 BSRAM anyway -- the volume-table stub
+// freed nothing -- AND it cost Fmax: clk_sys fell to 43.477 MHz against a
+// 43.2 MHz constraint. **0.6% margin.** On SDRAM it was ~45 MHz, about 4%.
+//
+// A 0.6% margin means paths occasionally capture wrong values, which is
+// exactly what the board shows: the same bitstream, repowered, giving
+// different results, including the ROM cache returning a correct byte on one
+// boot and a corrupt one on the next.
+//
+// So this buys nothing and costs the margin that may be the actual fault.
+localparam VRAM_BRAM = 0;
 
 wire [15:0] vram_dout;
 wire [15:0] vram_dout_sdram;
@@ -513,6 +525,34 @@ always @(posedge clk_pixel) begin
 end
 wire hdmi_reset = ~vrst_cnt[7] | hdmi_resync;
 
+// RESET SYNCHRONISER for the serialiser. **This is the recovery violation the
+// timing report has been naming all along:**
+//
+//     vrst_cnt_7 -> serialiser recovery
+//
+// `vrst_cnt` is clocked by clk_pixel (27 MHz); the serialiser's reset is used
+// in the clk_pixel_x5 domain (135 MHz). Feeding it across directly means the
+// release edge lands wherever it lands relative to the fast clock -- so the
+// flop can go metastable, and **different flops can leave reset in different
+// cycles.**
+//
+// That is precisely the mechanism behind what the board does: the same
+// bitstream, repowered, behaves differently each time -- including the ROM
+// cache returning a correct byte on one boot and a corrupt one on the next.
+//
+// Two flops in the destination domain fix it. The assert edge is still
+// immediate; only the RELEASE is synchronised, which is the edge recovery
+// timing is about.
+//
+// Marked so the tool does not merge or retime them.
+(* syn_preserve = 1 *) reg vrst_sync1 = 1'b0;
+(* syn_preserve = 1 *) reg vrst_sync2 = 1'b0;
+always @(posedge clk_pixel_x5) begin
+    vrst_sync1 <= vrst_cnt[7];
+    vrst_sync2 <= vrst_sync1;
+end
+wire ser_reset = ~vrst_sync2;
+
 wire [15:0] audio_sample_word [1:0];
 assign audio_sample_word[0] = 16'd0;
 assign audio_sample_word[1] = 16'd0;
@@ -547,7 +587,7 @@ wire [2:0] tmds;
 serializer #(.NUM_CHANNELS(3), .VIDEO_RATE(0)) serializer_inst (
     .clk_pixel     (clk_pixel),
     .clk_pixel_x5  (clk_pixel_x5),
-    .reset         (~vrst_cnt[7]),
+    .reset         (ser_reset),
     .tmds_internal (tmds_internal),
     .tmds          (tmds),
     .tmds_clock    ()
