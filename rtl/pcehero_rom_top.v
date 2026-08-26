@@ -718,7 +718,28 @@ reg irq_seen = 0;
 always @(posedge clk_sys) if (!loading && !o_irq_n) irq_seen <= 1'b1;
 assign led[1] = ~irq_seen;
 assign led[2] = ~vram_written;
-assign led[3] = 1'b1;
+// **Does the CPU ever address ABOVE the 256 KB image?**
+//
+// rom_a is 22 bits -- a 4 MB space -- and the ROM is 256 KB. rom_loader maps
+// rom_a straight to SDRAM_BASE + rom_a with NO masking, so any access above
+// $03FFFF reads uninitialised SDRAM and hands the CPU garbage, silently.
+//
+// ROM_SZ = 4 is meant to make pce_top mirror the image across the address
+// space so rom_a arrives already wrapped. That has never been measured, and
+// "should" has been the most expensive word in this project.
+//
+// It also fits the symptoms: a game that runs while executing low banks and
+// goes wrong the moment it maps a high one looks exactly like this -- boots,
+// configures hardware, ranges the ROM, ends up somewhere it should not be.
+//
+// rom_a is already a top-level signal, so this costs one comparator and adds
+// nothing inside any module.
+//
+// **LIT MEANS BAD.**
+reg rom_a_high = 0;
+always @(posedge clk_sys)
+    if (!loading && o_rom_rd && o_rom_a[21:18] != 4'd0) rom_a_high <= 1'b1;
+assign led[3] = ~rom_a_high;
 assign led[4] = 1'b1;
 assign led[5] = 1'b1;
 // LOOPED: lit only if the loader ever restarted after the first load.
