@@ -324,19 +324,32 @@ pce_slots slots (
 // Work RAM is only 4 blocks and is not optional: the stack and zero page both
 // live in it. VRAM goes back through memory_ctrl, whose VDP path was never
 // actually shown to be broken -- nothing ever asked it to write.
-// **0: recover timing margin.**
+// **1: make power-up state deterministic.**
 //
-// VRAM in block RAM landed at 46/46 BSRAM anyway -- the volume-table stub
-// freed nothing -- AND it cost Fmax: clk_sys fell to 43.477 MHz against a
-// 43.2 MHz constraint. **0.6% margin.** On SDRAM it was ~45 MHz, about 4%.
+// A different argument from the timing one, and a better one.
 //
-// A 0.6% margin means paths occasionally capture wrong values, which is
-// exactly what the board shows: the same bitstream, repowered, giving
-// different results, including the ROM cache returning a correct byte on one
-// boot and a corrupt one on the next.
+// SDRAM contains random garbage at power-up. VRAM lives there, and the VDC
+// reads it continuously -- so if the game reads VRAM back, it sees different
+// data on every boot and can take different paths. **That is the only
+// genuinely random thing left in the machine**, and boot-to-boot variation is
+// the symptom we cannot explain.
 //
-// So this buys nothing and costs the margin that may be the actual fault.
-localparam VRAM_BRAM = 0;
+// Block RAM powers up **zeroed and identical every time**. MiSTer has never
+// had this problem because its VRAM is block RAM -- which is also rule
+// minus-one question 2: match the known-good implementation.
+//
+// Ruled out as the cause of the variation: clock rate (uniform, cannot vary
+// between boots), timing margin (2% and 10.8% behave the same), refresh,
+// power, the loader, work RAM, and ROM corruption.
+//
+// **Cost:** VRAM in block RAM previously gave 43.5 MHz against a 43.2
+// constraint. That was measured with seventeen debug ports competing for
+// placement, all now removed, so it should do better. If margin collapses
+// again, that is the trade -- determinism bought with headroom.
+//
+// It fits: proven by build, 46/46, not by my arithmetic, which has been wrong
+// five times.
+localparam VRAM_BRAM = 1;
 
 wire [15:0] vram_dout;
 wire [15:0] vram_dout_sdram;
