@@ -97,6 +97,15 @@ entity HUC6270 is
 		-- the timer off, so it must be IRQ1 -- the VDC. Only IRQ_VBL was ever
 		-- checked, and that reading predates the working-RAM fix so it is void.
 		-- A game using the RCR scanline interrupt looks identical from outside.
+		-- **TEST: force the vblank interrupt from outside.**
+		--
+		-- Pulling the CPU's IRQ1_N directly is not enough: a service routine
+		-- reads the VDC status register to learn WHICH interrupt fired, and
+		-- with no flag set it would return without doing anything. Setting
+		-- IRQ_VBL here means the status register reports it and a read clears
+		-- it, exactly as a real vblank interrupt behaves.
+		DBG_FORCE_VBL		: in  std_logic := '0';
+
 		DBG_CR_IE_RC		: out std_logic;   -- scanline interrupt enabled
 		DBG_IRQ_RCR			: out std_logic;   -- scanline interrupt fired
 		DBG_IRQ_ANY			: out std_logic;   -- any VDC source asserted IRQ_N
@@ -1370,6 +1379,12 @@ begin
 				end case;
 			end if; 
 			
+			-- TEST: external force. Sets the same flag the hardware would, so
+			-- the status register reports it and a read clears it normally.
+			if DBG_FORCE_VBL = '1' and CR_IE_VC = '1' then
+				IRQ_VBL <= '1';
+			end if;
+
 			if DCK_CE = '1' then
 				if DOT_CNT(0) = '1' then
 					if CPUWR_PEND = '1' then

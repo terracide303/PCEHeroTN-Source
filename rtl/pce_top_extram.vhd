@@ -210,7 +210,7 @@ entity pce_top is
 		-- second fault and we learn that cheaply.
 		--
 		-- NOT A FIX. The VDC must eventually raise its own interrupt.
-		DBG_FORCE_IRQ  : in  std_logic := '0';
+		DBG_FORCE_VBL  : in  std_logic := '0';
 
 		DBG_CR_IE_RC   : out std_logic;
 		DBG_IRQ_RCR    : out std_logic;
@@ -420,7 +420,7 @@ port map(
 	RST_N		=> RESET_N,
 	WAIT_N	=> ROM_RDY and not CPU_PAUSE_EN,
 
-	IRQ1_N	=> (VDC0_IRQ_N and VDC1_IRQ_N) and not DBG_FORCE_IRQ,
+	IRQ1_N	=> VDC0_IRQ_N and VDC1_IRQ_N,
 	IRQ2_N	=> CD_IRQ_N,
 	NMI_N		=> '1',
 
@@ -522,6 +522,7 @@ port map(
 	IRQ_N		=> VDC0_IRQ_N,
 
 	DBG_VDISP      => DBG_VDISP,
+	DBG_FORCE_VBL  => DBG_FORCE_VBL,
 	DBG_CR_IE_RC   => DBG_CR_IE_RC,
 	DBG_IRQ_RCR    => DBG_IRQ_RCR,
 	DBG_IRQ_ANY    => DBG_IRQ_ANY,
@@ -583,6 +584,7 @@ generate_SGX: if (LITE = 0) generate begin
 		IRQ_N		=> VDC1_IRQ_N,
 
 		DBG_VDISP      => open,
+		DBG_FORCE_VBL  => '0',
 		DBG_CR_IE_RC   => open,
 		DBG_IRQ_RCR    => open,
 		DBG_IRQ_ANY    => open,

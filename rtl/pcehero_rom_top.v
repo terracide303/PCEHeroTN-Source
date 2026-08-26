@@ -279,7 +279,7 @@ pce_top pce (
     .DBG_ANY_WR       (o_any_wr),
     .DBG_RAM_WE       (o_ram_we),
     .DBG_RAM_DO       (o_ram_do),
-    .DBG_FORCE_IRQ    (force_irq),
+    .DBG_FORCE_VBL    (force_irq),
     .DBG_CR_IE_RC     (o_cr_ie_rc),
     .DBG_IRQ_RCR      (o_irq_rcr),
     .DBG_IRQ_ANY      (o_irq_any),
@@ -1023,6 +1023,16 @@ end
 // A short pulse, not a level: the CPU takes the interrupt once, runs its
 // service routine, and returns. A held level would re-trigger on return and
 // trap it in the handler.
+//
+// Forced INSIDE the VDC, not on the CPU's IRQ line. Pulling IRQ1_N directly
+// would vector the CPU into its handler, which then reads the VDC status
+// register to learn which interrupt fired, finds no flag set, and returns
+// having done nothing -- the game would keep hanging while the test appeared
+// to work. Setting the flag itself means the status register reports it and a
+// read clears it, exactly as real hardware behaves.
+//
+// It is also gated on CR_IE_VC inside the VDC, so it can only fire an
+// interrupt the game has actually asked for.
 //
 // **This is a test, not a fix.** If the game draws, it confirms the diagnosis
 // and proves everything downstream at the same time.
