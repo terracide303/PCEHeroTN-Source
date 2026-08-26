@@ -343,11 +343,41 @@ always @(posedge clk or negedge rstn) begin
     end
 end
 
-// Ready means NOT BUSY, and it is high out of reset -- see `fetching`.
+// Ready means THE BYTE ON rom_a IS THE BYTE ON rom_do -- not merely "not busy".
 //
-// On a cache hit this never drops, so the CPU runs without stalling at all.
-// That is the whole point: most reads are hits.
-assign rom_rdy = ~loading & ~fetching;
+// **This was the bug.** `~loading & ~fetching` is high for at least one clock
+// after a cache MISS, because `fetching` does not assert until the next edge.
+// During that window the CPU is told its data is ready while `rom_do` still
+// holds a byte from the PREVIOUS cache line. If CPU_CE happens to pulse there,
+// the CPU latches a stale byte; if it does not, the boot is fine. Hence a
+// fault that varies from power-up to power-up with nothing else changing.
+//
+// Measured on hardware: reads of $001FFE/$001FFF returning bytes other than
+// 27/e1, sometimes at reset (boot dies immediately, no VDC init) and sometimes
+// mid-execution (boot survives, game misbehaves later). One fault, both
+// symptoms. See docs/DIAGNOSTICS.md.
+//
+// The comment block above S_RUN already described this exact failure and said
+// readiness was "derived from the address". It was not -- that fix was
+// reverted as a regression and the broken form came back.
+//
+// **Why the earlier fix regressed, and why this one does not.** A purely
+// address-derived ready also goes low when the CPU is not reading at all.
+// HUC6280.vhd only pulses CE while WAIT_N is high, WAIT_N is ROM_RDY, and the
+// loader's trigger needs rom_clken which comes from CPU_CE -- so the loader
+// waited for a pulse its own not-ready signal was suppressing. Deadlock.
+//
+// The `~rom_rd |` term is what avoids it: ready stays HIGH whenever no read is
+// outstanding, so CE keeps pulsing and the CPU is never frozen. It drops only
+// on an actual miss, which is exactly the window that must not be advertised
+// as ready.
+//
+// MiSTer wires ROM_RDY to its SDRAM's rd_rdy -- read-ready for THIS request --
+// which is the same guarantee expressed a different way.
+//
+// On a cache hit this still never drops, so the CPU runs without stalling at
+// all. That is the whole point: most reads are hits.
+assign rom_rdy = ~loading & ~fetching & (~rom_rd | line_hit);
 assign rom_hit = line_hit;
 
 // The requested byte, selected out of the cached word. memory_ctrl stores the
