@@ -1026,13 +1026,25 @@ end
 //
 // **This is a test, not a fix.** If the game draws, it confirms the diagnosis
 // and proves everything downstream at the same time.
+// **Held off for ~0.8 s after loading**, so the boot code has time to run
+// before anything is fired at it. The game does SEI as its first instruction
+// so interrupts are masked until it chooses CLI, which should make an early
+// pulse harmless -- but "should" has been carrying too much weight today, and
+// an interrupt landing mid-setup would have us chasing a fault we created.
+//
+// ~0.8 s is generous: the whole boot sequence to the wait loop is
+// milliseconds.
+reg [25:0] boot_dly = 0;
+always @(posedge clk_sys)
+    if (!loading && !boot_dly[25]) boot_dly <= boot_dly + 1'b1;
+
 reg        vbl_d = 0;
 reg [7:0]  irq_hold = 0;
 wire       force_irq = |irq_hold;
 always @(posedge clk_sys) begin
     vbl_d <= o_video_vbl;
-    if (!loading && o_video_vbl && !vbl_d) irq_hold <= 8'd64;
-    else if (|irq_hold)                    irq_hold <= irq_hold - 1'b1;
+    if (boot_dly[25] && o_video_vbl && !vbl_d) irq_hold <= 8'd64;
+    else if (|irq_hold)                        irq_hold <= irq_hold - 1'b1;
 end
 
 // Did the CPU take it? The IRQ1 vector is at physical $001FF8/$001FF9.
