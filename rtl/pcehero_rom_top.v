@@ -722,7 +722,7 @@ assign led[0] = ~heartbeat[24];
 // AR EVER NON-ZERO (sticky). Replaces the AR==2 check: AR is never 2 and
 // never 5, so the question is now whether the pointer moves at all.
 // GAME ENABLED THE VBLANK INTERRUPT IN CR (sticky). Replaces the AR
-assign led[1] = ~loader_restarted;   // LIT = LOADER RESTARTED
+assign led[1] = ~loading;   // loader still running
 // VDC READ A NON-ZERO VRAM WORD (sticky). Replaces sticky_sdram_ok, which is
 // proven lit and has no more to tell us.
 // RESET VECTOR READ CORRECTLY (sticky). Replaces vram_read_nonzero, which was
@@ -733,7 +733,7 @@ assign led[1] = ~loader_restarted;   // LIT = LOADER RESTARTED
 // CPU WROTE THE VCE (sticky) -- the sixth instruction of the game.
 // VDC ATTEMPTED A VRAM WRITE, before the address mask (sticky). Replaces
 // vce_written, which read inconsistently across boots and is not trustworthy.
-assign led[2] = ~ar_or[4];
+assign led[2] = ~mism_20;   // LIT = $020000 WRONG
 
 // ---------------------------------------------------------------------------
 // IS THE CPU ACTUALLY RUNNING?
@@ -907,45 +907,34 @@ always @(posedge clk_sys)
 //   ram_read_nonzero  a read ever returned a non-zero byte. Block RAM powers up
 //                     zeroed, so this only lights if something written came
 //                     back -- which is the property that matters.
-// IS THE CPU BEING FED CORRECT INSTRUCTIONS, CONTINUOUSLY?
+// WHERE IS THE ROM CORRUPT -- SCATTERED, OR IN ONE PLACE?
 //
-// Work RAM is verified good, so the stack is real -- and the behaviour still
-// varies between boots. The remaining candidate is the instruction stream
-// itself: the ROM cache was proven correct ONCE, at one address, at one
-// moment. If it intermittently returns a wrong byte, the CPU executes garbage
-// that differs per run, which is exactly the observed shape.
+// Power is now eliminated too: same inconsistency on a proper adapter. Every
+// logic hypothesis is eliminated by measurement, and the ROM in SDRAM still
+// returns a wrong byte on some boots and not others.
 //
-// So catch it being WRONG rather than right. Two addresses with known
-// contents, checked every time the CPU asks for them:
+// Two spot checks could only say "sometimes wrong". Four addresses spread
+// across the 256 KB image, each on its own LED, say WHERE -- and that
+// distinguishes the two remaining explanations:
 //
-//     $000000 -> 0x62   (CLA, first byte of the image)
-//     $001FFE -> 0x27   (low byte of the reset vector)
+//   scattered across all four -> the SDRAM path or timing. Corruption would
+//                                not respect address ranges.
+//   clustered on one or two   -> the ROM cache's tag logic. A tag compare
+//                                that aliases would corrupt specific lines
+//                                while leaving others perfect.
 //
-// **A lit LED here means corruption.** That is the opposite polarity to every
-// other check on the board, and it is deliberate: a mismatch detector that
-// only lights on failure cannot be confused with a pass.
-// DID THE LOADER RESTART?
+// Reference bytes read from the actual image:
+//     $000000 -> 0x62      $010000 -> 0xCE
+//     $001FFE -> 0x27      $020000 -> 0xE0
 //
-// Dennis thought `loading` might be blinking fast at power-up and could not
-// tell -- which is rule 4 exactly: nobody can read a fast toggle by eye, so
-// the instrument was wrong, not the observation. Measured as a LEVEL instead.
-//
-// `loading` should be one pulse: high at power-up, ~125 ms while the loader
-// waits for SDRAM init and copies the ROM, then low forever. Any second rising
-// edge means it restarted -- re-copying the ROM and holding the core in reset
-// each time, which would reset the CPU mid-execution and give a different
-// distance every run. That alone would explain the boot-to-boot variation.
-//
-// Dark = loaded exactly once. Lit = it restarted.
-// Reuses the existing loading_d and sticky_loaded above.
-reg loader_restarted = 0;
-always @(posedge clk_sys)
-    if (loading & ~loading_d & sticky_loaded) loader_restarted <= 1'b1;
-reg rom_mismatch = 0;
+// **Every one of these is LIT-MEANS-BAD**, like rom_mismatch before it.
+reg mism_00 = 0, mism_1F = 0, mism_10 = 0, mism_20 = 0;
 always @(posedge clk_sys) begin
     if (!loading && rom_rdy) begin
-        if (o_rom_a == 22'h000000 && rom_do != 8'h62) rom_mismatch <= 1'b1;
-        if (o_rom_a == 22'h001FFE && rom_do != 8'h27) rom_mismatch <= 1'b1;
+        if (o_rom_a == 22'h000000 && rom_do != 8'h62) mism_00 <= 1'b1;
+        if (o_rom_a == 22'h001FFE && rom_do != 8'h27) mism_1F <= 1'b1;
+        if (o_rom_a == 22'h010000 && rom_do != 8'hCE) mism_10 <= 1'b1;
+        if (o_rom_a == 22'h020000 && rom_do != 8'hE0) mism_20 <= 1'b1;
     end
 end
 
@@ -1032,7 +1021,7 @@ end
 // told us nothing. This distinguishes "the loader waited and SDRAM came up"
 // from "the wait was never satisfied" if the read-back still fails.
 // CPU HAS WRITTEN VRAM (sticky). Replaces mem_ready, now proven lit.
-assign led[3] = ~vram_written;
+assign led[3] = ~mism_10;   // LIT = $010000 WRONG
 // CORE EMITS A NON-BLACK PIXEL (sticky). Replaces sticky_rom_ok, proven lit
 // for several builds now and with nothing further to contribute.
 // CPU WROTE A VDC REGISTER (sticky). Replaces core_pixel_nonzero: no pixel can
@@ -1040,7 +1029,7 @@ assign led[3] = ~vram_written;
 // VDC's VRAM ADDRESS BIT 15 EVER SET (sticky) -- the mask condition itself.
 // Replaces vdc_written, now proven lit.
 // CPU WROTE THE VRAM DATA PORT, VDC register $02 (sticky).
-assign led[4] = ~ar2_exact;
-assign led[5] = ~rom_mismatch;   // LIT = ROM DATA CORRUPT
+assign led[4] = ~mism_1F;   // LIT = $001FFE WRONG
+assign led[5] = ~mism_00;   // LIT = $000000 WRONG
 
 endmodule
