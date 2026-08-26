@@ -728,7 +728,7 @@ assign led[0] = ~heartbeat[24];
 // AR EVER NON-ZERO (sticky). Replaces the AR==2 check: AR is never 2 and
 // never 5, so the question is now whether the pointer moves at all.
 // GAME ENABLED THE VBLANK INTERRUPT IN CR (sticky). Replaces the AR
-assign led[1] = ~ie_vc_s;
+assign led[1] = ~ie_any_s;
 // VDC READ A NON-ZERO VRAM WORD (sticky). Replaces sticky_sdram_ok, which is
 // proven lit and has no more to tell us.
 // RESET VECTOR READ CORRECTLY (sticky). Replaces vram_read_nonzero, which was
@@ -739,7 +739,7 @@ assign led[1] = ~ie_vc_s;
 // CPU WROTE THE VCE (sticky) -- the sixth instruction of the game.
 // VDC ATTEMPTED A VRAM WRITE, before the address mask (sticky). Replaces
 // vce_written, which read inconsistently across boots and is not trustworthy.
-assign led[2] = ~ie_rc_s;
+assign led[2] = ~irq_vbl_s;
 
 // ---------------------------------------------------------------------------
 // IS THE CPU ACTUALLY RUNNING?
@@ -1006,13 +1006,21 @@ end
 //
 // All lit-is-good here. If the game enables one and it never fires, that names
 // the bug precisely.
-reg ie_vc_s = 0, ie_rc_s = 0, irq_vbl_s = 0, irq_rcr_s = 0, irq_any_s = 0;
+// Both halves, because an interrupt working needs both. The VDC must ASSERT,
+// and the CPU must TAKE it -- clear its I flag and vector through $FFF8. The
+// manual (H8-13) puts the IRQ1 vector at physical $001FF8/$001FF9, so a fetch
+// from there is proof the interrupt was actually serviced.
+//
+// Measuring only the VDC side would have meant discovering the other half in a
+// second build.
+reg ie_any_s = 0, irq_vbl_s = 0, irq_rcr_s = 0, irq_any_s = 0, vec_taken_s = 0;
 always @(posedge clk_sys) if (!loading) begin
-    if (o_cr_ie_vc) ie_vc_s   <= 1'b1;
-    if (o_cr_ie_rc) ie_rc_s   <= 1'b1;
+    if (o_cr_ie_vc | o_cr_ie_rc) ie_any_s <= 1'b1;
     if (o_irq_vbl)  irq_vbl_s <= 1'b1;
     if (o_irq_rcr)  irq_rcr_s <= 1'b1;
     if (o_irq_any)  irq_any_s <= 1'b1;
+    if (o_rom_rd && (o_rom_a == 22'h001FF8 || o_rom_a == 22'h001FF9))
+        vec_taken_s <= 1'b1;
 end
 
 reg [24:0] slow = 0;
@@ -1119,7 +1127,7 @@ end
 // told us nothing. This distinguishes "the loader waited and SDRAM came up"
 // from "the wait was never satisfied" if the read-back still fails.
 // CPU HAS WRITTEN VRAM (sticky). Replaces mem_ready, now proven lit.
-assign led[3] = ~irq_vbl_s;
+assign led[3] = ~irq_rcr_s;
 // CORE EMITS A NON-BLACK PIXEL (sticky). Replaces sticky_rom_ok, proven lit
 // for several builds now and with nothing further to contribute.
 // CPU WROTE A VDC REGISTER (sticky). Replaces core_pixel_nonzero: no pixel can
@@ -1127,7 +1135,7 @@ assign led[3] = ~irq_vbl_s;
 // VDC's VRAM ADDRESS BIT 15 EVER SET (sticky) -- the mask condition itself.
 // Replaces vdc_written, now proven lit.
 // CPU WROTE THE VRAM DATA PORT, VDC register $02 (sticky).
-assign led[4] = ~irq_rcr_s;
-assign led[5] = ~irq_any_s;
+assign led[4] = ~irq_any_s;
+assign led[5] = ~vec_taken_s;
 
 endmodule
