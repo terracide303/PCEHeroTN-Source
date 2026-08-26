@@ -13,7 +13,8 @@
 -- metastability, no Fmax -- see docs/SIM_PLAN.md's ground rules.
 --
 -- Generics let one binary run every mode this plan needs:
---   ROM_PATH   path to the .pce to load. Not committed; see sim/README.md.
+--   ROM_PATH   path to the .pce to load. Defaults to roms/game.pce, this
+--              repo's committed R-Type II; see sim/README.md.
 --   VRAM_INIT  "zeros" or "garbage" -- the step 6 experiment.
 --   SIM_CYCLES how many clk_sys cycles to run after reset releases.
 --   ROM_LATENCY cycles of registered ROM latency (0 = instant, per the plan's
@@ -27,7 +28,7 @@ use std.textio.all;
 
 entity pce_tb is
     generic (
-        ROM_PATH    : string  := "sim/game.pce";
+        ROM_PATH    : string  := "roms/game.pce";
         VRAM_INIT   : string  := "zeros";
         SIM_CYCLES  : natural := 4_000_000;
         ROM_LATENCY : natural := 0
@@ -282,6 +283,28 @@ begin
         alias cpu_pc is << signal .pce_tb.dut.CPU.CORE.PC : std_logic_vector(15 downto 0) >>;
 
     begin
+
+    -- Unconditional health dump, every 1000 cycles regardless of value --
+    -- unlike the other logs below, which only report on a specific edge or
+    -- transition and so stay silent if the underlying signal is stuck at
+    -- 'U'/'X' rather than toggling. This is what actually caught the
+    -- 2026-08-26 X-corruption finding (docs/SIM_NOTES.md): the other logs'
+    -- silence looked like "nothing happening" when the real story was
+    -- "comparisons against corrupted data never trigger."
+    health_dump : process
+        variable n : natural := 0;
+    begin
+        wait until rising_edge(CLK);
+        n := n + 1;
+        if n mod 1000 = 0 then
+            report "HEALTH   PC=" & to_hstring(cpu_pc) &
+                   " CPU_A=" & to_hstring(cpu_a) &
+                   " ROM_A=" & to_hstring(ROM_A) &
+                   " ROM_RD=" & std_logic'image(ROM_RD) &
+                   " CPU_CE=" & std_logic'image(cpu_ce) &
+                   " @ " & time'image(now);
+        end if;
+    end process;
 
     -- ROM fetch verification (SIM_PLAN.md 2026-08-26 update, priority 1):
     -- assert on every single CPU ROM fetch against the known-good ROM

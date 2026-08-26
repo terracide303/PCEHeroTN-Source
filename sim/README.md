@@ -81,14 +81,28 @@ external-name aliases inside it (or another block that also comes after
 ## Running (`ghdl -r`)
 
 ```
-ghdl -r --workdir=sim\work pce_tb -gROM_PATH=sim/game.pce
+ghdl -r --std=08 -frelaxed -fsynopsys --workdir=sim\work pce_tb -gROM_PATH=roms/game.pce --ieee-asserts=disable
 ```
 
-**`sim/game.pce` is never committed** -- it's your actual game ROM, drop it
-in `sim/` yourself (`.pce` is gitignored). Any `.pce` works; the testbench
-checks R-Type II's reset vector (`$1FFE`/`$1FFF` = `27 E1`) as a sanity print
-but only warns, not fails, if it doesn't match -- a different game just
-means the boot-divergence questions below are then about that game.
+**Run-option placement matters to GHDL**: `--std=08 -frelaxed -fsynopsys`
+must come *before* the toplevel unit name (`pce_tb`), matching `-a`/`-e`.
+`-g<NAME>=<value>` generic overrides and `--ieee-asserts=...` are simulation
+options and must come *after* it -- GHDL rejects them before the toplevel
+with "if the option is a simulation option, place it after toplevel unit".
+
+`roms/game.pce` (R-Type II) is committed in this private repo -- see
+`roms/README.md`. Point `ROM_PATH` at any other `.pce` you drop in `sim/`
+instead if you want (that path stays gitignored); the testbench checks
+R-Type II's reset vector (`$1FFE`/`$1FFF` = `27 E1`) as a sanity print but
+only warns, not fails, if it doesn't match.
+
+**`--ieee-asserts=disable` is effectively required for a real run**, not
+optional: an unrelated flood of `std_logic_arith` "'U'|'X'... in an
+arithmetic operand" warnings (harmless -- see `docs/SIM_NOTES.md`'s
+"Log flood" note) starts almost immediately and will produce tens of GB of
+log for the default `SIM_CYCLES` if left enabled. It doesn't affect the
+values this testbench's own `report`s observe; the values that matter
+(`PC`, `CPU_A`, `ROM_A`, VDC registers, etc.) come through clean either way.
 
 Useful generic overrides (`-g<NAME>=<value>`):
 - `VRAM_INIT=garbage` -- deterministic LFSR-filled VRAM instead of zeros
@@ -101,8 +115,12 @@ Useful generic overrides (`-g<NAME>=<value>`):
 Reports print to stdout via VHDL `report`; redirect to a file to keep a log:
 
 ```
-ghdl -r --workdir=sim\work pce_tb -gROM_PATH=sim/game.pce > sim\run.log 2>&1
+ghdl -r --std=08 -frelaxed -fsynopsys --workdir=sim\work pce_tb -gROM_PATH=roms/game.pce --ieee-asserts=disable > sim\run.log 2>&1
 ```
+
+(`sim/*.log` is gitignored -- never commit a run log; per `docs/SIM_NOTES.md`
+a full-length run currently freezes partway through, but the log up to that
+point is still a few hundred KB, not the tens-of-GB flood above.)
 
 If no `.pce` is present, `rom_load_proc` reports `severity failure` and the
 run halts immediately at time 0 -- expected, not a bug.
