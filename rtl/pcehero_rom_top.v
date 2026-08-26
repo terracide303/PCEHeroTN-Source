@@ -166,6 +166,7 @@ wire o_video_vbl;
 wire o_guard_hit;
 wire o_vdisp_fell;
 wire o_dck_seen;
+wire o_any_reg_wr, o_cr_written, o_ie_vc_set;
 wire o_vdc_irq_n;
 wire o_vce_wr, o_vdc_wr;
 wire o_vram_write_raw, o_vram_a15;
@@ -278,7 +279,10 @@ pce_top pce (
     .VIDEO_VBL        (o_video_vbl),
     .GUARD_HIT        (o_guard_hit),
     .VDISP_FELL       (o_vdisp_fell),
-    .DCK_SEEN         (o_dck_seen)
+    .DCK_SEEN         (o_dck_seen),
+    .ANY_REG_WR       (o_any_reg_wr),
+    .CR_WRITTEN       (o_cr_written),
+    .IE_VC_SET        (o_ie_vc_set)
 );
 
 // ---------------------------------------------------------------------------
@@ -755,7 +759,7 @@ always @(posedge clk_sys) heartbeat <= heartbeat + 1'b1;
 // **The screen is the real measurement.** This build exists to answer one
 // question: does the machine work when we are not perturbing it?
 assign led[0] = ~heartbeat[24];
-assign led[1] = 1'b1;
+assign led[1] = ~o_any_reg_wr;   // his LED 5 -- SELF-CHECK, read this second
 // **Count VRAM writes, do not just latch one.**
 //
 // `vram_written` is sticky, so it lights on a SINGLE write -- indistinguishable
@@ -797,8 +801,8 @@ assign led[2] = ~vram_wr_cnt[12];
 // EVER happen", which is the question. They are one flop each inside the VDC
 // with fanout one; seventeen wide debug ports once broke timing on this exact
 // path, so the budget here is deliberately tiny.
-assign led[3] = ~o_guard_hit;
-assign led[4] = ~o_vdisp_fell;
+assign led[3] = ~o_cr_written;   // his LED 3
+assign led[4] = ~o_ie_vc_set;    // his LED 2
 // Self-check: both bits above are sampled inside `if DCK_CE = '1'`. If the dot
 // clock is dead they read dark for a reason that has nothing to do with the
 // guard. led[5] MUST be lit for led[3] and led[4] to mean anything.

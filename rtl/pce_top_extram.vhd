@@ -167,7 +167,10 @@ entity pce_top is
 		-- the truth table these two decide between.
 		GUARD_HIT   : out std_logic;
 		VDISP_FELL  : out std_logic;
-		DCK_SEEN    : out std_logic
+		DCK_SEEN    : out std_logic;
+		ANY_REG_WR  : out std_logic;
+		CR_WRITTEN  : out std_logic;
+		IE_VC_SET   : out std_logic
 
 		-- **The one diagnostic kept.** VDC0_IRQ_N is already an internal signal
 		-- here, driven by an output huc6270 has regardless -- so this adds one
@@ -535,7 +538,10 @@ port map(
 
 	GUARD_HIT_DBG  => GUARD_HIT,
 	VDISP_FELL_DBG => VDISP_FELL,
-	DCK_SEEN_DBG   => DCK_SEEN
+	DCK_SEEN_DBG   => DCK_SEEN,
+	ANY_REG_WR_DBG => ANY_REG_WR,
+	CR_WRITTEN_DBG => CR_WRITTEN,
+	IE_VC_SET_DBG  => IE_VC_SET
 );
 
 CLR_A  <= CLR_A + 1  when rising_edge(CLK);

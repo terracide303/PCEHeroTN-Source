@@ -167,7 +167,34 @@ entity HUC6270 is
 		-- for the other two to mean anything at all.
 		GUARD_HIT_DBG		: out std_logic;
 		VDISP_FELL_DBG		: out std_logic;
-		DCK_SEEN_DBG		: out std_logic
+		DCK_SEEN_DBG		: out std_logic;
+
+		-- Round two. GUARD_HIT and VDISP_FELL read lit on 10 boots out of 10,
+		-- so both halves of the guard work unconditionally and the fault is
+		-- upstream of the VDC: the game never sets CR_IE_VC. These three ask
+		-- why, and split the two cases that need different fixes.
+		--
+		--   ANY_REG_WR  the VDC saw ANY CPU register write. THE SELF-CHECK --
+		--               without it, CR_WRITTEN dark has two causes and means
+		--               nothing. Must be lit for the other two to count.
+		--   CR_WRITTEN  register $05 (CR) was written at least once.
+		--   IE_VC_SET   register $05 was written with bit 3 SET at least once.
+		--
+		--   ANY  CR   IE_VC   meaning
+		--   ---  ---  -----   ------------------------------------------------
+		--    0    -     -     VDC sees no CPU writes. Instrument void; the
+		--                     fault is in the CPU-to-VDC path, not the game.
+		--    1    0     -     Boot never reaches VDC control setup. It diverges
+		--                     earlier and arrives at the $0235 loop by a wrong
+		--                     path.
+		--    1    1     0     Boot reaches CR and deliberately leaves vblank
+		--                     disabled -- it is waiting for something else
+		--                     first, and that something never arrives.
+		--    1    1     1     IE_VC was set at some point and then cleared, or
+		--                     the write does not stick. Different fault again.
+		ANY_REG_WR_DBG		: out std_logic;
+		CR_WRITTEN_DBG		: out std_logic;
+		IE_VC_SET_DBG		: out std_logic
 	);
 end HUC6270;
 
@@ -290,6 +317,9 @@ architecture rtl of HUC6270 is
 	signal DBG_GUARD_HIT  : std_logic := '0';
 	signal DBG_VDISP_FELL : std_logic := '0';
 	signal DBG_DCK_SEEN   : std_logic := '0';
+	signal DBG_ANY_REG_WR : std_logic := '0';
+	signal DBG_CR_WRITTEN : std_logic := '0';
+	signal DBG_IE_VC_SET  : std_logic := '0';
 	signal HSW				: std_logic_vector(4 downto 0);
 	signal HDS				: std_logic_vector(6 downto 0);
 	signal HDW				: std_logic_vector(6 downto 0);
@@ -1333,6 +1363,7 @@ begin
 			VDISP_OLD <= '0';
 		elsif rising_edge(CLK) then
 			if CS_N = '0' and WR_N = '0' and CPU_CE = '1' then
+				DBG_ANY_REG_WR <= '1';
 				case A is
 					when "00" =>
 						AR <= DI(4 downto 0);
@@ -1356,7 +1387,18 @@ begin
 						if AR >= "00011" then
 							REGS(to_integer(unsigned(AR)))(7 downto 0) <= DI;
 						end if;
-						
+
+						-- PCEHeroTN diagnostic, on the write itself rather than
+						-- on REGS(5) afterwards. CR_IE_VC is REGS(5)(3) and the
+						-- low byte carries it, so this is the exact instant the
+						-- game would enable vblank.
+						if AR = "00101" then
+							DBG_CR_WRITTEN <= '1';
+							if DI(3) = '1' then
+								DBG_IE_VC_SET <= '1';
+							end if;
+						end if;
+
 					when "11" =>
 						case AR is
 							when "00000" =>
@@ -1654,5 +1696,8 @@ begin
 	GUARD_HIT_DBG  <= DBG_GUARD_HIT;
 	VDISP_FELL_DBG <= DBG_VDISP_FELL;
 	DCK_SEEN_DBG   <= DBG_DCK_SEEN;
+	ANY_REG_WR_DBG <= DBG_ANY_REG_WR;
+	CR_WRITTEN_DBG <= DBG_CR_WRITTEN;
+	IE_VC_SET_DBG  <= DBG_IE_VC_SET;
 	
 end rtl;
