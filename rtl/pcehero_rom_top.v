@@ -711,7 +711,22 @@ always @(posedge clk_sys) heartbeat <= heartbeat + 1'b1;
 // question: does the machine work when we are not perturbing it?
 assign led[0] = ~heartbeat[24];
 assign led[1] = 1'b1;
-assign led[2] = ~vram_written;
+// **Count VRAM writes, do not just latch one.**
+//
+// `vram_written` is sticky, so it lights on a SINGLE write -- indistinguishable
+// from the game filling video memory. Hardware shows it lit on boots with no
+// lines on screen, which is exactly what one stray write looks like.
+//
+// Lines need a flood: clearing VRAM alone is thousands of writes. So show a
+// high bit of a counter instead. It stays dark for a handful of writes and
+// only lights once the game is genuinely filling memory.
+//
+// 2^12 = 4096 writes before it lights. A VRAM clear passes that easily; a few
+// scattered writes never will.
+reg [12:0] vram_wr_cnt = 0;
+always @(posedge clk_sys)
+    if (!loading && o_vram0_we && !vram_wr_cnt[12]) vram_wr_cnt <= vram_wr_cnt + 1'b1;
+assign led[2] = ~vram_wr_cnt[12];
 // The "can the CPU address above 256 KB?" question is answered in the source,
 // not by an LED: pce_top masks it by construction --
 //
