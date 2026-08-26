@@ -729,7 +729,7 @@ assign led[0] = ~heartbeat[24];
 // AR EVER NON-ZERO (sticky). Replaces the AR==2 check: AR is never 2 and
 // never 5, so the question is now whether the pointer moves at all.
 // GAME ENABLED THE VBLANK INTERRUPT IN CR (sticky). Replaces the AR
-assign led[1] = ~ie_any_s;
+assign led[1] = ~force_fired;    // the force actually pulsed
 // VDC READ A NON-ZERO VRAM WORD (sticky). Replaces sticky_sdram_ok, which is
 // proven lit and has no more to tell us.
 // RESET VECTOR READ CORRECTLY (sticky). Replaces vram_read_nonzero, which was
@@ -740,7 +740,7 @@ assign led[1] = ~ie_any_s;
 // CPU WROTE THE VCE (sticky) -- the sixth instruction of the game.
 // VDC ATTEMPTED A VRAM WRITE, before the address mask (sticky). Replaces
 // vce_written, which read inconsistently across boots and is not trustworthy.
-assign led[2] = ~irq_vbl_s;
+assign led[2] = ~irq1_low_seen;  // the CPU's IRQ1 line went low
 
 // ---------------------------------------------------------------------------
 // IS THE CPU ACTUALLY RUNNING?
@@ -1058,6 +1058,21 @@ always @(posedge clk_sys) begin
 end
 
 // Did the CPU take it? The IRQ1 vector is at physical $001FF8/$001FF9.
+// **Verify the instrument before trusting it.** The force is unconditional
+// and fires on every vertical blank, so IRQ_VBL should be seen on 100% of
+// boots. Hardware shows ~50%. Either the force is not firing, or something
+// clears IRQ_VBL before the sticky bit catches it -- and the CPU reading the
+// VDC status register does exactly that.
+//
+// So latch the force itself, and the CPU's IRQ1 input, rather than inferring
+// both from a downstream flag.
+reg force_fired = 0;
+reg irq1_low_seen = 0;
+always @(posedge clk_sys) begin
+    if (force_irq)    force_fired   <= 1'b1;
+    if (!o_vdc_irq_n) irq1_low_seen <= 1'b1;
+end
+
 reg forced_taken = 0;
 always @(posedge clk_sys)
     if (!loading && o_rom_rd && (o_rom_a == 22'h001FF8 || o_rom_a == 22'h001FF9))
