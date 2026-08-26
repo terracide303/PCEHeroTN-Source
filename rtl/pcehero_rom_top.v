@@ -106,7 +106,52 @@ wire sys_rst_n  = rst_cnt[17];
 // rom_loader and memory_ctrl instances that share it.
 wire mem_ready;
 wire [31:0] ram_dout_w;   // full SDRAM word, for the ROM cache
-wire reset_n    = sys_rst_n & ~loading;
+// ---------------------------------------------------------------------------
+// VRAM CLEAR PASS
+//
+// Nothing initialises VRAM. The core's CLR_MEM sweep clears only the sprite
+// attribute table (huc6270.vhd:919) and the COLD_RESET sweep in
+// pce_top_extram clears only the 8K work RAM. With VRAM in SDRAM it therefore
+// comes up as whatever garbage the chip powers on with -- and SDRAM power-up
+// contents are genuinely random, the last unexplained source of boot-to-boot
+// variation.
+//
+// Hardware says the boot never writes VDC register $05: CR_WRITTEN dark with
+// both self-checks lit (ANY_REG_WR and DCK_SEEN). So the boot diverges before
+// it finishes configuring the VDC, and a read of garbage VRAM is a mechanism
+// that would do exactly that.
+//
+// This is what VRAM_BRAM = 1 was meant to achieve. That failed for an
+// unrelated reason -- BSRAM at 46/46 left placement no room and the CPU-to-VDC
+// write path picked up eleven setup violations (bc849e1). Clearing SDRAM costs
+// no block RAM and no timing: one counter, and it runs while the core is
+// already held in reset.
+//
+// 32768 words at one word per four-phase memory cycle is about 6 ms.
+// Declared here rather than beside pce_slots because the clear counter below
+// keys off dlclk and must not forward-reference it.
+wire video_dhclk, video_dlclk;
+
+reg  [15:0] vclr_cnt = 0;         // bit 15 set = done
+reg         dlclk_d  = 0;
+wire        vram_clearing = ~vclr_cnt[15];
+
+always @(posedge clk_sys) begin
+    dlclk_d <= video_dlclk;
+    if (!sys_rst_n || loading) begin
+        vclr_cnt <= 16'd0;        // rerun the clear after any reload
+        dlclk_d  <= 1'b0;
+    end else if (!vclr_cnt[15] && dlclk_d && !video_dlclk) begin
+        // One word per memory cycle. dlclk falls exactly once per four-phase
+        // cycle (pce_slots emits dl = 1,0,0,1), so the address is stable
+        // across the whole cycle including the VDP slot memory_ctrl serves.
+        vclr_cnt <= vclr_cnt + 1'b1;
+    end
+end
+
+// The core stays in reset until the ROM is loaded AND VRAM is zeroed, so the
+// CPU can never observe the garbage this exists to remove.
+wire reset_n    = sys_rst_n & ~loading & ~vram_clearing;
 wire core_reset = ~reset_n;
 wire cold_reset = ~reset_n;
 
@@ -292,7 +337,6 @@ pce_top pce (
 // every VIDEO_CE so the access lands while the VDC's combinational address is
 // valid. See pce_slots.v -- that alignment is the first thing to suspect if
 // graphics come out nearly right.
-wire video_dhclk, video_dlclk;
 
 pce_slots slots (
     .clk_sys     (clk_sys),
@@ -527,9 +571,11 @@ memory_ctrl memory (
     // VRAM port, from REGISTERED copies -- see the always block above.
     // With VRAM in block RAM the VDP port is unused. Writes are held off so
     // the controller never issues a VDP access; its slots simply go idle.
-    .vram_din     (vram_din_r),
-    .vram_write   (VRAM_BRAM ? 1'b0 : vram_we_r),
-    .vram_addr    ({2'b00, vram_addr_r}),
+    .vram_din     (vram_clearing ? 16'd0 : vram_din_r),
+    .vram_write   (vram_clearing ? 1'b1
+                                 : (VRAM_BRAM ? 1'b0 : vram_we_r)),
+    .vram_addr    (vram_clearing ? {2'b00, vclr_cnt[14:0]}
+                                 : {2'b00, vram_addr_r}),
     .vram_dout    (vram_dout_sdram),
 
     .O_sdram_clk  (O_sdram_clk),
@@ -759,7 +805,11 @@ always @(posedge clk_sys) heartbeat <= heartbeat + 1'b1;
 // **The screen is the real measurement.** This build exists to answer one
 // question: does the machine work when we are not perturbing it?
 assign led[0] = ~heartbeat[24];
-assign led[1] = ~o_any_reg_wr;   // his LED 5 -- SELF-CHECK, read this second
+// his LED 5 -- was ANY_REG_WR, which read LIT, so the VDC demonstrably sees
+// CPU writes and that question is answered. Reused for the new self-check:
+// did the VRAM clear pass actually complete? If this is dark the clear never
+// finished and CR_WRITTEN below says nothing about the theory being tested.
+assign led[1] = ~vclr_cnt[15];
 // **Count VRAM writes, do not just latch one.**
 //
 // `vram_written` is sticky, so it lights on a SINGLE write -- indistinguishable
