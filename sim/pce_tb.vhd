@@ -282,6 +282,35 @@ begin
         -- The CPU's program counter, to check whether it reaches the wait loop.
         alias cpu_pc is << signal .pce_tb.dut.CPU.CORE.PC : std_logic_vector(15 downto 0) >>;
 
+        -- SIM_PLAN.md 2026-08-27(2) update: the unacknowledged-vblank-IRQ
+        -- chase. Four things to trace, in order: does IRQ_N reach the CPU
+        -- pin unmodified; is IRQ1 masked at $1402; does the CPU ever vector
+        -- to $FFF8; does the ISR read the VDC status register (port $00).
+        alias cpu_rd_n     is << signal .pce_tb.dut.CPU_RD_N : std_logic >>;
+        -- rtl/pce_top_extram.vhd:417 -- IRQ1_N => VDC0_IRQ_N and VDC1_IRQ_N.
+        -- The CPU wrapper's own entity port: the raw signal as it actually
+        -- reaches the CPU, downstream of that wiring.
+        alias cpu_irq1_n_pin is << signal .pce_tb.dut.CPU.IRQ1_N : std_logic >>;
+        -- HUC6280.vhd:146 -- CPU_IRQ1_N <= IRQ1_N or INT_MASK(1). The
+        -- masked version that actually reaches HUC6280_CPU's core -- if
+        -- this never goes low while cpu_irq1_n_pin does, IRQ1 is masked.
+        alias cpu_irq1_n_masked is << signal .pce_tb.dut.CPU.CPU_IRQ1_N : std_logic >>;
+        -- HUC6280.vhd:227 -- INT_MASK_PRE <= CPU_DO(2:0) on a write to
+        -- $1402 (bit 1 = IRQ1 mask, 0 = enabled). Changes only on that
+        -- write, so logging every change of this is logging every $1402
+        -- write.
+        alias int_mask_pre is << signal .pce_tb.dut.CPU.INT_MASK_PRE : std_logic_vector(2 downto 0) >>;
+        -- HUC6280_CPU.vhd:521-531 -- ADDR_BUS <= x"FFF8"/x"FFF9" during the
+        -- IRQ1 vector fetch microcode step. This is the actual "vectoring"
+        -- event the plan asks about, distinct from PC (which still holds
+        -- the interrupted instruction's address at this point).
+        alias cpu_addr_bus is << signal .pce_tb.dut.CPU.CORE.ADDR_BUS : std_logic_vector(15 downto 0) >>;
+        -- The CPU status register. FLAG_I (bit 2, HUC6280_PKG.vhd) is the
+        -- CPU-internal interrupt-disable flag SEI/CLI control -- a third,
+        -- independent gate on top of the $1402 hardware mask
+        -- (HUC6280_CPU.vhd:488: GOT_INT requires "not P(FLAG_I)" too).
+        alias cpu_p is << signal .pce_tb.dut.CPU.CORE.P : std_logic_vector(7 downto 0) >>;
+
         -- Free-running clk_sys cycle count, for "cycle, value, and PC" logs
         -- (SIM_PLAN.md 2026-08-27 update, step 2) -- report's own @time is
         -- real simulated time, not a cycle number.
@@ -603,6 +632,114 @@ begin
             report "IRQ_N    " & std_logic'image(last_irqn) & " -> " &
                    std_logic'image(vdc0_irq_n) & " @ " & time'image(now);
             last_irqn := vdc0_irq_n;
+        end if;
+    end process;
+
+    -- SIM_PLAN.md 2026-08-27(2), step 1: does IRQ_N actually reach the CPU
+    -- unmodified? Compare the VDC0 output this testbench already logs
+    -- against the CPU wrapper's own IRQ1_N entity port -- rtl/pce_top_extram.vhd
+    -- wires them with a single "IRQ1_N => VDC0_IRQ_N and VDC1_IRQ_N" line
+    -- (VDC1_IRQ_N is hardwired '1' under LITE=1), so these should be
+    -- bit-identical at every cycle. A mismatch would mean a break in that
+    -- specific wiring -- checked here rather than assumed from reading the
+    -- port map, per the plan's "quote values" instruction.
+    irq_wiring_log : process
+        variable mismatches : natural := 0;
+    begin
+        wait until rising_edge(CLK);
+        if cpu_irq1_n_pin /= vdc0_irq_n then
+            mismatches := mismatches + 1;
+            report "IRQ WIRING MISMATCH #" & integer'image(mismatches) &
+                   " VDC0_IRQ_N=" & std_logic'image(vdc0_irq_n) &
+                   " CPU.IRQ1_N=" & std_logic'image(cpu_irq1_n_pin) &
+                   " cycle=" & integer'image(cycle_ctr) &
+                   " @ " & time'image(now) severity warning;
+        end if;
+    end process;
+
+    -- Step 2: is IRQ1 masked at $1402, and what does masking actually do to
+    -- the signal reaching HUC6280_CPU's core? Logs every $1402 write (every
+    -- change of INT_MASK_PRE, which only changes on that write -- see the
+    -- alias comment above) and every edge of the masked IRQ1 line, so a
+    -- "wiring is fine but masked" case and a "wiring is broken" case look
+    -- different in the log instead of both just showing "nothing happened".
+    int_mask_log : process
+        variable last_mask : std_logic_vector(2 downto 0) := "000";
+        variable last_masked_irq1 : std_logic := '1';
+        variable irq1_state : string(1 to 7);
+    begin
+        wait until rising_edge(CLK);
+        if int_mask_pre /= last_mask then
+            if int_mask_pre(1) = '1' then
+                irq1_state := "MASKED ";
+            else
+                irq1_state := "enabled";
+            end if;
+            report "$1402 WRITE  INT_MASK=" & to_hstring(int_mask_pre) &
+                   " (bit1=IRQ1 " & irq1_state & ")" &
+                   " cycle=" & integer'image(cycle_ctr) &
+                   " PC=" & to_hstring(cpu_pc) &
+                   " @ " & time'image(now);
+            last_mask := int_mask_pre;
+        end if;
+        if cpu_irq1_n_masked /= last_masked_irq1 then
+            report "CPU_IRQ1_N (masked)  " & std_logic'image(last_masked_irq1) & " -> " &
+                   std_logic'image(cpu_irq1_n_masked) &
+                   " cycle=" & integer'image(cycle_ctr) &
+                   " @ " & time'image(now);
+            last_masked_irq1 := cpu_irq1_n_masked;
+        end if;
+    end process;
+
+    -- Step 3: does the CPU ever vector to the IRQ1 handler? ADDR_BUS, not
+    -- PC, is what actually reads x"FFF8"/x"FFF9" during the interrupt-ack
+    -- microcode step (HUC6280_CPU.vhd:521-531) -- PC itself still holds the
+    -- interrupted instruction's address at this point.
+    irq1_vector_log : process
+        variable hits : natural := 0;
+    begin
+        wait until rising_edge(CLK);
+        if cpu_addr_bus = x"FFF8" then
+            hits := hits + 1;
+            report "IRQ1 VECTOR FETCH #" & integer'image(hits) &
+                   " (ADDR_BUS=FFF8) interrupted-PC=" & to_hstring(cpu_pc) &
+                   " cycle=" & integer'image(cycle_ctr) &
+                   " @ " & time'image(now);
+        end if;
+    end process;
+
+    -- Not one of the plan's four numbered steps, but the natural next check
+    -- once wiring/masking/vectoring/ack all came back clean and the only
+    -- remaining gate on GOT_INT (HUC6280_CPU.vhd:488) is the CPU's own
+    -- FLAG_I status bit, set/cleared by SEI/CLI (HUC6280_CPU.vhd:324,331).
+    flag_i_log : process
+        variable last_i : std_logic := '0';
+    begin
+        wait until rising_edge(CLK);
+        if cpu_p(2) /= last_i then
+            report "FLAG_I   " & std_logic'image(last_i) & " -> " &
+                   std_logic'image(cpu_p(2)) &
+                   " cycle=" & integer'image(cycle_ctr) &
+                   " PC=" & to_hstring(cpu_pc) &
+                   " @ " & time'image(now);
+            last_i := cpu_p(2);
+        end if;
+    end process;
+
+    -- Step 4: does the ISR read the VDC status register? A="00" on a VDC0
+    -- read is the status-register read that clears IRQ_VBL in
+    -- huc6270.vhd's SR_LATCH(5) branch -- the only thing that can clear the
+    -- ~84ms-unacknowledged IRQ_VBL this whole chase is about.
+    vdc_status_read_log : process
+        variable reads : natural := 0;
+    begin
+        wait until rising_edge(CLK);
+        if cpu_ce = '1' and cpu_rd_n = '0' and cpu_vdc0_sel_n = '0' and cpu_a(1 downto 0) = "00" then
+            reads := reads + 1;
+            report "VDC STATUS READ #" & integer'image(reads) &
+                   " PC=" & to_hstring(cpu_pc) &
+                   " cycle=" & integer'image(cycle_ctr) &
+                   " @ " & time'image(now);
         end if;
     end process;
 
