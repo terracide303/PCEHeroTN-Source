@@ -33,7 +33,7 @@ ghdl -a --std=08 -frelaxed -fsynopsys --workdir=sim\work ^
   rtl\init_pkg.vhd ^
   rtl\dpram.vhd rtl\dprom.vhd ^
   rtl\huc6270.vhd rtl\psg.vhd rtl\cd_stub_mist.vhd ^
-  source\mist\huc6260.vhd source\mist\huc6202.vhd ^
+  rtl\huc6260.vhd source\mist\huc6202.vhd ^
   source\mister\CEGen.vhd ^
   source\mister\HUC6280\HUC6280_PKG.vhd ^
   source\mister\HUC6280\AddSubBCD.vhd ^
@@ -157,3 +157,24 @@ real size). `pce_tb.vhd` uses `RESET_CYCLES = 40_000`, well past the real
 8192-cycle minimum. Separately: VRAM itself is **not** cleared by
 `COLD_RESET` in this design at all, regardless of duration -- directly
 relevant to the (deprioritized) zeros-vs-garbage VRAM experiment.
+
+
+## rtl/huc6260.vhd -- a simulation-only override
+
+The analysis list above uses **`rtl/huc6260.vhd`, not `source/mist/huc6260.vhd`.**
+
+MiST's version has no reset on the video-counting process, so `H_CNT`, `V_CNT`,
+`CLKEN_CNT` and `CLKEN_FF` have no defined power-up value. Under GHDL they stay
+`'U'` forever, every CLKEN arming condition compares against them, `DCK_CE`
+never asserts, and the CPU freezes on its first VRAM write because huc6270's
+VRAM-write-completion path is gated entirely on `DCK_CE`.
+
+`rtl/huc6260.vhd` adds the reset, copied from `source/mister/huc6260.vhd`,
+which already does exactly this. Not an invention -- the known-good
+implementation.
+
+**It is deliberately NOT in `build_rom.tcl`.** The hardware build boots about
+half the time, and changing functional RTL underneath a working build to fix a
+simulation-only artefact is how a known-good state gets lost. Real flops power
+up defined, so hardware does not need it. Promote it only as a deliberate,
+separately measured change.
