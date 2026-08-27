@@ -282,7 +282,18 @@ begin
         -- The CPU's program counter, to check whether it reaches the wait loop.
         alias cpu_pc is << signal .pce_tb.dut.CPU.CORE.PC : std_logic_vector(15 downto 0) >>;
 
+        -- Free-running clk_sys cycle count, for "cycle, value, and PC" logs
+        -- (SIM_PLAN.md 2026-08-27 update, step 2) -- report's own @time is
+        -- real simulated time, not a cycle number.
+        signal cycle_ctr : natural := 0;
+
     begin
+
+    cycle_count : process
+    begin
+        wait until rising_edge(CLK);
+        cycle_ctr <= cycle_ctr + 1;
+    end process;
 
     -- Unconditional health dump, every 1000 cycles regardless of value --
     -- unlike the other logs below, which only report on a specific edge or
@@ -496,7 +507,24 @@ begin
                 report "VDC WRITE  A=" & to_hstring(cpu_a(1 downto 0)) &
                        " AR=" & to_hstring(vdc_ar) &
                        " DI=" & to_hstring(cpu_do) &
+                       " cycle=" & integer'image(cycle_ctr) &
+                       " PC=" & to_hstring(cpu_pc) &
                        " @ " & time'image(now);
+                -- SIM_PLAN.md 2026-08-27 update, step 2: $05 (CR) is the
+                -- decisive register -- vblank IE (bit 3) and BG/SPR display
+                -- enables all live there. Tagged separately so it's a single
+                -- grep, distinct from the routine full write log above.
+                -- A="10" (low byte) is the write huc6270.vhd itself keys its
+                -- DBG_CR_WRITTEN/DBG_IE_VC_SET diagnostic off of -- matching
+                -- that exactly, not "any write to AR=5", keeps this log
+                -- consistent with the hardware-side diagnostic of the same name.
+                if vdc_ar = "00101" and cpu_a(1 downto 0) = "10" then
+                    report "CR WRITE   DI=" & to_hstring(cpu_do) &
+                           " IE_VC=" & std_logic'image(cpu_do(3)) &
+                           " cycle=" & integer'image(cycle_ctr) &
+                           " PC=" & to_hstring(cpu_pc) &
+                           " @ " & time'image(now);
+                end if;
             end if;
         end if;
     end process;
