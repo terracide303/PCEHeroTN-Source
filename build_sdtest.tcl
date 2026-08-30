@@ -26,7 +26,12 @@ add_file rtl/clocks.v
 add_file source/nanomig/sdram.sv
 
 add_file pcehero_sdtest.cst
-add_file pcehero.sdc
+# pcehero.sdc constrains clk_pixel_x5 (HDMI serialiser), which this design
+# doesn't drive anywhere -- rpll_hdmi gets pruned as dead logic and the SDC
+# fails to attach (TA2003/TA2004). Scoped-down constraints file for this
+# build only; see pcehero_sdtest.sdc's header. pcehero.sdc itself is
+# untouched.
+add_file pcehero_sdtest.sdc
 
 # sdram.sv is SystemVerilog: structs are not used but `$clog2` on localparams,
 # real-typed localparams and the `real'()`/`int'()` casts in its CEIL/ITOR
