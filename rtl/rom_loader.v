@@ -146,7 +146,13 @@ module rom_loader #(
     // So after the copy, address 0 is read straight back and compared. This is
     // the same bisection that found the flash path was fine: prove the next
     // link rather than guess at the one after it.
-    output reg         sdram_ok
+    output reg         sdram_ok,
+
+    // Reached the verify at all -- the flash read and the whole 256 KB copy
+    // completed. Distinct from sdram_ok, which additionally requires the byte
+    // to have matched. Diagnostic only; nothing depends on it, and the old top
+    // simply does not connect it.
+    output reg         verified_out
 );
 
 wire [7:0]  fl_dout;
@@ -245,6 +251,7 @@ always @(posedge clk or negedge rstn) begin
         fetching   <= 1'b0;
         rom_ok    <= 1'b0;
         sdram_ok  <= 1'b0;
+        verified_out <= 1'b0;
         verified  <= 1'b0;
     end else begin
         case (state)
@@ -321,6 +328,7 @@ always @(posedge clk or negedge rstn) begin
             else if (!ram_req) begin
                 if (ram_dout == FIRST_BYTE) sdram_ok <= 1'b1;
                 verified <= 1'b1;
+                verified_out <= 1'b1;
                 loading  <= 1'b0;       // release the core either way
                 state    <= S_RUN;
             end

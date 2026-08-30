@@ -561,6 +561,7 @@ wire        ram_req, ram_write;
 wire [7:0]  rom_do;
 wire        rom_hit;
 wire        rom_rdy, loading, rom_ok, sdram_ok;
+wire        verified_out;   // reached the verify: flash read + full copy done
 
 // The loader owns memory_ctrl's CPU port: first to copy the HuCard from flash
 // into SDRAM, then to serve the CPU's fetches from it. Serial rather than
@@ -589,7 +590,8 @@ rom_loader #(.DUMMY_READ(1)) loader (
     .rom_rdy    (rom_rdy),
     .loading    (loading),
     .rom_ok     (rom_ok),
-    .sdram_ok   (sdram_ok)
+    .sdram_ok   (sdram_ok),
+    .verified_out (verified_out)
 );
 
 // ---------------------------------------------------------------------------
@@ -987,9 +989,29 @@ end
 // the same power-up instead of across different ones.
 wire full_init = (o_max_ar == 5'h13);
 
+// **LOADER CHAIN, take two. I should have built this last round.**
+//
+// Reading with the previous map: 6 blinking, 5 lit (mem_ready), rest dark. And
+// I had documented LED 4 backwards -- `assign led[2] = loading` with active-low
+// LEDs means DARK = still loading, not lit. The signal was right, my note was
+// inverted. So the honest reading was: controller ready, loader still stuck.
+//
+// Two guesses, two builds, both wrong. Stop guessing. This counts writes that
+// actually COMPLETE, which is the one thing no previous build has measured.
+reg [16:0] wr_done_cnt = 0;
+reg        ram_busy_d  = 0;
+always @(posedge clk_sys) begin
+    ram_busy_d <= ram_busy;
+    // A completed access is a falling edge of ram_busy. Counting requests
+    // would prove nothing -- rom_loader can assert ram_req forever into a
+    // controller that never answers, which is exactly the failure suspected.
+    if (loading && ram_busy_d && !ram_busy && !wr_done_cnt[16])
+        wr_done_cnt <= wr_done_cnt + 1'b1;
+end
+
 assign led[0] = ~heartbeat[24];   // marker
 // his LED 5 -- SELF-CHECK: did the CPU fetch the reset vector at all?
-assign led[1] = ~mem_ready;       // his LED 5: SELF-CHECK -- controller ready
+assign led[1] = ~rom_ok;          // his LED 5: flash returned the ROM's first byte
 // **Count VRAM writes, do not just latch one.**
 //
 // `vram_written` is sticky, so it lights on a SINGLE write -- indistinguishable
@@ -1005,7 +1027,7 @@ assign led[1] = ~mem_ready;       // his LED 5: SELF-CHECK -- controller ready
 reg [12:0] vram_wr_cnt = 0;
 always @(posedge clk_sys)
     if (!loading && o_vram0_we && !vram_wr_cnt[12]) vram_wr_cnt <= vram_wr_cnt + 1'b1;
-assign led[2] = loading;          // his LED 4: LIT = STILL STUCK LOADING
+assign led[2] = ~wr_done_cnt[4];  // his LED 4: >=16 memory accesses COMPLETED
 // The "can the CPU address above 256 KB?" question is answered in the source,
 // not by an LED: pce_top masks it by construction --
 //
@@ -1031,12 +1053,12 @@ assign led[2] = loading;          // his LED 4: LIT = STILL STUCK LOADING
 // EVER happen", which is the question. They are one flop each inside the VDC
 // with fanout one; seventeen wide debug ports once broke timing on this exact
 // path, so the budget here is deliberately tiny.
-assign led[3] = ~sdram_ok;        // his LED 3: the verify read matched
-assign led[4] = ~full_init;       // his LED 2: THE OUTCOME -- full VDC init
+assign led[3] = ~wr_done_cnt[16]; // his LED 3: >=65536 accesses completed (copy running)
+assign led[4] = ~verified_out;        // his LED 2: reached the verify, i.e. the copy finished
 // Self-check: both bits above are sampled inside `if DCK_CE = '1'`. If the dot
 // clock is dead they read dark for a reason that has nothing to do with the
 // guard. led[5] MUST be lit for led[3] and led[4] to mean anything.
-assign led[5] = ~(vec_lo_seen & vec_hi_seen); // his LED 1: CPU fetched the vector
+assign led[5] = loading;          // his LED 1: DARK = still loading. LIT = core released
 // LOOPED: lit only if the loader ever restarted after the first load.
 //
 // This was reloads[0], which TOGGLES per reload -- so "loaded once" and
