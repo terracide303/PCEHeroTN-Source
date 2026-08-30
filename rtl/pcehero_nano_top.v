@@ -184,14 +184,37 @@ wire video_dhclk, video_dlclk;
 
 reg  [15:0] vclr_cnt = 0;         // bit 15 set = done
 reg         dlclk_d  = 0;
-wire        vram_clearing = ~vclr_cnt[15];
+// **The clear must not run while the ROM is being copied.** `loading` gates
+// both the counter and the writes.
+//
+// This is what stalled the first build_nano flash. sdram.sv gives the CHIPSET
+// port absolute priority over the CPU port -- `if (cs) ... else if (p2_cs)`.
+// The clear holds vram_write high for its entire pass, so it claimed every
+// slot, and rom_loader (on the CPU port) never got one. The core was never
+// released and the CPU never fetched a single byte.
+//
+// memory_ctrl could not show this: it ALTERNATED between the two clients
+// rather than ranking them, so neither could starve the other. The priority is
+// a property of the new controller, and this is the first thing to hit it.
+//
+// **NanoMig solves the same problem the other way round and its way is
+// better** -- src/tang/nano20k/top.sv muxes the flash-to-SDRAM copy onto the
+// CHIPSET port while the machine is still held in reset:
+//
+//     wire sdram_cs = !rom_done ? flash_ram_write : ... : sdram_access;
+//
+// The chipset is not running, so its high-priority port is free and the copy
+// gets it. Worth doing properly later; gating the clear is the one-line version
+// and it removes the contention entirely, because the two now run in sequence:
+// copy, then clear, then release the core.
+wire        vram_clearing = ~vclr_cnt[15] & ~loading;
 
 always @(posedge clk_sys) begin
     dlclk_d <= video_dlclk;
     if (!sys_rst_n || loading) begin
         vclr_cnt <= 16'd0;        // rerun the clear after any reload
         dlclk_d  <= 1'b0;
-    end else if (!vclr_cnt[15] && dlclk_d && !video_dlclk) begin
+    end else if (!vclr_cnt[15] && !loading && dlclk_d && !video_dlclk) begin
         // One word per memory cycle. dlclk falls exactly once per four-phase
         // cycle (pce_slots emits dl = 1,0,0,1), so the address is stable
         // across the whole cycle including the VDP slot memory_ctrl serves.
@@ -966,7 +989,7 @@ wire full_init = (o_max_ar == 5'h13);
 
 assign led[0] = ~heartbeat[24];   // marker
 // his LED 5 -- SELF-CHECK: did the CPU fetch the reset vector at all?
-assign led[1] = ~mem_ready;       // his LED 5: controller reported READY
+assign led[1] = ~mem_ready;       // his LED 5: SELF-CHECK -- controller ready
 // **Count VRAM writes, do not just latch one.**
 //
 // `vram_written` is sticky, so it lights on a SINGLE write -- indistinguishable
@@ -982,7 +1005,7 @@ assign led[1] = ~mem_ready;       // his LED 5: controller reported READY
 reg [12:0] vram_wr_cnt = 0;
 always @(posedge clk_sys)
     if (!loading && o_vram0_we && !vram_wr_cnt[12]) vram_wr_cnt <= vram_wr_cnt + 1'b1;
-assign led[2] = ~rom_ok;          // his LED 4: flash returned the real ROM
+assign led[2] = loading;          // his LED 4: LIT = STILL STUCK LOADING
 // The "can the CPU address above 256 KB?" question is answered in the source,
 // not by an LED: pce_top masks it by construction --
 //
@@ -1008,12 +1031,12 @@ assign led[2] = ~rom_ok;          // his LED 4: flash returned the real ROM
 // EVER happen", which is the question. They are one flop each inside the VDC
 // with fanout one; seventeen wide debug ports once broke timing on this exact
 // path, so the budget here is deliberately tiny.
-assign led[3] = ~vclr_cnt[15];    // his LED 3: VRAM clear pass finished
-assign led[4] = loading;          // his LED 2: LIT = still loading (STUCK). Dark = core released
+assign led[3] = ~sdram_ok;        // his LED 3: the verify read matched
+assign led[4] = ~full_init;       // his LED 2: THE OUTCOME -- full VDC init
 // Self-check: both bits above are sampled inside `if DCK_CE = '1'`. If the dot
 // clock is dead they read dark for a reason that has nothing to do with the
 // guard. led[5] MUST be lit for led[3] and led[4] to mean anything.
-assign led[5] = ~sdram_ok;        // his LED 1: the verify read matched
+assign led[5] = ~(vec_lo_seen & vec_hi_seen); // his LED 1: CPU fetched the vector
 // LOOPED: lit only if the loader ever restarted after the first load.
 //
 // This was reloads[0], which TOGGLES per reload -- so "loaded once" and
