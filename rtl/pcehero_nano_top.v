@@ -1129,7 +1129,18 @@ assign led[4] = ~ldr_state[0];    // his LED 2: loader state, bit 0 (LSB)
 // Self-check: both bits above are sampled inside `if DCK_CE = '1'`. If the dot
 // clock is dead they read dark for a reason that has nothing to do with the
 // guard. led[5] MUST be lit for led[3] and led[4] to mean anything.
-assign led[5] = loading;          // his LED 1: DARK = still loading. LIT = core released
+// **Was `led[5] = loading` -- the ONLY non-inverted assignment in this file, and
+// the one that produced a contradictory reading.**
+//
+// Hardware: LED 4 lit (state 4 = S_RUN) with LED 1 dark. `loading` is cleared on
+// the same line of S_VERIFY that moves to S_RUN, so those two cannot both be
+// true. One lamp was lying, and this is the one that broke the convention.
+//
+// `FPGA_WORKFLOW.md` gained a rule TODAY saying always write `~signal` so LIT
+// always means TRUE -- and this line, written before that rule, is exactly what
+// it was written about. Now inverted like every other lamp: **LIT = still
+// loading.**
+assign led[5] = ~loading;         // his LED 1: LIT = still loading
 // LOOPED: lit only if the loader ever restarted after the first load.
 //
 // This was reloads[0], which TOGGLES per reload -- so "loaded once" and
