@@ -1,0 +1,381 @@
+//
+// pce_sdram_ctrl.v - the PC Engine's two memory clients, on NanoMig's controller.
+//
+// Replaces rtl/memory_ctrl.v + rtl/pce_slots.v. Same job, different design:
+// see docs/SDRAM_PORT.md for why, and source/nanomig/README.md for the four
+// choices this gets right that memory_ctrl got wrong.
+//
+// **The port list is memory_ctrl's, plus one input.** That is deliberate --
+// everything upstream (rom_loader, pce_top, the VDC) is unchanged, so the only
+// new code in this build is this file. `vram_rd` is the addition; see below.
+//
+//
+// WHAT SITS ON WHICH PORT
+// -----------------------
+//   chipset port  <- the VDC's VRAM. Cannot be stalled, so it gets priority
+//                    and a fixed latency.
+//   cpu port (p2) <- rom_loader: the ROM copy, then the CPU's fetches.
+//                    ROM_RDY stalls the HuC6280, so latency here is free.
+//
+// That split is the whole point. memory_ctrl had one shared port and the two
+// clients fought over it for a week.
+//
+//
+// SYNC, DERIVED FROM THE EXISTING PHASE INPUTS
+// --------------------------------------------
+// NanoMig drives `sync` from the Amiga's chipset clock enable:
+//
+//     wire sdram_sync = clk7_en;
+//
+// Ours is VIDEO_CE. That signal is not in memory_ctrl's port list, but it does
+// not need to be: `pce_slots` restarts its phase counter on every VIDEO_CE and
+// phase 0 is (dhclk,dlclk) = (0,1), so the rising edge of `dlclk & ~dhclk`
+// marks the start of every dot -- in ALL THREE dot-clock modes, because phase 0
+// is the one phase that always exists.
+//
+//     dot clock   phases reached   phase 0 present
+//     5.37 MHz    0,1,2,3          yes
+//     7.16 MHz    0,1,2            yes
+//     10.74 MHz   0,1              yes
+//
+// **This is the fix for the bug that froze the machine.** The old design keyed
+// on corners (1,1) and (0,0), which stop existing when the game changes its own
+// dot clock -- and R-Type II changes it as its sixth instruction. Phase 0 is
+// the entry phase; it cannot stop existing.
+//
+// Note what this does NOT do: it does not make the memory cycle wait for a
+// phase. The controller derives its own schedule and simply begins at the next
+// dot. A sync that arrives while a cycle is still running is MISSED, not
+// deadlocked -- throughput drops, the machine keeps running. At 86.4 MHz a
+// cycle is 9 clocks (104 ns) and a dot at 10.74 MHz is 93 ns, so that mode runs
+// at one access per two dots. Slower, not frozen. The old design froze solid.
+//
+//
+// WHY `vram_rd` HAD TO BE ADDED
+// -----------------------------
+// **The one port memory_ctrl did not have, and the reason it wasted half the
+// memory bandwidth.**
+//
+// memory_ctrl issued a VRAM access in EVERY VDP slot whether the VDC wanted one
+// or not -- it had no way to know, because nothing told it. NanoMig serves one
+// port per sync, chipset first, so doing that here would mean the VDC claims
+// every slot and the CPU never gets one.
+//
+// The VDC's real demand is about one access per 199 ns (docs/INTEGRATION.md's
+// slot budget) against a 140 ns dot, so most slots are genuinely idle. Wiring
+// VRAM0_RD through means the chipset port is asserted only when the VDC is
+// really asking, and every other slot falls through to the CPU.
+//
+// `pce_top_extram.vhd` already exposes VRAM0_RD and the top already carries it
+// as `o_vram0_rd` -- it simply was never connected to the memory controller.
+//
+//
+// THE CPU PORT IS BYTE-ADDRESSED AND WANTS 32 BITS
+// ------------------------------------------------
+// rom_loader speaks memory_ctrl's language: a 23-bit BYTE address, single-byte
+// writes, and a 32-bit `ram_dout_w` that feeds its one-line cache.
+//
+// NanoMig's port is 16-bit word addressed. So:
+//
+//   write  one access.  p2_addr = ram_addr[22:1]
+//                       p2_din  = {ram_din, ram_din}   (replicated)
+//                       p2_ds   = the byte mask -- ACTIVE HIGH, 0 = write this
+//                                 byte. Getting that backwards is silent.
+//
+//   read   TWO accesses, the aligned pair covering the 4-byte line:
+//                       word0 = {ram_addr[22:2], 1'b0}
+//                       word1 = {ram_addr[22:2], 1'b1}
+//                       ram_dout_w = {word1, word0}
+//
+// Two accesses per miss is affordable: a 6502-family CPU hits the line cache
+// about three times in four, so this is ~1.8 M accesses/s against roughly
+// 4.5 M/s spare after the VDC. The alternative -- a 16-bit line -- misses twice
+// as often and needs the same bandwidth, while `CHIP48_BURST` returning 64 bits
+// would be cheaper still but needs its alignment decoding proven first. Noted
+// as the upgrade if the CPU ever starves; there is no evidence it will.
+//
+//
+// `ram_busy` MEANS EXACTLY WHAT IT MEANT BEFORE
+// ---------------------------------------------
+// rom_loader's protocol, unchanged and load-bearing:
+//
+//     assert ram_req  ->  busy rises (accepted)
+//     drop ram_req    ->  busy falls (DONE, and ram_dout/ram_dout_w are valid)
+//
+// Data valid on the FALLING edge of busy. memory_ctrl latched its result in the
+// same cycle it cleared busy, and rom_loader reads `ram_dout_w` when it sees
+// `!ram_busy`. Reproduced exactly here. Getting this half a cycle wrong is what
+// "every read was stale" looked like on 2026-08-25.
+//
+//
+// UNTESTED. No Gowin build has been run.
+//
+
+module pce_sdram_ctrl (
+    input  wire        clk_27m,      // clk_sys, 43.2 MHz -- name kept from memory_ctrl
+    input  wire        clk_108m,     // clk_ram, 86.4 MHz -- the controller's logic
+    input  wire        clk_sdram,    // clk_ram_sdram, 86.4 MHz shifted 270 deg
+    input  wire        bus_reset_n,
+
+    // The four-phase inputs, used ONLY to recover the dot edge. Nothing is
+    // keyed to a specific corner -- that was the bug.
+    input  wire        video_dhclk,
+    input  wire        video_dlclk,
+
+    // CPU / ROM port -- byte addressed
+    input  wire [7:0]  ram_din,
+    input  wire        ram_req,
+    input  wire        ram_write,
+    input  wire [22:0] ram_addr,
+    output reg  [7:0]  ram_dout,
+    output reg  [31:0] ram_dout_w,
+    output reg         ram_busy,
+
+    // VDC / VRAM port -- 16-bit word addressed, unstallable
+    input  wire [15:0] vram_din,
+    input  wire        vram_write,
+    input  wire        vram_rd,      // **the addition.** See the header.
+    input  wire [16:0] vram_addr,
+    output reg  [15:0] vram_dout,
+
+    input  wire        bus_rfsh_n,   // unused: this controller refreshes itself
+    output wire        mem_ready,
+
+    output wire        O_sdram_clk,
+    output wire        O_sdram_cke,
+    output wire        O_sdram_cs_n,
+    output wire        O_sdram_cas_n,
+    output wire        O_sdram_ras_n,
+    output wire        O_sdram_wen_n,
+    inout  wire [31:0] IO_sdram_dq,
+    output wire [10:0] O_sdram_addr,
+    output wire [1:0]  O_sdram_ba,
+    output wire [3:0]  O_sdram_dqm
+);
+
+// VRAM lives in the top quarter of the chip, well clear of the ROM at 0.
+// 32K words is the PC Engine's whole VRAM; vram_addr[16] is unused because the
+// address is already in words.
+localparam [21:0] VRAM_BASE = 22'h300000;
+
+// ---------------------------------------------------------------------------
+// The dot edge. See the header: phase 0 is (dhclk,dlclk) = (0,1) and is the one
+// phase that exists at every dot clock.
+reg dot_d = 0;
+wire dot_now = video_dlclk & ~video_dhclk;
+always @(posedge clk_108m) dot_d <= dot_now;
+wire sync = dot_now & ~dot_d;
+
+// ---------------------------------------------------------------------------
+// The controller.
+wire        sd_cke, sd_cs, sd_we, sd_ras, sd_cas;
+wire [10:0] sd_addr;
+wire [3:0]  sd_dqm;
+wire [1:0]  sd_ba;
+
+// chipset port -- the VDC
+reg  [21:0] ch_addr;
+reg  [15:0] ch_din;
+reg         ch_cs, ch_we;
+wire [15:0] ch_dout;
+wire        ch_ack;
+
+// cpu port -- rom_loader
+reg  [22:0] p2_addr;
+reg  [15:0] p2_din;
+reg  [1:0]  p2_ds;
+reg         p2_cs, p2_we;
+wire [15:0] p2_dout;
+wire        p2_ack;
+
+sdram #(
+    .DATA_WIDTH       (32),
+    .RAS_WIDTH        (11),
+    .CAS_WIDTH        (8),
+    .RAM_CLOCK_SPEED  (86_400_000),
+    // The SLOWEST dot clock, not the nominal one. This feeds only the refresh
+    // divider, which counts sync pulses: under-estimating the sync rate makes
+    // refresh happen MORE often than needed, which is safe. Over-estimating
+    // loses data, and refresh has already been silently off once here.
+    .SYNC_CLOCK_SPEED (5_370_000),
+    .CHIP48_BURST     (0),
+    .SYNC_DELAY       (4)
+) ram (
+    .clk       (clk_108m),
+    .reset_n   (bus_reset_n),
+    .ready     (mem_ready),
+
+    .sd_data   (IO_sdram_dq),
+    .sd_addr   (sd_addr),
+    .sd_dqm    (sd_dqm),
+    .sd_ba     (sd_ba),
+    .sd_cke    (sd_cke),
+    .sd_cs     (sd_cs),
+    .sd_we     (sd_we),
+    .sd_ras    (sd_ras),
+    .sd_cas    (sd_cas),
+
+    .sync      (sync),
+    .refresh   (1'b0),      // the controller's own timer handles it
+
+    .din       (ch_din),
+    .dout      (ch_dout),
+    .dout48    (),
+    .addr      (ch_addr),
+    .ds        (2'b00),     // VRAM is always a full 16-bit word
+    .cs        (ch_cs),
+    .we        (ch_we),
+    .ack       (ch_ack),
+
+    .p2_din    (p2_din),
+    .p2_dout   (p2_dout),
+    .p2_dout48 (),
+    .p2_addr   (p2_addr),
+    .p2_ds     (p2_ds),
+    .p2_cs     (p2_cs),
+    .p2_we     (p2_we),
+    .p2_ack    (p2_ack)
+);
+
+// **The chip gets the SHIFTED clock; the controller runs on clk_108m.**
+// Unshifted, the chip samples on the same edge our logic switches on, with no
+// margin -- measured as one bad word in millions. See clocks.v.
+assign O_sdram_clk   = clk_sdram;
+assign O_sdram_cke   = sd_cke;
+assign O_sdram_cs_n  = sd_cs;
+assign O_sdram_ras_n = sd_ras;
+assign O_sdram_cas_n = sd_cas;
+assign O_sdram_wen_n = sd_we;
+assign O_sdram_addr  = sd_addr;
+assign O_sdram_ba    = sd_ba;
+assign O_sdram_dqm   = sd_dqm;
+
+// ---------------------------------------------------------------------------
+// ack is a TOGGLE, not a level. Reading it as a level hangs on the first
+// access and looks exactly like a dead controller.
+reg ch_ack_d = 0, p2_ack_d = 0;
+always @(posedge clk_108m) begin
+    ch_ack_d <= ch_ack;
+    p2_ack_d <= p2_ack;
+end
+wire ch_done = (ch_ack != ch_ack_d);
+wire p2_done = (p2_ack != p2_ack_d);
+
+// ---------------------------------------------------------------------------
+// THE VDC. Request captured at the dot edge, because the VDC drives its address
+// and write-enable COMBINATIONALLY for one dot period and there is nothing to
+// stall. Held until served; the controller samples cs continuously while it
+// waits for its slot, exactly as NanoMig drives it.
+always @(posedge clk_108m or negedge bus_reset_n) begin
+    if (!bus_reset_n) begin
+        ch_cs     <= 1'b0;
+        ch_we     <= 1'b0;
+        ch_addr   <= 22'd0;
+        ch_din    <= 16'd0;
+        vram_dout <= 16'd0;
+    end else begin
+        if (sync && !ch_cs && (vram_rd || vram_write)) begin
+            ch_addr <= VRAM_BASE + {6'd0, vram_addr[15:0]};
+            ch_din  <= vram_din;
+            ch_we   <= vram_write;
+            ch_cs   <= 1'b1;
+        end else if (ch_done) begin
+            ch_cs <= 1'b0;
+            if (!ch_we) vram_dout <= ch_dout;
+        end
+    end
+end
+
+// ---------------------------------------------------------------------------
+// THE CPU / ROM PORT.
+//
+// A write is one access. A read is two, assembling the 4-byte line rom_loader
+// caches. `ram_busy` follows memory_ctrl's contract exactly: high on accept,
+// low when the data is valid.
+localparam C_IDLE = 3'd0,
+           C_WR   = 3'd1,
+           C_RD0  = 3'd2,
+           C_RD1  = 3'd3,
+           C_DONE = 3'd4;
+
+reg [2:0]  cstate = C_IDLE;
+reg [15:0] word0;
+
+always @(posedge clk_108m or negedge bus_reset_n) begin
+    if (!bus_reset_n) begin
+        cstate     <= C_IDLE;
+        p2_cs      <= 1'b0;
+        p2_we      <= 1'b0;
+        p2_ds      <= 2'b11;
+        p2_addr    <= 23'd0;
+        p2_din     <= 16'd0;
+        ram_busy   <= 1'b0;
+        ram_dout   <= 8'd0;
+        ram_dout_w <= 32'd0;
+        word0      <= 16'd0;
+    end else begin
+        case (cstate)
+
+        C_IDLE:
+            if (ram_req && mem_ready) begin
+                ram_busy <= 1'b1;          // accepted
+                if (ram_write) begin
+                    p2_addr <= {1'b0, ram_addr[22:1]};
+                    p2_din  <= {ram_din, ram_din};
+                    // DQM: 0 = write this byte. Even byte -> mask the high one.
+                    p2_ds   <= ram_addr[0] ? 2'b01 : 2'b10;
+                    p2_we   <= 1'b1;
+                    p2_cs   <= 1'b1;
+                    cstate  <= C_WR;
+                end else begin
+                    p2_addr <= {1'b0, ram_addr[22:2], 1'b0};
+                    p2_ds   <= 2'b00;
+                    p2_we   <= 1'b0;
+                    p2_cs   <= 1'b1;
+                    cstate  <= C_RD0;
+                end
+            end
+
+        C_WR:
+            if (p2_done) begin
+                p2_cs  <= 1'b0;
+                cstate <= C_DONE;
+            end
+
+        C_RD0:
+            if (p2_done) begin
+                word0   <= p2_dout;
+                p2_addr <= {1'b0, ram_addr[22:2], 1'b1};
+                // cs stays high: the controller returns to STATE_RAS and picks
+                // the new address up on the next slot. One dropped cycle saved,
+                // and the address is already stable.
+                cstate  <= C_RD1;
+            end
+
+        C_RD1:
+            if (p2_done) begin
+                p2_cs      <= 1'b0;
+                ram_dout_w <= {p2_dout, word0};
+                ram_dout   <= (ram_addr[1:0] == 2'd0) ? word0[7:0]    :
+                              (ram_addr[1:0] == 2'd1) ? word0[15:8]   :
+                              (ram_addr[1:0] == 2'd2) ? p2_dout[7:0]  :
+                                                        p2_dout[15:8];
+                cstate     <= C_DONE;
+            end
+
+        C_DONE: begin
+            // Data is valid now. Clear busy so rom_loader sees the falling edge
+            // with ram_dout_w already settled -- its S_FETCHED reads the word on
+            // `!ram_busy`, and latching half a cycle late is what made every
+            // read stale on 2026-08-25.
+            ram_busy <= 1'b0;
+            if (!ram_req) cstate <= C_IDLE;
+        end
+
+        default: cstate <= C_IDLE;
+
+        endcase
+    end
+end
+
+endmodule

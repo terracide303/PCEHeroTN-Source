@@ -1,0 +1,1423 @@
+//
+// pcehero_nano_top.v - THE REAL BUILD. The PC Engine on NanoMig's SDRAM
+// controller.
+//
+// **A patched copy of pcehero_rom_top.v, deliberately, so build_rom.tcl's
+// reference design is not touched.** That build is the only configuration
+// that has ever put a picture on screen and it stays the baseline until this
+// one is proven better. The two converge again -- and the old one goes --
+// once that happens.
+//
+// FOUR CHANGES FROM pcehero_rom_top.v, AND NOTHING ELSE:
+//
+//   1. memory_ctrl replaced by pce_sdram_ctrl, which puts the VDC and the
+//      CPU on SEPARATE ports of NanoMig's controller instead of making them
+//      fight over one. pce_slots stays instantiated: its phase outputs now
+//      only recover the dot edge, and nothing is keyed to a phase corner
+//      that a game can make stop existing. That corner is what froze the
+//      machine when R-Type II changed its own dot clock.
+//
+//   2. The SDRAM chip is clocked from clk_ram_sdram -- 270 degrees shifted.
+//      Read out of NanoMig; see clocks.v. Unshifted cost one bad word in
+//      millions, measured on hardware.
+//
+//   3. VRAM0_RD is wired through to the controller. memory_ctrl never had
+//      it and so issued a VRAM access in every VDP slot whether the VDC
+//      wanted one or not. With it, idle slots fall through to the CPU.
+//
+//   4. rom_loader gets DUMMY_READ = 1: a throwaway read between the ROM copy
+//      and the verify. The first read after a long write burst is unreliable
+//      -- bus turnaround, measured -- and sdram_ok had been landing on
+//      exactly that read.
+//
+// WHAT SUCCESS LOOKS LIKE, AND WHAT PARTIAL SUCCESS LOOKS LIKE
+// -----------------------------------------------------------
+// The two halves fail independently, which is the useful part.
+//
+// The CPU half is forgiving: ROM_RDY stalls the HuC6280, so it works
+// regardless of how the slots land. Expect MAX_AR to reach $13 -- a full VDC
+// init -- and expect it on EVERY boot rather than half of them. That is the
+// result this whole exercise is for.
+//
+// The VDC half is the fussy one: it cannot be stalled. A wrong or absent
+// picture with a healthy MAX_AR is a PASS for the memory work and a tuning
+// job for the video slot, not a failure of this build.
+//
+// UNTESTED. No Gowin build has been run.
+//
+//
+// pcehero_rom_top.v - phase 1.4: a real HuCard, from flash into SDRAM.
+//
+// The extram core, with its VDC output routed through rtl/pce_video.v into the
+// HDMI path that phase 1.1 proved on hardware.
+//
+// **VRAM is now real.** It lives in SDRAM, reached through rtl/memory_ctrl.v
+// -- MSXHeroTN's controller, proven on this board, with its VRAM port widened
+// to 16-bit writes -- with rtl/pce_slots.v generating the four-phase memory
+// cycle the controller expects, aligned to the VDC's dots.
+//
+// That frees 32 of the 46 block RAMs, which is what makes room for everything
+// still to come: the ROM loader, the OSD, the SD path.
+//
+// **And the ROM is real.** rtl/rom_loader.v copies a HuCard out of the Tang's
+// own flash into SDRAM at start-up, holding the core in reset while it does,
+// then serves the CPU's fetches from there.
+//
+// So for the first time the CPU has real code. It should program the VDC, set
+// up a palette, and draw something -- which means **this is the build where a
+// blank centre stops being expected and starts being a fault.**
+//
+// The ROM must be in flash first:
+//
+//     openFPGALoader -b tangnano20k --external-flash -o 0x400000 game.pce
+//
+// 0x400000 is clear of the bitstream (below 0x0E0000) and of MSXHeroTN's BIOS
+// pack and settings, so one board can hold both.
+//
+// UNTESTED. No Gowin build has been run.
+//
+
+module pcehero_nano_top (
+    input  wire       ex_clk_27m,
+
+    // boot flash, where the HuCard lives
+    output wire       mspi_cs,
+    output wire       mspi_sclk,
+    output wire       mspi_mosi,
+    input  wire       mspi_miso,
+
+    // SDRAM
+    output wire        O_sdram_clk,
+    output wire        O_sdram_cke,
+    output wire        O_sdram_cs_n,
+    output wire        O_sdram_cas_n,
+    output wire        O_sdram_ras_n,
+    output wire        O_sdram_wen_n,
+    inout  wire [31:0] IO_sdram_dq,
+    output wire [10:0] O_sdram_addr,
+    output wire [1:0]  O_sdram_ba,
+    output wire [3:0]  O_sdram_dqm,
+
+    output wire       tmds_clk_p,
+    output wire       tmds_clk_n,
+    output wire [2:0] tmds_data_p,
+    output wire [2:0] tmds_data_n,
+
+    output wire [5:0] led
+);
+
+wire clk_sys, clk_ram, clk_pixel, clk_pixel_x5, pll_locked;
+// 86.4 MHz shifted 270 deg -- the SDRAM CHIP's clock pin, not the logic.
+wire clk_ram_sdram;
+
+clocks clocks_inst (
+    .clkin_27m    (ex_clk_27m),
+    .clk_sys      (clk_sys),
+    .clk_ram      (clk_ram),
+    .clk_pixel    (clk_pixel),
+    .clk_pixel_x5 (clk_pixel_x5),
+    .clk_ram_sdram(clk_ram_sdram),
+    .locked       (pll_locked)
+);
+
+// Held in reset until the PLL is up. COLD_RESET drives the sweep that clears
+// VRAM and work RAM, so it must outlast 32K clocks.
+// Power-on reset, deliberately NOT gated on pll_locked.
+//
+// This previously used `negedge pll_locked` as an asynchronous reset, with
+// pll_locked being the AND of BOTH PLLs' lock outputs. Lock signals glitch --
+// that is normal behaviour, not a fault -- and ANDing two of them doubles the
+// chance of a momentary drop. Every glitch cleared this counter and restarted
+// the whole design about 3 ms later, which showed on the board as the ROM
+// loader looping forever with `loading` and `rom_ok` blinking fast.
+//
+// Gating on lock bought nothing anyway: clk_sys is a CLKDIV output off the
+// PLL, so it does not run at all until the PLL is locked. The counter cannot
+// advance before then, which is exactly the guarantee the gating was for.
+reg [17:0] rst_cnt = 0;
+always @(posedge clk_sys) begin
+    if (!rst_cnt[17]) rst_cnt <= rst_cnt + 1'b1;
+end
+// TWO resets, and the difference matters.
+//
+// sys_rst_n releases as soon as the PLLs are up. The SDRAM controller, the
+// slot generator and the ROM loader run on it, because the loader needs the
+// other two working in order to write the ROM into SDRAM.
+//
+// reset_n additionally waits for the ROM to be there, and only the PC Engine
+// core uses it, so the CPU never sees an empty memory.
+//
+// Using reset_n for everything was a deadlock: the loader waited for
+// memory_ctrl and pce_slots, which it was itself holding in reset. Symptom on
+// hardware was `loading` lit forever with the core stuck in reset.
+wire sys_rst_n  = rst_cnt[17];
+
+// SDRAM init done, from memory_ctrl. Declared here so it precedes both the
+// rom_loader and memory_ctrl instances that share it.
+wire mem_ready;
+wire [31:0] ram_dout_w;   // full SDRAM word, for the ROM cache
+// ---------------------------------------------------------------------------
+// VRAM CLEAR PASS
+//
+// Nothing initialises VRAM. The core's CLR_MEM sweep clears only the sprite
+// attribute table (huc6270.vhd:919) and the COLD_RESET sweep in
+// pce_top_extram clears only the 8K work RAM. With VRAM in SDRAM it therefore
+// comes up as whatever garbage the chip powers on with -- and SDRAM power-up
+// contents are genuinely random, the last unexplained source of boot-to-boot
+// variation.
+//
+// Hardware says the boot never writes VDC register $05: CR_WRITTEN dark with
+// both self-checks lit (ANY_REG_WR and DCK_SEEN). So the boot diverges before
+// it finishes configuring the VDC, and a read of garbage VRAM is a mechanism
+// that would do exactly that.
+//
+// This is what VRAM_BRAM = 1 was meant to achieve. That failed for an
+// unrelated reason -- BSRAM at 46/46 left placement no room and the CPU-to-VDC
+// write path picked up eleven setup violations (bc849e1). Clearing SDRAM costs
+// no block RAM and no timing: one counter, and it runs while the core is
+// already held in reset.
+//
+// 32768 words at one word per four-phase memory cycle is about 6 ms.
+// Declared here rather than beside pce_slots because the clear counter below
+// keys off dlclk and must not forward-reference it.
+wire video_dhclk, video_dlclk;
+
+reg  [15:0] vclr_cnt = 0;         // bit 15 set = done
+reg         dlclk_d  = 0;
+wire        vram_clearing = ~vclr_cnt[15];
+
+always @(posedge clk_sys) begin
+    dlclk_d <= video_dlclk;
+    if (!sys_rst_n || loading) begin
+        vclr_cnt <= 16'd0;        // rerun the clear after any reload
+        dlclk_d  <= 1'b0;
+    end else if (!vclr_cnt[15] && dlclk_d && !video_dlclk) begin
+        // One word per memory cycle. dlclk falls exactly once per four-phase
+        // cycle (pce_slots emits dl = 1,0,0,1), so the address is stable
+        // across the whole cycle including the VDP slot memory_ctrl serves.
+        vclr_cnt <= vclr_cnt + 1'b1;
+    end
+end
+
+// The core stays in reset until the ROM is loaded AND VRAM is zeroed, so the
+// CPU can never observe the garbage this exists to remove.
+wire reset_n    = sys_rst_n & ~loading & ~vram_clearing;
+wire core_reset = ~reset_n;
+wire cold_reset = ~reset_n;
+
+// ---------------------------------------------------------------------------
+wire o_rom_rd;
+wire [21:0] o_rom_a;
+wire o_rom_clken;
+wire [10:0] o_brm_a;
+wire [7:0] o_brm_di;
+wire o_brm_we;
+wire [15:0] o_vram0_a;
+wire [15:0] o_vram0_do;
+wire o_vram0_rd;
+wire o_vram0_we;
+wire [15:0] o_vram1_a;
+wire [15:0] o_vram1_do;
+wire o_vram1_rd;
+wire o_vram1_we;
+wire o_gg_avail;
+wire [1:0] o_joy_out;
+wire [21:0] o_ext_ram_a;
+wire [7:0] o_ext_ram_do;
+wire o_ext_ram_ce;
+wire o_ext_ram_rd;
+wire o_ext_ram_wr;
+wire [16:0] o_adram_a;
+wire [3:0] o_adram_di;
+wire o_adram_we;
+wire o_adram_rd;
+wire [95:0] o_cd_comm;
+wire o_cd_comm_send;
+wire [79:0] o_cd_dout;
+wire o_cd_dout_send;
+wire o_cd_reset;
+wire o_cd_data_end;
+wire o_cd_fifo_halffull;
+wire [15:0] o_cdda_sl;
+wire [15:0] o_cdda_sr;
+wire [15:0] o_adpcm_s;
+wire [15:0] o_psg_sl;
+wire [15:0] o_psg_sr;
+wire [1:0] o_video_dcc;
+wire [2:0] o_video_r;
+wire [2:0] o_video_g;
+wire [2:0] o_video_b;
+wire o_video_bw;
+wire o_video_ce;
+wire o_video_ce_fs;
+wire o_video_vs;
+wire o_video_hs;
+wire o_video_hbl;
+wire o_video_vbl;
+
+// VDC vblank-interrupt diagnostic. Declared here because the instantiation
+// below references them; the LED mapping and the truth table they decide are
+// documented at the led[] assignments.
+wire o_guard_hit;
+wire o_vdisp_fell;
+wire o_dck_seen;
+wire o_any_reg_wr, o_cr_written, o_ie_vc_set;
+wire [4:0] o_max_ar;
+wire o_vdc_irq_n;
+wire o_vce_wr, o_vdc_wr;
+wire o_vram_write_raw, o_vram_a15;
+wire o_vdisp, o_cpuwr_pend, o_slot_cpu;
+wire o_cr_ie_vc, o_irq_vbl;
+wire o_cr_ie_rc, o_irq_rcr, o_irq_any;
+wire o_ram_we, o_ram_sel, o_any_wr;
+wire [7:0] o_ram_do;
+wire [4:0] o_ar;
+wire [1:0] o_vdc_wr_a;
+wire [7:0] o_cpu_do;
+
+pce_top pce (
+.RESET            (core_reset),
+    .COLD_RESET       (cold_reset),
+    .CLK              (clk_sys),
+    .ROM_RD           (o_rom_rd),
+    .ROM_RDY          (rom_rdy),   // low stalls the CPU while a byte is fetched
+    .ROM_A            (o_rom_a),
+    .ROM_DO           (rom_do),
+    // 0x04 selects 256 KB, and the core uses it to MIRROR the HuCard across
+    // the CPU's 2 MB space -- see pce_top_extram.vhd's `rom_sz` decode. An
+    // earlier comment here claimed this port was unused; that was wrong, the
+    // usage is lowercase and a case-sensitive grep missed it.
+    //
+    // The reason given here before was WRONG: it claimed the reset vector
+    // sits at the top of the 2 MB space and that mirroring is what makes the
+    // first fetch land inside the ROM. It is not. At reset the HuC6280 sets
+    // MPR7 = $00, so logical $E000-$FFFF maps to physical $000000-$001FFF and
+    // the vector is read from $001FFE -- inside a 256 KB image with or without
+    // mirroring. R-Type II confirms it: 0x1FFE holds 27 e1, i.e. $E127.
+    //
+    // Mirroring still matters, just later: once the game reprograms its MPRs
+    // it can address banks beyond the image, and rom_sz decides what those
+    // read back as.
+    .ROM_SZ           (8'd4),
+    .ROM_POP          (1'd0),
+    .ROM_CLKEN        (o_rom_clken),
+    .BRM_A            (o_brm_a),
+    .BRM_DI           (o_brm_di),
+    .BRM_DO           (8'd0),
+    .BRM_WE           (o_brm_we),
+    .VRAM0_A          (o_vram0_a),
+    .VRAM0_DO         (o_vram0_do),
+    .VRAM0_RD         (o_vram0_rd),
+    .VRAM0_WE         (o_vram0_we),
+    .VRAM0_DI         (vram_dout),
+    .VRAM1_A          (o_vram1_a),
+    .VRAM1_DO         (o_vram1_do),
+    .VRAM1_RD         (o_vram1_rd),
+    .VRAM1_WE         (o_vram1_we),
+    .VRAM1_DI         (16'd0),
+    .GG_EN            (1'd0),
+    .GG_CODE          (129'd0),
+    .GG_RESET         (1'd0),
+    .GG_AVAIL         (o_gg_avail),
+    .SP64             (1'd0),
+    .SGX              (1'd0),
+    .JOY_OUT          (o_joy_out),
+    .JOY_IN           (4'b1111),
+    .CD_EN            (1'd0),
+    .EXT_RAM_A        (o_ext_ram_a),
+    .EXT_RAM_DO       (o_ext_ram_do),
+    .EXT_RAM_DI       (8'd0),
+    .EXT_RAM_CE       (o_ext_ram_ce),
+    .EXT_RAM_RD       (o_ext_ram_rd),
+    .EXT_RAM_WR       (o_ext_ram_wr),
+    .AC_EN            (1'd0),
+    .ADRAM_A          (o_adram_a),
+    .ADRAM_DI         (o_adram_di),
+    .ADRAM_DO         (4'd0),
+    .ADRAM_WE         (o_adram_we),
+    .ADRAM_RD         (o_adram_rd),
+    .CD_STAT          (8'd0),
+    .CD_MSG           (8'd0),
+    .CD_STAT_GET      (1'd0),
+    .CD_COMM          (o_cd_comm),
+    .CD_COMM_SEND     (o_cd_comm_send),
+    .CD_DOUT_REQ      (1'd0),
+    .CD_DOUT          (o_cd_dout),
+    .CD_DOUT_SEND     (o_cd_dout_send),
+    .CD_REGION        (1'd0),
+    .CD_RESET         (o_cd_reset),
+    .CD_DATA          (8'd0),
+    .CD_WR            (1'd0),
+    .CD_DATA_END      (o_cd_data_end),
+    .CD_DM            (1'd0),
+    .CD_FIFO_HALFFULL (o_cd_fifo_halffull),
+    .CDDA_SL          (o_cdda_sl),
+    .CDDA_SR          (o_cdda_sr),
+    .ADPCM_S          (o_adpcm_s),
+    .PSG_SL           (o_psg_sl),
+    .PSG_SR           (o_psg_sr),
+    .BG_EN            (1'b1),
+    .SPR_EN           (1'b1),
+    .GRID_EN          (2'd0),
+    .CPU_PAUSE_EN     (1'd0),
+    .BORDER_EN        (1'd0),
+    .ReducedVBL       (1'd0),
+    .VIDEO_DCC        (o_video_dcc),
+    .VIDEO_R          (o_video_r),
+    .VIDEO_G          (o_video_g),
+    .VIDEO_B          (o_video_b),
+    .VIDEO_BW         (o_video_bw),
+    .VIDEO_CE         (o_video_ce),
+    .VIDEO_CE_FS      (o_video_ce_fs),
+    .VIDEO_VS         (o_video_vs),
+    .VIDEO_HS         (o_video_hs),
+    .VIDEO_HBL        (o_video_hbl),
+    .VIDEO_VBL        (o_video_vbl),
+    .GUARD_HIT        (o_guard_hit),
+    .VDISP_FELL       (o_vdisp_fell),
+    .DCK_SEEN         (o_dck_seen),
+    .ANY_REG_WR       (o_any_reg_wr),
+    .CR_WRITTEN       (o_cr_written),
+    .IE_VC_SET        (o_ie_vc_set),
+    .MAX_AR           (o_max_ar)
+);
+
+// ---------------------------------------------------------------------------
+// memory: VRAM in SDRAM
+//
+// pce_slots generates the four-phase cycle memory_ctrl keys off, restarted on
+// every VIDEO_CE so the access lands while the VDC's combinational address is
+// valid. See pce_slots.v -- that alignment is the first thing to suspect if
+// graphics come out nearly right.
+
+pce_slots slots (
+    .clk_sys     (clk_sys),
+    .reset       (~sys_rst_n),      // NOT reset_n -- see the reset comment
+    .video_ce    (o_video_ce),
+    .video_dhclk (video_dhclk),
+    .video_dlclk (video_dlclk)
+);
+
+// VRAM: BLOCK RAM OR SDRAM
+// ------------------------
+// **VRAM_BRAM = 1 puts VRAM in block RAM, the way MiSTer does.**
+//
+// This does not fix the VDP path through memory_ctrl -- it DELETES it, and
+// with it a whole class of bug that consumed 2026-08-25:
+//
+//   * the phase alignment between pce_slots and the VDC
+//   * VDP write capture -- the VDC drives RAM_WE combinationally for one dot
+//     period and an aligned memory cycle has to catch that transient
+//   * dot-clock fragility: which (dhclk,dlclk) corners exist depends on a dot
+//     clock the GAME changes at runtime, and logic keyed to a corner that
+//     stops occurring simply stops working
+//
+// It is also the VDC's native timing. huc6270 has no ack, no busy and no wait
+// -- it was adapted by MiSTer to talk to fixed-latency block RAM, which is
+// exactly what this is. Driving it from o_vram0_* directly is right here:
+// the registered vram_addr_r below existed only because the path ended at
+// memory_ctrl's SdrAdr registers on clk_ram with 11.57 ns for a deep
+// combinational mux. A block RAM on clk_sys gives the full 23 ns, as MiSTer's
+// does.
+//
+// **BUDGET IS THE RISK.** 32K x 16 = 512 Kbit needs 32 of the GW2AR-18C's 46
+// blocks, plus ~8 for the PSG volume table, 1 for the palette and ~2 for
+// pce_video's line buffers: about 43 of 46. If synthesis will not fit it, set
+// VRAM_BRAM to 0 and everything reverts to the SDRAM path unchanged.
+// **0 again: work RAM needs the blocks more than VRAM does.**
+//
+// VRAM in block RAM cost 32 of 46 blocks and took the design to 46/46 with
+// nothing spare -- and it was argued from a false premise anyway. The VDC was
+// never attempting VRAM writes, because the CPU was executing garbage for want
+// of a working stack.
+//
+// Work RAM is only 4 blocks and is not optional: the stack and zero page both
+// live in it. VRAM goes back through memory_ctrl, whose VDP path was never
+// actually shown to be broken -- nothing ever asked it to write.
+// **1: make power-up state deterministic.**
+//
+// A different argument from the timing one, and a better one.
+//
+// SDRAM contains random garbage at power-up. VRAM lives there, and the VDC
+// reads it continuously -- so if the game reads VRAM back, it sees different
+// data on every boot and can take different paths. **That is the only
+// genuinely random thing left in the machine**, and boot-to-boot variation is
+// the symptom we cannot explain.
+//
+// Block RAM powers up **zeroed and identical every time**. MiSTer has never
+// had this problem because its VRAM is block RAM -- which is also rule
+// minus-one question 2: match the known-good implementation.
+//
+// Ruled out as the cause of the variation: clock rate (uniform, cannot vary
+// between boots), timing margin (2% and 10.8% behave the same), refresh,
+// power, the loader, work RAM, and ROM corruption.
+//
+// **Cost:** VRAM in block RAM previously gave 43.5 MHz against a 43.2
+// constraint. That was measured with seventeen debug ports competing for
+// placement, all now removed, so it should do better. If margin collapses
+// again, that is the trade -- determinism bought with headroom.
+//
+// It fits: proven by build, 46/46, not by my arithmetic, which has been wrong
+// five times.
+//
+// **BACK TO 0, AND THE EXPERIMENT WAS VOID.** It fits, but it does not TIME.
+// The build (bc849e1) came out at 41.966 MHz against the 43.2 MHz constraint
+// -- a real -2.9% failure with ELEVEN same-domain setup violations, up from
+// one, every single path sourced at CPU/CORE/MCODE and fanning out to VDC
+// register clock-enables.
+//
+// That is the CPU-to-VDC write path: the exact mechanism the experiment was
+// meant to test. So a hardware reading off that build could not have told
+// "block RAM removed the randomness" apart from "eleven new failing paths
+// added fresh randomness" -- and the second is at least as likely. Confound,
+// not a result. The PC correctly declined to flash it.
+//
+// It is also NOT strippable this time. The previous violation came from our
+// own debug ports and vanished when they went. This one comes from BSRAM at
+// 46/46 with zero spare, leaving placement no room to route the write path.
+// Architectural, so there is no cheap fix to reach for.
+//
+// Determinism is still worth having, but it has to be bought some other way --
+// zeroing VRAM in SDRAM from the loader costs no block RAM and no timing. That
+// is a CHANGE though, and the diagnostic below is a MEASUREMENT. Measure
+// first: find out where the interrupt dies before altering anything else.
+localparam VRAM_BRAM = 0;
+
+wire [15:0] vram_dout;
+wire [15:0] vram_dout_sdram;
+
+// Kept for the VRAM_BRAM = 0 path. See the note above on why registering was
+// necessary there and is not here.
+reg [14:0] vram_addr_r;
+reg [15:0] vram_din_r;
+reg        vram_we_r;
+always @(posedge clk_sys) begin
+    vram_addr_r <= o_vram0_a[14:0];
+    vram_din_r  <= o_vram0_do;
+    vram_we_r   <= o_vram0_we;
+end
+
+generate
+if (VRAM_BRAM) begin : g_vram_bram
+    // 32768 x 16. Uninitialised, exactly like real hardware at power-up --
+    // every game clears VRAM before using it.
+    (* syn_ramstyle = "block_ram" *)
+    reg [15:0] vram_mem [0:32767];
+    reg [15:0] vram_q;
+    always @(posedge clk_sys) begin
+        if (o_vram0_we) vram_mem[o_vram0_a[14:0]] <= o_vram0_do;
+        vram_q <= vram_mem[o_vram0_a[14:0]];
+    end
+    assign vram_dout = vram_q;
+end else begin : g_vram_sdram
+    assign vram_dout = vram_dout_sdram;
+end
+endgenerate
+
+wire [7:0]  ram_dout;
+wire        ram_busy;
+wire [22:0] ram_addr;
+wire [7:0]  ram_din;
+wire        ram_req, ram_write;
+wire [7:0]  rom_do;
+wire        rom_hit;
+wire        rom_rdy, loading, rom_ok, sdram_ok;
+
+// The loader owns memory_ctrl's CPU port: first to copy the HuCard from flash
+// into SDRAM, then to serve the CPU's fetches from it. Serial rather than
+// arbitrated -- the two phases never overlap, so there is no arbiter to get
+// wrong. `loading` holds the core in reset until the ROM is there.
+rom_loader #(.DUMMY_READ(1)) loader (
+    .clk        (clk_sys),
+    .rstn       (rst_cnt[17]),
+    .mem_ready  (mem_ready),
+    .ram_dout_w (ram_dout_w),
+    .mspi_sclk  (mspi_sclk),
+    .mspi_cs    (mspi_cs),
+    .mspi_mosi  (mspi_mosi),
+    .mspi_miso  (mspi_miso),
+    .ram_addr   (ram_addr),
+    .ram_din    (ram_din),
+    .ram_req    (ram_req),
+    .ram_write  (ram_write),
+    .ram_dout   (ram_dout),
+    .ram_busy   (ram_busy),
+    .rom_a      (o_rom_a),
+    .rom_rd     (o_rom_rd),
+    .rom_clken  (o_rom_clken),
+    .rom_do     (rom_do),
+    .rom_hit    (rom_hit),
+    .rom_rdy    (rom_rdy),
+    .loading    (loading),
+    .rom_ok     (rom_ok),
+    .sdram_ok   (sdram_ok)
+);
+
+// ---------------------------------------------------------------------------
+// SDRAM refresh. **This was tied to 1'b1, which disabled refresh entirely.**
+//
+// memory_ctrl only issues an auto-refresh when bus_rfsh_n is LOW:
+//
+//     else if( bus_rfsh_n == 0 && video_dlclk == 1 && vram_write == 0 )
+//         SdrSta <= 3'b010;   //-- refresh
+//
+// In MSXHeroTN that pin came straight from the Z80's RFSH_N, which pulses low
+// once per M1 cycle -- its own comment counts ">100k ciclos RFSH del Z80 por
+// frame". The controller never had a refresh timer of its own; it piggybacked
+// on the CPU. The HuC6280 has no equivalent signal, so tying it high looked
+// harmless and silently switched refresh off for good.
+//
+// Why VRAM survived that and the ROM did not: the VDC reads VRAM continuously,
+// and every row activation refreshes that row as a side effect. Phase 1.2 and
+// 1.3 therefore looked fine. The HuCard is written once into bank 0 and then
+// left alone, so nothing kept it alive -- and address 0 is written FIRST and
+// verified LAST, sitting untouched for the whole ~48 ms copy. That is the one
+// byte most likely to have decayed, which is why the read-back never passed.
+//
+// So: one refresh per 7.8 us is required (8192 rows / 64 ms). The window is
+// 8 cycles wide -- 185 ns, four phases -- so at least one video_dlclk==1 slot
+// always falls inside it, and it opens every 128 cycles (2.96 us). Even if
+// only a single refresh lands per window that is 2.6x the requirement, and the
+// cost is under 2% of the VDP's slots.
+// **RATE DOUBLED, 2026-08-26.** Was a 7-bit counter: an 8-cycle window every
+// 128 cycles (2.96 us). That assumed every window produces a refresh, but
+// memory_ctrl only refreshes when it can steal a VDP slot:
+//
+//     else if( bus_rfsh_n == 0 && video_dlclk == 1 && vram_write == 0 )
+//
+// so any window overlapping a VDP write is skipped. With VRAM back in SDRAM
+// and the VDC now genuinely writing, skipped windows are no longer rare.
+//
+// And the ROM lives in this same SDRAM, verified ONCE at load and never again.
+// If refresh falls short it decays afterwards -- which is exactly what
+// `rom_mismatch` firing on some boots and not others looks like.
+//
+// 6 bits: an 8-cycle window every 64 cycles (1.48 us), so roughly 5x the
+// 7.8 us requirement even if most windows are lost. Costs about 3% of VDP
+// slots, which is cheap against a ROM that rots.
+// **REVERTED to 7 bits.** Doubling the rate did not stop the ROM corruption
+// and cost 8% of timing margin -- clk_sys Fmax fell from 47.237 MHz to 43.658
+// against a 43.2 constraint. Two changes at once, and one undid the other.
+reg [6:0] rfsh_cnt = 0;
+always @(posedge clk_sys) rfsh_cnt <= rfsh_cnt + 1'b1;
+wire rfsh_n = |rfsh_cnt[6:3];
+
+pce_sdram_ctrl memory (
+    .clk_27m      (clk_sys),      // the sequencer is phase-driven, not
+    .clk_108m     (clk_ram),      // ratio-driven -- see docs/INTEGRATION.md
+    .clk_sdram    (clk_ram_sdram),// the CHIP's clock: 270 deg shifted
+    .bus_reset_n  (sys_rst_n),   // NOT reset_n -- see the reset comment
+    .video_dhclk  (video_dhclk),
+    .video_dlclk  (video_dlclk),
+
+    // CPU/ROM port, driven by rom_loader
+    .ram_din      (ram_din),
+    .ram_req      (ram_req),
+    .ram_write    (ram_write),
+    .ram_addr     (ram_addr),
+    .bus_rfsh_n   (rfsh_n),   // NOT 1'b1 -- see above
+    .mem_ready    (mem_ready),
+    .ram_dout_w   (ram_dout_w),
+    .ram_dout     (ram_dout),
+    .ram_busy     (ram_busy),
+
+    // VRAM port, from REGISTERED copies -- see the always block above.
+    // With VRAM in block RAM the VDP port is unused. Writes are held off so
+    // the controller never issues a VDP access; its slots simply go idle.
+    .vram_din     (vram_clearing ? 16'd0 : vram_din_r),
+    .vram_write   (vram_clearing ? 1'b1
+                                 : (VRAM_BRAM ? 1'b0 : vram_we_r)),
+    .vram_addr    (vram_clearing ? {2'b00, vclr_cnt[14:0]}
+                                 : {2'b00, vram_addr_r}),
+    .vram_dout    (vram_dout_sdram),
+
+    // **The addition.** Assert the chipset port only when the VDC is really
+    // asking, so idle slots fall through to the CPU. During the VRAM clear
+    // we are driving the writes ourselves, so no read is wanted.
+    .vram_rd      (vram_clearing ? 1'b0 : o_vram0_rd),
+
+    .O_sdram_clk  (O_sdram_clk),
+    .O_sdram_cke  (O_sdram_cke),
+    .O_sdram_cs_n (O_sdram_cs_n),
+    .O_sdram_cas_n(O_sdram_cas_n),
+    .O_sdram_ras_n(O_sdram_ras_n),
+    .O_sdram_wen_n(O_sdram_wen_n),
+    .IO_sdram_dq  (IO_sdram_dq),
+    .O_sdram_addr (O_sdram_addr),
+    .O_sdram_ba   (O_sdram_ba),
+    .O_sdram_dqm  (O_sdram_dqm)
+);
+
+// ---------------------------------------------------------------------------
+// video path
+wire [9:0]  cx, cy;
+wire [9:0]  frame_width, frame_height, screen_width, screen_height;
+wire [9:0]  tmds_internal [2:0];
+wire [23:0] rgb;
+wire        hdmi_resync;
+
+pce_video video (
+    .clk_sys     (clk_sys),
+    .video_ce    (o_video_ce),
+    .video_r     (o_video_r),
+    .video_g     (o_video_g),
+    .video_b     (o_video_b),
+    .video_hbl   (o_video_hbl),
+    .video_vbl   (o_video_vbl),
+
+    .clk_pixel   (clk_pixel),
+    .cx          (cx),
+    .cy          (cy),
+    .rgb         (rgb),
+    .hdmi_resync (hdmi_resync)
+);
+
+// Power-on reset for the display side, plus the per-frame resync pulse that
+// keeps the HDMI timing generator aligned to the PC Engine's.
+// Same reasoning as rst_cnt above: not gated on pll_locked, because clk_pixel
+// is the crystal and clk_pixel_x5 comes from the HDMI PLL, so a glitching lock
+// output can only cause spurious resets, never prevent a real one.
+reg [7:0] vrst_cnt = 0;
+always @(posedge clk_pixel) begin
+    if (!vrst_cnt[7]) vrst_cnt <= vrst_cnt + 1'b1;
+end
+wire hdmi_reset = ~vrst_cnt[7] | hdmi_resync;
+
+// RESET SYNCHRONISER for the serialiser. **This is the recovery violation the
+// timing report has been naming all along:**
+//
+//     vrst_cnt_7 -> serialiser recovery
+//
+// `vrst_cnt` is clocked by clk_pixel (27 MHz); the serialiser's reset is used
+// in the clk_pixel_x5 domain (135 MHz). Feeding it across directly means the
+// release edge lands wherever it lands relative to the fast clock -- so the
+// flop can go metastable, and **different flops can leave reset in different
+// cycles.**
+//
+// That is precisely the mechanism behind what the board does: the same
+// bitstream, repowered, behaves differently each time -- including the ROM
+// cache returning a correct byte on one boot and a corrupt one on the next.
+//
+// Two flops in the destination domain fix it. The assert edge is still
+// immediate; only the RELEASE is synchronised, which is the edge recovery
+// timing is about.
+//
+// Marked so the tool does not merge or retime them.
+(* syn_preserve = 1 *) reg vrst_sync1 = 1'b0;
+(* syn_preserve = 1 *) reg vrst_sync2 = 1'b0;
+always @(posedge clk_pixel_x5) begin
+    vrst_sync1 <= vrst_cnt[7];
+    vrst_sync2 <= vrst_sync1;
+end
+wire ser_reset = ~vrst_sync2;
+
+wire [15:0] audio_sample_word [1:0];
+assign audio_sample_word[0] = 16'd0;
+assign audio_sample_word[1] = 16'd0;
+
+hdmi #(
+    .VIDEO_ID_CODE (2),
+    .DVI_OUTPUT    (1),
+    .VIDEO_REFRESH_RATE (59.94),
+    .IT_CONTENT    (1),
+    .AUDIO_RATE    (48000),
+    .AUDIO_BIT_WIDTH (16),
+    .START_X       (0),
+    .START_Y       (0)
+) hdmi_inst (
+    .clk_pixel_x5      (clk_pixel_x5),
+    .clk_pixel         (clk_pixel),
+    .clk_audio         (1'b0),
+    .reset             (hdmi_reset),
+    .rgb               (rgb),
+    .audio_sample_word (audio_sample_word),
+    .aspect_16_9       (1'b0),
+    .cx                (cx),
+    .cy                (cy),
+    .frame_width       (frame_width),
+    .frame_height      (frame_height),
+    .screen_width      (screen_width),
+    .screen_height     (screen_height),
+    .tmds_internal     (tmds_internal)
+);
+
+wire [2:0] tmds;
+serializer #(.NUM_CHANNELS(3), .VIDEO_RATE(0)) serializer_inst (
+    .clk_pixel     (clk_pixel),
+    .clk_pixel_x5  (clk_pixel_x5),
+    .reset         (ser_reset),
+    .tmds_internal (tmds_internal),
+    .tmds          (tmds),
+    .tmds_clock    ()
+);
+
+ELVDS_OBUF tmds_bufds [3:0] (
+    .I  ({clk_pixel, tmds}),
+    .O  ({tmds_clk_p, tmds_data_p}),
+    .OB ({tmds_clk_n, tmds_data_n})
+);
+
+// ---------------------------------------------------------------------------
+// LEDs. **Note the ordering**: led[0] is the pin FURTHEST from the USB-C
+// connector, and led[5] the nearest. Counting from the USB-C end -- which is
+// how the board is actually read -- the index runs backwards. Established on
+// CoreSwitch and got written down wrongly here first time.
+//
+//   from USB-C | signal | meaning
+//   -----------|--------|--------------------------------------------------
+//        0     | led[5] | loading the ROM from flash (should go out)
+//        1     | led[4] | flash read good (STICKY -- survives restarts)
+//        2     | led[3] | out of reset
+//        3     | led[2] | SDRAM kept the ROM (STICKY -- survives restarts)
+//        4     | led[1] | CPU FETCH ACTIVITY -- blinking = executing, steady = frozen.
+//              |        | A level, not a toggle: readable without catching a blink.
+//        5     | led[0] | HEARTBEAT ~1.3 Hz -- steady means the FPGA never restarts, ~60 Hz
+//
+// So the two that should be seen blinking are the two FURTHEST from USB-C.
+// led[1] is the meaningful one: led[0] only says the display is running,
+// led[1] says the PC Engine is.
+reg hdmi_tick = 0, vs_d = 0;
+wire vsync = (cy == 10'd0) && (cx == 10'd0);
+always @(posedge clk_pixel) begin
+    vs_d <= vsync;
+    if (vsync && !vs_d) hdmi_tick <= ~hdmi_tick;
+end
+
+reg src_tick = 0, svbl_d = 0;
+always @(posedge clk_sys) begin
+    if (o_video_vbl && !svbl_d) src_tick <= ~src_tick;
+end
+
+// The resync is disabled (see pce_video.v's RESYNC parameter -- enabling it
+// held the HDMI generator in reset and blanked the screen). So this LED now
+// reports something useful instead: the source frame rate, divided by 16 so a
+// 60 Hz source blinks at a countable ~4 Hz. If it is much faster or slower
+// than the HDMI tick, the VDC is not running at 60 Hz -- which is exactly why
+// the resync could not be used.
+reg [3:0] src_div = 0;
+always @(posedge clk_sys) begin
+    svbl_d <= o_video_vbl;
+    if (o_video_vbl && !svbl_d) src_div <= src_div + 1'b1;
+end
+
+// ---------------------------------------------------------------------------
+// Sticky progress, and a reload counter.
+//
+// The loader turned out to be LOOPING -- copying, verifying, then starting
+// again -- which made the LEDs unreadable: they showed instantaneous state, so
+// `loading` and `sdram_ok` appeared lit at the same time even though they are
+// set in the same line of code.
+//
+// These registers have NO reset, so they survive whatever is restarting the
+// loader and report the furthest point ever reached rather than where it
+// happens to be. `reloads` counts restarts directly, which is the measurement
+// that was missing.
+reg sticky_rom_ok   = 0;
+reg sticky_sdram_ok = 0;
+reg sticky_loaded   = 0;
+reg sticky_mem_rdy  = 0;
+reg loading_d       = 0;
+reg [3:0] reloads   = 0;
+
+always @(posedge clk_sys) begin
+    loading_d <= loading;
+    if (rom_ok)             sticky_rom_ok   <= 1'b1;
+    if (sdram_ok)           sticky_sdram_ok <= 1'b1;
+    if (!loading)           sticky_loaded   <= 1'b1;
+    if (mem_ready)          sticky_mem_rdy  <= 1'b1;
+    if (loading & ~loading_d) reloads <= reloads + 1'b1;   // a restart
+end
+
+// A heartbeat that NOTHING in this design can reset or stall.
+//
+// After the PLL-lock fix, rst_cnt is a free-running counter with no reset: it
+// counts once to its limit and latches high forever. Nothing in the logic can
+// pull it back down. Yet `loading` still cycles, and `loading` only returns
+// high in rom_loader's reset branch.
+//
+// The remaining explanation is that the FPGA itself is reconfiguring rather
+// than the logic resetting -- which would reinitialise every register,
+// including the sticky bits and rst_cnt, and would look exactly like this.
+//
+// This counter starts at power-up and is never cleared, so bit 24 gives a
+// steady ~1.3 Hz at 43.2 MHz. **Steady blink = the FPGA is running
+// continuously and the fault is in the logic. Stuttering or irregular = the
+// FPGA is restarting**, and nothing in the RTL can fix that.
+reg [24:0] heartbeat = 0;
+always @(posedge clk_sys) heartbeat <= heartbeat + 1'b1;
+
+// **MINIMAL BUILD. Almost no instrumentation.**
+//
+// The previous build failed timing at 42.789 MHz against a 43.2 constraint,
+// with the violation landing on CPU/CORE/MCODE -> VDC0/CPUWR_PEND -- the exact
+// CPU-to-VDC write path under investigation. Earlier builds ran at 47.2 MHz.
+// Seventeen-plus debug ports threaded through huc6270 and pce_top are the main
+// thing added since, so the instrumentation is a candidate for having caused
+// the violation it was measuring.
+//
+// So: every DBG port removed, and two LEDs kept.
+//
+//   6th (led[0])  heartbeat -- the build is alive and is this one
+//   4th (led[2])  VRAM written -- the game got as far as drawing
+//
+// **The screen is the real measurement.** This build exists to answer one
+// question: does the machine work when we are not perturbing it?
+
+// ---------------------------------------------------------------------------
+// RESET VECTOR CHECK
+//
+// MAX_AR reads $13 -- a COMPLETE VDC init -- on about 30% of boots, and 0 on
+// the rest. Not partial corruption: the CPU either runs the whole
+// initialisation or never writes one register. An all-or-nothing fork that
+// early points at the first fetches after reset.
+//
+// At reset the HuC6280 sets MPR7 = $00, so logical $E000-$FFFF maps to
+// physical $000000-$001FFF and the reset vector is read from $001FFE/$001FFF.
+// R-Type II holds 27 e1 there, i.e. $E127. If those bytes come back wrong the
+// CPU starts executing somewhere arbitrary, which is exactly a 70/30 fork.
+//
+// This watches the CPU's OWN fetches rather than the ROM in memory: if the
+// image is intact but the fetch path serves the wrong byte at reset -- a race
+// between reset release and the loader's line cache -- a memory checksum would
+// read clean and miss it entirely.
+reg vec_lo_seen = 0, vec_hi_seen = 0;
+reg vec_lo_bad  = 0, vec_hi_bad  = 0;
+always @(posedge clk_sys) begin
+    if (!loading && rom_rdy && o_rom_rd) begin
+        if (o_rom_a[21:0] == 22'h001FFE) begin
+            vec_lo_seen <= 1'b1;
+            if (rom_do != 8'h27) vec_lo_bad <= 1'b1;
+        end
+        if (o_rom_a[21:0] == 22'h001FFF) begin
+            vec_hi_seen <= 1'b1;
+            if (rom_do != 8'hE1) vec_hi_bad <= 1'b1;
+        end
+    end
+end
+
+// Did the loader run more than once? sys_rst_n latches high and never clears,
+// so a second load means the FPGA reconfigured -- which would also explain a
+// MAX_AR bit appearing to blink, since MAX_AR is a running maximum that no
+// logic reset can clear.
+reg ldr_done = 0, ldr_again = 0;
+always @(posedge clk_sys) begin
+    if (!loading) ldr_done <= 1'b1;
+    else if (ldr_done) ldr_again <= 1'b1;
+end
+
+// Full VDC init on THIS boot -- correlates the diagnosis with the outcome on
+// the same power-up instead of across different ones.
+wire full_init = (o_max_ar == 5'h13);
+
+assign led[0] = ~heartbeat[24];
+// his LED 5 -- SELF-CHECK: did the CPU fetch the reset vector at all?
+assign led[1] = ~(vec_lo_seen & vec_hi_seen);
+// **Count VRAM writes, do not just latch one.**
+//
+// `vram_written` is sticky, so it lights on a SINGLE write -- indistinguishable
+// from the game filling video memory. Hardware shows it lit on boots with no
+// lines on screen, which is exactly what one stray write looks like.
+//
+// Lines need a flood: clearing VRAM alone is thousands of writes. So show a
+// high bit of a counter instead. It stays dark for a handful of writes and
+// only lights once the game is genuinely filling memory.
+//
+// 2^12 = 4096 writes before it lights. A VRAM clear passes that easily; a few
+// scattered writes never will.
+reg [12:0] vram_wr_cnt = 0;
+always @(posedge clk_sys)
+    if (!loading && o_vram0_we && !vram_wr_cnt[12]) vram_wr_cnt <= vram_wr_cnt + 1'b1;
+assign led[2] = ~vec_lo_bad;   // his LED 4: low byte wrong
+// The "can the CPU address above 256 KB?" question is answered in the source,
+// not by an LED: pce_top masks it by construction --
+//
+//     ROM_A <= "0000"&CPU_A(17 downto 0) when rom_sz = X"04"   -- 256K
+//
+// The top four bits are hardwired zero, so rom_a[21:18] can never be non-zero
+// and a check on it would be a constant, not a measurement. Removed rather
+// than left dark, because an LED that cannot light looks like a passing test.
+// ---------------------------------------------------------------------------
+// The vblank-interrupt diagnostic. See huc6270.vhd's port list for the full
+// truth table; in short, with led[3] = guard reached and led[4] = VDISP fell:
+//
+//   led[3] dark              -> TILE_CNT never reaches HDS_END_POS - 2.
+//                               Horizontal timing: HSYNC_F resets TILE_CNT
+//                               unconditionally, so the compare can miss on
+//                               every line of every frame.
+//   led[3] lit, led[4] dark  -> guard reachable, vertical timing dead.
+//   both lit                 -> timing is fine and CR_IE_VC was never set:
+//                               the game never enabled the interrupt, which
+//                               points back at the boot-path/VRAM theory.
+//
+// Both are sticky, so a single occurrence latches -- these answer "did this
+// EVER happen", which is the question. They are one flop each inside the VDC
+// with fanout one; seventeen wide debug ports once broke timing on this exact
+// path, so the budget here is deliberately tiny.
+assign led[3] = ~vec_hi_bad;   // his LED 3: high byte wrong
+assign led[4] = ~full_init;    // his LED 2: MAX_AR reached $13
+// Self-check: both bits above are sampled inside `if DCK_CE = '1'`. If the dot
+// clock is dead they read dark for a reason that has nothing to do with the
+// guard. led[5] MUST be lit for led[3] and led[4] to mean anything.
+assign led[5] = ~ldr_again;    // his LED 1: loader ran twice
+// LOOPED: lit only if the loader ever restarted after the first load.
+//
+// This was reloads[0], which TOGGLES per reload -- so "loaded once" and
+// "looping fast" both look like a lit LED, and telling them apart by eye is
+// impossible. That is the same trap as phase 0's anchor bits, which toggled
+// at 43 MHz and merely looked dim. A diagnostic that needs the eye to resolve
+// a fast toggle is not a diagnostic.
+//
+
+
+
+// ---------------------------------------------------------------------------
+// IS THE CPU ACTUALLY RUNNING?
+//
+// Every diagnostic so far checks a VALUE -- flash byte, stored byte, init
+// done -- and all of them were already correct while the CPU sat deadlocked on
+// its first read. A value can be right in a machine that is doing nothing.
+// These two measure ACTIVITY instead.
+//
+// The screen supports this reading: side bars mean hbl/vbl are toggling and
+// huc6260 is drawing the border palette, so the video path works. The active
+// area is black because the VDC is rendering an empty VRAM. Nothing has been
+// written to it.
+// DOES THE CPU READ THE RESET VECTOR CORRECTLY?
+//
+// The CPU now fetches continuously (the cache fixed the starvation) but never
+// asserts VRAM0_WE. Fetching without doing anything is what executing GARBAGE
+// looks like -- so the question is whether the bytes it receives are right.
+//
+// The ROM cache is new, untested, and sits directly in the instruction path.
+// It returns a byte selected out of a cached 32-bit word, and if that lane
+// select is wrong every instruction is wrong while fetches continue happily.
+//
+// At reset the HuC6280 sets MPR7 = $00, so logical $E000-$FFFF maps to
+// physical $000000-$001FFF and the reset vector is read from $001FFE. In
+// R-Type II that byte is 0x27 (the vector is 27 e1 -> $E127).
+//
+// This checks the real ROM through the real cache at a known address, so it
+// validates the tag compare, the byte-lane select, and that the CPU is
+// actually reading the vector -- all at once.
+//
+// Lit  -> the cache is correct; the CPU gets right bytes and the fault is
+//         elsewhere.
+// Dark -> the CPU never read $001FFE correctly, and it has been executing
+//         nonsense from its first instruction.
+// DOES pce_top EMIT ANY NON-BLACK PIXEL?
+//
+// Sampled only while the VDC says we are inside the active area, so blanking
+// cannot set it. Lit means the core produces colour and the loss is in
+// pce_video or HDMI; dark means the VDC/VCE outputs black, which points at the
+// palette and the display-enable bits rather than at memory.
+reg core_pixel_nonzero = 0;
+always @(posedge clk_sys)
+    if (!loading && o_video_ce && !o_video_hbl && !o_video_vbl &&
+        {o_video_r, o_video_g, o_video_b} != 9'd0)
+        core_pixel_nonzero <= 1'b1;
+
+// DOES THE VDC EVER RAISE ITS INTERRUPT?
+//
+// The cache is proven correct: the CPU read $001FFE and got 0x27, the real
+// reset vector. So it executes genuine R-Type II code, continuously, and
+// still never writes VRAM. It is stalled somewhere SPECIFIC.
+//
+// A PC Engine game's boot sequence waits for vertical blank before touching
+// video memory -- either polling the VDC status register or waiting on this
+// interrupt. If the VDC never signals VBLANK the game spins forever and never
+// reaches its VRAM setup, which is precisely the observed state.
+//
+// Lit  -> the VDC does interrupt; the stall is elsewhere in the boot code.
+// Dark -> the VDC never interrupts, and the game is waiting for a vertical
+//         blank that never arrives.
+// HOW FAR INTO THE BOOT SEQUENCE DOES THE CPU ACTUALLY GET?
+//
+// The VDC-interrupt check came back dark, but that was a weaker test than I
+// claimed: the VDC does not raise IRQ until the game ENABLES it in the control
+// register, and a game may poll the status register instead. Dark there does
+// not prove the VDC's timing is broken.
+//
+// These are hard checkpoints from the disassembly instead. R-Type II's boot is:
+//
+//     SEI / CSH / CLD / LDA #$FF / TAM #$01 / LDA #$F8 / TAM #$02
+//     LDA #$05 / STA $0400      <-- VCE control register, instruction 6
+//
+// So DBG_VCE_WR must fire almost immediately. If it does not, the CPU is
+// failing within a handful of instructions while still fetching happily --
+// which would mean TAM is mismapping and everything after it runs from the
+// wrong bank.
+// WHY DOES THE VDC NEVER ASSERT ITS VRAM WRITE STROBE?
+//
+// The CPU writes VDC registers (proven) and vram_written -- which watches
+// o_vram0_we at the top, BEFORE memory_ctrl sees it -- stays dark. pce_top has
+//
+//     VRAM0_WE <= VRAM0_WRITE and not VRAM0_ADDR(15);
+//
+// so there are exactly two possibilities, and these separate them.
+//
+//   raw write lit + A15 lit  -> the mask is discarding every write; the VDC's
+//                               address register has a stray high bit
+//   raw write dark           -> the VDC never even attempts a write, and the
+//                               fault is inside huc6270 or in how the CPU's
+//                               data-port writes reach it
+// INSIDE THE VDC. RAM_WE never asserts, and it can only do so when
+// SLOT = CPU and CPUWR_EXEC = '1'. These follow the chain to that point.
+//
+//   vbl_seen        a FALLING EDGE of VDISP -- the VDC entering vertical
+//                   blank. Deliberately not IRQ_VBL: that is gated on the
+//                   game's CR_IE_VC enable bit, so a dark IRQ proves nothing.
+//                   VDISP falls every frame regardless, so this answers "is
+//                   the VDC's vertical timing running at all".
+//   cpuwr_pend_seen the CPU wrote VDC register $02, the VRAM data port. If
+//                   this is dark the CPU never asks for a VRAM write at all.
+//   slot_cpu_seen   the slot machine reaches a CPU slot. If dark, the VDC
+//                   could not service a write even if one were pending.
+// HOW FAR DOES THE GAME'S VDC SETUP GET?
+//
+// Hardware says the VDC is healthy: VDISP falls every frame and the slot
+// machine reaches CPU slots. But the CPU never writes register $02, the VRAM
+// data port. So the game programs SOME registers and never reaches the code
+// that fills video memory.
+//
+// The CPU selects a register by writing $00, then accesses it via $02/$03.
+// These say which it selects and whether it ever drives the data port at all.
+//
+//   ar2_seen   the VRAM data register was ever selected
+//   ar5_seen   the control register was ever selected -- CR holds the vblank
+//              interrupt enable, and without it IRQ_VBL can never fire, so a
+//              game polling the status bit would spin forever
+//   wr_hi_seen a VDC write to $03, the high byte, which is what actually
+//              triggers a VRAM write
+// IS THE CPU'S WRITE DATA REACHING THE VDC AT ALL?
+//
+// Hardware says AR is NEVER 2 and NEVER 5, yet VDC writes definitely happen.
+// The VDC sets its register pointer with
+//
+//     when "00" => AR <= DI(4 downto 0);
+//
+// so if DI arrives as zero, AR can only ever be zero -- and every register
+// write stores zero too. The CPU would appear to program the VDC while
+// configuring nothing, which matches every symptom exactly.
+//
+//   ar_nonzero_seen  AR ever held any non-zero value  -- PROVEN LIT
+//   ar2_seen         AR ever held exactly 2, the VRAM data register. A VRAM
+//                    write needs this specific value when $03 is written;
+//                    non-zero alone could be 5, the control register.
+//   cpuwr_pend_seen  the VDC accepted a VRAM write request, i.e. the write to
+//                    $03 landed WHILE AR was 2. This is the last link before
+//                    CPUWR_EXEC and RAM_WE.
+//
+// Both dark -> the write-data path to the VDC is broken.
+// AR non-zero  -> the pointer works and the game genuinely never selects 2 or 5.
+// SHOW AR ITSELF, ALL FIVE BITS.
+//
+// The game never enables the vblank interrupt, so it is not stalling there.
+// And AR is non-zero but never 2 and never 5 -- which means I have been
+// testing one value per build when I could simply READ THE REGISTER.
+//
+// A sticky bitwise OR of AR says which bits have ever been set, and so which
+// registers the game has ever selected. Five LEDs carry it, with the
+// heartbeat keeping the sixth.
+//
+//     00001  only registers 0 and 1  -- MAWR/MARR, the VRAM address
+//     00011  0..3, so VWR (2) was reached after all
+//     00101  includes 4 or 5, so CR was selected
+//     01011  reaches 8..11, the scroll registers
+//
+// This is worth more than any further single-bit test: it turns "which of my
+// guesses is right" into "what is the machine actually doing".
+// DOES WORK RAM ACTUALLY WORK?
+//
+// It was enabled today and never verified -- the same mistake as this morning,
+// when the ROM path was assumed rather than measured. The stack and zero page
+// both live here, so if reads do not return what was written the CPU executes
+// garbage.
+//
+// And garbage is what the evidence looks like: AR's sticky OR is all ones,
+// which random values produce just as readily as a full register sweep, and
+// the pattern CHANGES BETWEEN BOOTS. A deterministic system does not vary
+// unless something uninitialised or marginal is feeding it.
+//
+//   ram_write_seen    the CPU ever wrote work RAM at all
+//   ram_read_nonzero  a read ever returned a non-zero byte. Block RAM powers up
+//                     zeroed, so this only lights if something written came
+//                     back -- which is the property that matters.
+// WHERE IS THE ROM CORRUPT -- SCATTERED, OR IN ONE PLACE?
+//
+// Power is now eliminated too: same inconsistency on a proper adapter. Every
+// logic hypothesis is eliminated by measurement, and the ROM in SDRAM still
+// returns a wrong byte on some boots and not others.
+//
+// Two spot checks could only say "sometimes wrong". Four addresses spread
+// across the 256 KB image, each on its own LED, say WHERE -- and that
+// distinguishes the two remaining explanations:
+//
+//   scattered across all four -> the SDRAM path or timing. Corruption would
+//                                not respect address ranges.
+//   clustered on one or two   -> the ROM cache's tag logic. A tag compare
+//                                that aliases would corrupt specific lines
+//                                while leaving others perfect.
+//
+// Reference bytes read from the actual image:
+//     $000000 -> 0x62      $010000 -> 0xCE
+//     $001FFE -> 0x27      $020000 -> 0xE0
+//
+// **Every one of these is LIT-MEANS-BAD**, like rom_mismatch before it.
+// WHO IS WRITING OVER THE FIRST 8 KB?
+//
+// Six boots identical: $000000 and $001FFE wrong, $010000 and $020000 correct.
+// Clustered, not scattered -- so something WRITES over the low 8 KB rather
+// than the memory failing to hold it.
+//
+// rom_loader ties ram_write low in S_RUN, so after loading completes the CPU
+// port of memory_ctrl should see ZERO writes. Any write at all is the culprit,
+// and its address names the source.
+//
+//   late_write   a write arrived on the CPU port after loading finished
+//   late_lo      ...and it was below 8 KB, i.e. on top of the ROM
+//
+// Both lit-means-bad. If late_write is dark the writes are not coming through
+// this port at all, and the corruption arrives some other way -- which would
+// point at the VDP port's address mapping instead.
+reg late_write = 0;
+reg late_lo    = 0;
+always @(posedge clk_sys) begin
+    if (!loading && ram_write && ram_req) begin
+        late_write <= 1'b1;
+        if (ram_addr < 23'h002000) late_lo <= 1'b1;
+    end
+end
+
+// HOW MUCH OF THE ROM HAS THE CPU ACTUALLY EXECUTED?
+//
+// With the detector gated properly the ROM reads clean on four boots in five,
+// so it is not systematically corrupt -- the earlier readings were my own
+// instrument. Nothing overwrites it either. The machine underneath is sound.
+//
+// So the open question is the original one: the CPU runs and configures the
+// VDC but never loads graphics. What is not known is whether it is MAKING
+// PROGRESS through the game's code or SPINNING in one place.
+//
+// A sticky OR of rom_a[17:13] answers it: which 8 KB banks of the 256 KB image
+// has the CPU ever fetched from. Five bits, five LEDs.
+//
+//     00001   only the first 8 KB -- stuck in the reset bank, barely running
+//     00011   two banks -- got out of the boot code and no further
+//     11111   ranged across the whole image -- genuinely executing, and the
+//             fault is something it is waiting on rather than where it is
+//
+// Same lesson as reading AR directly: display the value, do not test one guess
+// about it per build.
+// WHERE IS THE CPU RIGHT NOW?
+//
+// The sticky OR proved it ranges over the whole ROM, so it executes properly
+// and is WAITING on something. A sticky bit cannot show where it waits --
+// it accumulates everything the CPU ever touched.
+//
+// This samples the CURRENT fetch bank about twice a second instead. A CPU
+// spinning in a poll loop sits in one bank, so the display holds steady on a
+// single value; a CPU making progress keeps changing it.
+//
+// Read it as a number, 5th LED = bit 0 through 1st LED = bit 4, and tell me
+// whether it is STEADY or CHANGING. Steady is the useful answer: it names the
+// 8 KB bank the wait loop lives in, and the game's code there says what it is
+// polling.
+// WHICH INTERRUPT IS THE GAME WAITING FOR?
+//
+// The boot code spins on LDA $40 / CMP $40 / BEQ with the timer off, so it
+// waits on IRQ1 -- the VDC. IRQ_N is the NOR of six sources and only IRQ_VBL
+// was ever measured, during the period when the CPU ran garbage, so that
+// reading is void.
+//
+//   ie_vc / ie_rc   which enable bit the game actually sets
+//   irq_vbl/irq_rcr which source actually fires
+//   irq_any         ANY VDC source asserted
+//
+// All lit-is-good here. If the game enables one and it never fires, that names
+// the bug precisely.
+// Both halves, because an interrupt working needs both. The VDC must ASSERT,
+// and the CPU must TAKE it -- clear its I flag and vector through $FFF8. The
+// manual (H8-13) puts the IRQ1 vector at physical $001FF8/$001FF9, so a fetch
+// from there is proof the interrupt was actually serviced.
+//
+// Measuring only the VDC side would have meant discovering the other half in a
+// second build.
+// FIRE THE INTERRUPT OURSELVES.
+//
+// The VDC never raises one and the game waits at $0235 forever. VIDEO_VBL
+// from the VCE does work -- it is what draws the border -- so use its rising
+// edge to give the CPU the tap the VDC is withholding.
+//
+// A short pulse, not a level: the CPU takes the interrupt once, runs its
+// service routine, and returns. A held level would re-trigger on return and
+// trap it in the handler.
+//
+// Forced INSIDE the VDC, not on the CPU's IRQ line. Pulling IRQ1_N directly
+// would vector the CPU into its handler, which then reads the VDC status
+// register to learn which interrupt fired, finds no flag set, and returns
+// having done nothing -- the game would keep hanging while the test appeared
+// to work. Setting the flag itself means the status register reports it and a
+// read clears it, exactly as real hardware behaves.
+//
+// It is also gated on CR_IE_VC inside the VDC, so it can only fire an
+// interrupt the game has actually asked for.
+//
+// **This is a test, not a fix.** If the game draws, it confirms the diagnosis
+// and proves everything downstream at the same time.
+// **Held off for ~0.8 s after loading**, so the boot code has time to run
+// before anything is fired at it. The game does SEI as its first instruction
+// so interrupts are masked until it chooses CLI, which should make an early
+// pulse harmless -- but "should" has been carrying too much weight today, and
+// an interrupt landing mid-setup would have us chasing a fault we created.
+//
+// ~0.8 s is generous: the whole boot sequence to the wait loop is
+// milliseconds.
+reg [25:0] boot_dly = 0;
+always @(posedge clk_sys)
+    if (!loading && !boot_dly[25]) boot_dly <= boot_dly + 1'b1;
+
+reg        vbl_d = 0;
+reg [7:0]  irq_hold = 0;
+wire       force_irq = |irq_hold;
+always @(posedge clk_sys) begin
+    vbl_d <= o_video_vbl;
+    if (boot_dly[25] && o_video_vbl && !vbl_d) irq_hold <= 8'd64;
+    else if (|irq_hold)                        irq_hold <= irq_hold - 1'b1;
+end
+
+// Did the CPU take it? The IRQ1 vector is at physical $001FF8/$001FF9.
+// **Verify the instrument before trusting it.** The force is unconditional
+// and fires on every vertical blank, so IRQ_VBL should be seen on 100% of
+// boots. Hardware shows ~50%. Either the force is not firing, or something
+// clears IRQ_VBL before the sticky bit catches it -- and the CPU reading the
+// VDC status register does exactly that.
+//
+// So latch the force itself, and the CPU's IRQ1 input, rather than inferring
+// both from a downstream flag.
+reg force_fired = 0;
+reg irq1_low_seen = 0;
+always @(posedge clk_sys) begin
+    if (force_irq)    force_fired   <= 1'b1;
+    if (!o_vdc_irq_n) irq1_low_seen <= 1'b1;
+end
+
+reg forced_taken = 0;
+always @(posedge clk_sys)
+    if (!loading && o_rom_rd && (o_rom_a == 22'h001FF8 || o_rom_a == 22'h001FF9))
+        forced_taken <= 1'b1;
+
+reg ie_any_s = 0, irq_vbl_s = 0, irq_rcr_s = 0, irq_any_s = 0, vec_taken_s = 0;
+always @(posedge clk_sys) if (!loading) begin
+    if (o_cr_ie_vc | o_cr_ie_rc) ie_any_s <= 1'b1;
+    if (o_irq_vbl)  irq_vbl_s <= 1'b1;
+    if (o_irq_rcr)  irq_rcr_s <= 1'b1;
+    if (o_irq_any)  irq_any_s <= 1'b1;
+    if (o_rom_rd && (o_rom_a == 22'h001FF8 || o_rom_a == 22'h001FF9))
+        vec_taken_s <= 1'b1;
+end
+
+reg [24:0] slow = 0;
+reg [4:0]  bank_now = 0;
+always @(posedge clk_sys) begin
+    slow <= slow + 1'b1;
+    if (slow == 0 && !loading && o_rom_rd) bank_now <= o_rom_a[17:13];
+end
+
+reg [4:0] bank_or = 0;
+always @(posedge clk_sys)
+    if (!loading && o_rom_rd) bank_or <= bank_or | o_rom_a[17:13];
+
+reg mism_00 = 0, mism_1F = 0, mism_10 = 0, mism_20 = 0;
+always @(posedge clk_sys) begin
+    if (!loading && rom_rdy && rom_hit) begin
+        if (o_rom_a == 22'h000000 && rom_do != 8'h62) mism_00 <= 1'b1;
+        if (o_rom_a == 22'h001FFE && rom_do != 8'h27) mism_1F <= 1'b1;
+        if (o_rom_a == 22'h010000 && rom_do != 8'hCE) mism_10 <= 1'b1;
+        if (o_rom_a == 22'h020000 && rom_do != 8'hE0) mism_20 <= 1'b1;
+    end
+end
+
+reg ram_write_seen = 0;
+reg ram_read_nonzero = 0;
+// Does the CPU ever ADDRESS the work RAM page? Needs MPR1 = $F8 from TAM #$02.
+reg ram_sel_seen = 0;
+// Sanity: does the CPU write ANYWHERE? If this is dark, nothing else matters.
+reg any_wr_seen = 0;
+always @(posedge clk_sys) begin
+    if (!loading && o_ram_we)          ram_write_seen   <= 1'b1;
+    if (!loading && o_ram_sel)         ram_sel_seen     <= 1'b1;
+    if (!loading && o_any_wr)          any_wr_seen      <= 1'b1;
+    if (!loading && o_ram_do != 8'd0)  ram_read_nonzero <= 1'b1;
+end
+
+// AR held exactly 2 -- re-checked, since the sticky OR cannot distinguish
+// "selected register 2" from "held a value with bit 1 set".
+reg ar2_exact = 0;
+always @(posedge clk_sys)
+    if (!loading && o_ar == 5'd2) ar2_exact <= 1'b1;
+
+reg [4:0] ar_or = 0;
+always @(posedge clk_sys)
+    if (!loading) ar_or <= ar_or | o_ar;
+
+reg ar_nonzero_seen = 0;
+reg ar2_seen = 0;
+reg cpuwr_pend_seen = 0;
+always @(posedge clk_sys) begin
+    if (!loading && o_ar != 5'd0)  ar_nonzero_seen <= 1'b1;
+    if (!loading && o_ar == 5'd2)  ar2_seen        <= 1'b1;
+    if (!loading && o_cpuwr_pend)  cpuwr_pend_seen <= 1'b1;
+end
+
+reg vbl_seen = 0;
+reg vdisp_d = 0;
+reg slot_cpu_seen = 0;
+always @(posedge clk_sys) begin
+    vdisp_d <= o_vdisp;
+    if (!loading && vdisp_d && !o_vdisp) vbl_seen <= 1'b1;   // falling edge
+    if (!loading && o_slot_cpu)    slot_cpu_seen   <= 1'b1;
+end
+
+reg vram_write_raw_seen = 0;
+reg vram_a15_seen = 0;
+always @(posedge clk_sys) begin
+    if (!loading && o_vram_write_raw) vram_write_raw_seen <= 1'b1;
+    if (!loading && o_vram_a15)       vram_a15_seen       <= 1'b1;
+end
+
+reg vce_written = 0;
+reg vdc_written = 0;
+always @(posedge clk_sys) begin
+    if (!loading && o_vce_wr) vce_written <= 1'b1;
+    if (!loading && o_vdc_wr) vdc_written <= 1'b1;
+end
+
+reg vdc_irq_seen = 0;
+always @(posedge clk_sys)
+    if (!loading && !o_vdc_irq_n) vdc_irq_seen <= 1'b1;
+
+reg reset_vec_ok = 0;
+always @(posedge clk_sys)
+    if (!loading && rom_rdy && o_rom_a == 22'h001FFE && rom_do == 8'h27)
+        reset_vec_ok <= 1'b1;
+
+reg [21:0] fetches = 0;
+reg        vram_written = 0;
+reg [21:0] rom_a_d = 0;
+
+always @(posedge clk_sys) begin
+    rom_a_d <= o_rom_a;
+    // Count address CHANGES, not the level: rom_rd is held across many cycles.
+    if (!loading && o_rom_rd && (o_rom_a != rom_a_d))
+        fetches <= fetches + 1'b1;
+    // The CPU programming video memory is the real proof of life. Anything on
+    // screen has to pass through here first.
+    if (!loading && o_vram0_we)
+        vram_written <= 1'b1;
+end
+
+
+
+
+
+endmodule

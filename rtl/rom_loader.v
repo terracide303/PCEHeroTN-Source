@@ -39,7 +39,29 @@ module rom_loader #(
 
     // First byte of the ROM image, for the sanity check on rom_ok.
     // R-Type II (Hong Kong) starts 62 c2 80 01 62 64 ...
-    parameter [7:0]  FIRST_BYTE = 8'h62
+    parameter [7:0]  FIRST_BYTE = 8'h62,
+
+    // **A throwaway read between the ROM copy and the verify.**
+    //
+    // Measured on hardware 2026-08-30 (docs/SDRAM_PORT.md): the FIRST read
+    // after a long burst of writes comes back wrong. Deterministic, exactly
+    // one read, reproduced on both an unshifted and a 270-degree shifted SDRAM
+    // clock. It is the data-bus turnaround -- the FPGA stops driving the lines
+    // and the chip starts.
+    //
+    // S_VERIFY's read of address 0 IS that read. So `sdram_ok`, a self-check
+    // this project has trusted since 2026-08-25, has been measured on the one
+    // unreliable access in the whole design and can report a false failure.
+    // Sixth instrument here found unsound, and the first found by accident
+    // rather than by suspecting it.
+    //
+    // With DUMMY_READ = 1 an extra read is issued first and its result thrown
+    // away, so the verify -- and the CPU's first fetch behind it -- land on
+    // reliable accesses.
+    //
+    // **Defaults to 0 so build_rom.tcl's reference design is bit-identical.**
+    // Only pcehero_nano_top.v passes 1.
+    parameter        DUMMY_READ = 0
 ) (
     input  wire        clk,
     input  wire        rstn,
@@ -157,8 +179,11 @@ localparam S_RUN     = 3'd4;   // serving the CPU
 localparam S_FETCH   = 3'd5;
 localparam S_FETCHED = 3'd6;
 localparam S_VERIFY  = 3'd7;   // read address 0 back out of SDRAM
+// Reuses S_START's encoding is NOT safe -- give the dummy read its own.
+localparam S_DUMMY   = 4'd8;
+localparam S_DUMMYW  = 4'd9;
 
-reg [2:0] state;
+reg [3:0] state;
 reg [7:0] hold_byte;
 reg [22:0] hold_addr;
 reg       verified;
@@ -249,10 +274,13 @@ always @(posedge clk or negedge rstn) begin
             end else if (fl_done) begin
                 // Read address 0 back before releasing the core, so a corrupt
                 // SDRAM write cannot masquerade as a broken CPU.
+                //
+                // With DUMMY_READ, burn one read first -- the turnaround read
+                // is unreliable and this is exactly where it lands.
                 ram_addr  <= SDRAM_BASE;
                 ram_write <= 1'b0;
                 ram_req   <= 1'b1;
-                state     <= S_VERIFY;
+                state     <= DUMMY_READ ? S_DUMMY : S_VERIFY;
             end
         end
 
@@ -270,6 +298,23 @@ always @(posedge clk or negedge rstn) begin
             ram_req <= 1'b0;
             if (!ram_busy) state <= S_COPY;
         end
+
+        // The throwaway. Same shape as S_VERIFY but the result is discarded
+        // and nothing is latched from it.
+        S_DUMMY: begin
+            if (ram_busy) ram_req <= 1'b0;
+            else if (!ram_req) begin
+                ram_addr  <= SDRAM_BASE;
+                ram_write <= 1'b0;
+                ram_req   <= 1'b1;
+                state     <= S_DUMMYW;
+            end
+        end
+
+        // One cycle of separation so ram_req is seen high before S_VERIFY
+        // starts testing ram_busy -- without it the verify could observe the
+        // dummy read's own busy and finish immediately on stale data.
+        S_DUMMYW: state <= S_VERIFY;
 
         S_VERIFY: begin
             if (ram_busy) ram_req <= 1'b0;
