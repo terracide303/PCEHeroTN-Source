@@ -491,10 +491,26 @@ wire [15:0] vram_dout_sdram;
 reg [14:0] vram_addr_r;
 reg [15:0] vram_din_r;
 reg        vram_we_r;
+// **vram_rd_r belongs in this block with its siblings, and leaving it out was a
+// real bug.** Build 1 of build_nano.tcl produced 25 severe clk_sys -> clk_ram
+// setup violations, worst -7.054 ns against an 11.574 ns period, every one
+// sourced from pce/VDC0/SPR_FETCH_CNT_5_s3/Q and fanning into pce_sdram_ctrl's
+// ch_addr/ch_din/vram_dout clock enables.
+//
+// Cause: o_vram0_rd is a COMBINATIONAL output of the VDC in the clk_sys domain,
+// and it was wired straight into a clk_ram-domain enable condition. So a long
+// combinational path out of a sprite fetch counter had to settle across ~40
+// register enables inside one clk_ram period.
+//
+// The comment above this module's port map already said the VRAM port is driven
+// "from REGISTERED copies". Three of the four were. The fourth was the one I
+// added, and it broke the pattern the block exists to enforce.
+reg        vram_rd_r;
 always @(posedge clk_sys) begin
     vram_addr_r <= o_vram0_a[14:0];
     vram_din_r  <= o_vram0_do;
     vram_we_r   <= o_vram0_we;
+    vram_rd_r   <= o_vram0_rd;
 end
 
 generate
@@ -634,7 +650,7 @@ pce_sdram_ctrl memory (
     // **The addition.** Assert the chipset port only when the VDC is really
     // asking, so idle slots fall through to the CPU. During the VRAM clear
     // we are driving the writes ourselves, so no read is wanted.
-    .vram_rd      (vram_clearing ? 1'b0 : o_vram0_rd),
+    .vram_rd      (vram_clearing ? 1'b0 : vram_rd_r),
 
     .O_sdram_clk  (O_sdram_clk),
     .O_sdram_cke  (O_sdram_cke),
