@@ -292,7 +292,21 @@ wire p2_done = (p2_ack != p2_ack_d);
 //
 // The CPU misses its line cache on roughly one fetch in four, so the VDC loses
 // far fewer slots than a fixed alternation would take from it.
-reg ch_had_last = 1'b0;
+// **Take two.** The first attempt guarded the ASSERTION of ch_cs:
+//
+//     if (sync && !ch_cs && (vram_rd||vram_write) && !(cpu_pending && ch_had_last))
+//
+// and it did nothing, because `ch_cs` is HELD until `ch_done` and a chipset
+// access runs ~9 clk_ram against a ~12-cycle dot. So `ch_cs` is high across
+// most syncs, `!ch_cs` makes the whole condition false, and `sdram.sv` -- which
+// only ever looks at `cs` -- serves the chipset regardless. The yield never got
+// a chance to happen. Measured: still S_FETCH.
+//
+// **So make the yield explicit rather than a side effect of assertion.** When an
+// access completes and the CPU is waiting, claim the NEXT sync for it: `ch_cs`
+// is already low at that point, and simply not re-asserting means `sdram.sv`
+// sees only `p2_cs` and must serve it.
+reg yield_next = 1'b0;
 wire cpu_pending = p2_cs;
 
 always @(posedge clk_108m or negedge bus_reset_n) begin
@@ -302,19 +316,19 @@ always @(posedge clk_108m or negedge bus_reset_n) begin
         ch_addr     <= 22'd0;
         ch_din      <= 16'd0;
         vram_dout   <= 16'd0;
-        ch_had_last <= 1'b0;
+        yield_next  <= 1'b0;
     end else begin
-        if (sync && !ch_cs && (vram_rd || vram_write)
-                 && !(cpu_pending && ch_had_last)) begin
-            ch_addr     <= VRAM_BASE + {6'd0, vram_addr[15:0]};
-            ch_din      <= vram_din;
-            ch_we       <= vram_write;
-            ch_cs       <= 1'b1;
-            ch_had_last <= 1'b1;
-        end else if (sync && cpu_pending) begin
-            // This slot is yielded to the CPU. Clearing the flag means the VDC
-            // takes the next one, so the CPU can never hold the port either.
-            ch_had_last <= 1'b0;
+        if (sync) begin
+            if (yield_next) begin
+                // This sync belongs to the CPU. ch_cs is already low, and not
+                // re-asserting it is what actually hands the slot over.
+                yield_next <= 1'b0;
+            end else if (!ch_cs && (vram_rd || vram_write)) begin
+                ch_addr <= VRAM_BASE + {6'd0, vram_addr[15:0]};
+                ch_din  <= vram_din;
+                ch_we   <= vram_write;
+                ch_cs   <= 1'b1;
+            end
         end
 
         // Completion is checked independently of the arbitration above -- an
@@ -323,6 +337,9 @@ always @(posedge clk_108m or negedge bus_reset_n) begin
         if (ch_done) begin
             ch_cs <= 1'b0;
             if (!ch_we) vram_dout <= ch_dout;
+            // The VDC just had a slot. If the CPU is waiting, it gets the next
+            // one -- exactly one, so the CPU can never hold the port either.
+            if (cpu_pending) yield_next <= 1'b1;
         end
     end
 end

@@ -1068,7 +1068,21 @@ end
 //
 assign led[0] = ~heartbeat[24];   // marker
 // his LED 5 -- SELF-CHECK: did the CPU fetch the reset vector at all?
-assign led[1] = ~ldr_state[3];    // his LED 5: loader state, bit 3 (MSB)
+// **An unambiguous SUCCESS lamp, because a binary number across lamps is a bad
+// instrument.** LED 4 lit was misread as "state 4" when it is the value-4 BIT;
+// state 4 is LED 4 alone and state 5 is LED 4 + LED 2, one lamp apart. Rule 4
+// says prefer levels; a number needing mental arithmetic is not a level.
+//
+// This counts CPU fetches that COMPLETE. Lit means the machine is genuinely
+// running, with no decoding at all. States never exceed 7, so bit 3 of the
+// state was carrying nothing anyway.
+reg [8:0] cpu_fetch_cnt = 0;
+always @(posedge clk_sys) begin
+    if (!loading && ldr_state == 4'd6 && !cpu_fetch_cnt[8])
+        cpu_fetch_cnt <= cpu_fetch_cnt + 1'b1;
+end
+
+assign led[1] = ~cpu_fetch_cnt[8]; // his LED 5: **RUNNING** -- >=256 CPU fetches done
 // **Count VRAM writes, do not just latch one.**
 //
 // `vram_written` is sticky, so it lights on a SINGLE write -- indistinguishable
