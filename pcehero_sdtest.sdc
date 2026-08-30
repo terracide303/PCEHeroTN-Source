@@ -21,5 +21,19 @@ create_clock -name ex_clk_27m -period 37.037 -waveform {0 18.518} [get_ports {ex
 # 27 MHz * 16 / 5 = 86.4 MHz -- SDRAM
 create_generated_clock -name clk_ram -source [get_ports {ex_clk_27m}] -master_clock ex_clk_27m -multiply_by 16 -divide_by 5 [get_pins {clocks_inst/rpll_inst/CLKOUT}]
 
-# 86.4 / 2 = 43.2 MHz -- the PC Engine core clock this controller is built for.
-create_generated_clock -name clk_sys -source [get_pins {clocks_inst/rpll_inst/CLKOUT}] -master_clock clk_ram -divide_by 2 [get_pins {clocks_inst/clkdiv_inst/CLKOUT}]
+# 86.4 / 2 = 43.2 MHz -- clk_sys, the PC Engine core clock.
+#
+# **REMOVED IN BUILD 2, for the same reason clk_pixel_x5 was removed in build
+# 1.** Build 1 ran its heartbeat on clk_sys; build 2 drives the marker LED from
+# the test's own pass counter instead (clk_ram), so NOTHING is left in the
+# clk_sys domain. Gowin then prunes clkdiv_inst exactly as it prunes rpll_hdmi,
+# and this line would fail with the same TA2003 on a get_pins that no longer
+# exists.
+#
+# Nothing is lost by dropping it: build 1 reported clk_sys at 447 MHz against a
+# 43.2 MHz requirement precisely BECAUSE the domain was almost empty, which is
+# a number about nothing. The figure that matters here is clk_ram, and that is
+# still constrained above.
+#
+# Put this line back the moment anything real runs on clk_sys again -- stage 2
+# onwards, when the core arrives.

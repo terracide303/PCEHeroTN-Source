@@ -1,6 +1,48 @@
 //
 // pcehero_sdtest_top.v - stage 1 of the memory-controller replacement.
 //
+// **BUILD 2, 2026-08-30. THE LED MEANINGS HAVE CHANGED -- see the map at the
+// bottom before reading this board.**
+//
+// Build 1 answered its question and is retired. Hardware read: 6 blinking,
+// 5/4/3 lit, 2 lit, 1 dark. All three self-checks passed, so the sweep really
+// ran and the instrument was valid: **the controller initialises, and writes
+// and reads back all 4,194,304 words -- with between 1 and 15 of them wrong.**
+//
+// That rate, roughly one in a million, is the shape of a RACE, not of a broken
+// address map or a mis-wired bus. Those give you millions of errors, not
+// fifteen. It is also, for the first time on this project, that class of fault
+// reproduced in 225 LUTs with no CPU, no VDC and no game anywhere near it.
+//
+// It also proves refresh runs: data written at the start of the sweep survived
+// ~0.6 s before being read, and this chip forgets in 64 ms without it.
+//
+// TWO THINGS BUILD 1 COULD NOT SAY, AND BUILD 2 EXISTS FOR
+// -------------------------------------------------------
+// **How many?** "Between 1 and 15" hides the answer. One is a power-on
+// artefact and quite possibly this harness's own fault; fifteen is a rate that
+// would destroy a game. So build 2 shows the actual number in binary rather
+// than a threshold -- rule 14, report a number when bits are scarce.
+//
+// **Once, or continuously?** Build 1 did one pass and stopped, so a fault that
+// happened only while the chip settled looks identical to one still happening.
+// Build 2 loops forever. **Read the number, wait a minute, read it again.**
+// Unchanged means it happened once; climbing means it is ongoing. That costs
+// no LED at all -- it is the same five lamps, read twice.
+//
+// WHY LATER PASSES DO NOT RE-WRITE
+// --------------------------------
+// Pass 1 writes then reads. Every pass after that **reads only**, against data
+// written once at the start. That is deliberate and buys two things for free:
+//
+//   * it separates a bad WRITE from a bad READ. A location written wrongly
+//     stays wrong and fails on every future pass; a read race hits a different
+//     place each time.
+//   * it becomes a genuine refresh soak. Nothing rewrites the array, so if
+//     refresh is marginal rather than absent, errors accumulate steadily and
+//     the count climbs without stopping.
+//
+
 // **This build contains no PC Engine at all.** No CPU, no VDC, no HDMI, no
 // flash. It is a memory test and nothing else: write a known pattern across
 // the whole 8 MB SDRAM through NanoMig's controller, read it all back, and
@@ -229,19 +271,29 @@ localparam T_IDLE  = 3'd0,
            T_DONE  = 3'd5;
 
 reg [2:0]  tstate = T_IDLE;
-reg        wr_done = 0, rd_done = 0;
 reg [4:0]  mism = 0;             // saturating -- a count, not a flag (rule 14)
+
+// Toggles once per COMPLETED read pass, ~0.9 Hz. This is the position marker
+// and the self-check in one flop.
+//
+// **Deliberately not a free-running heartbeat.** A free counter proves the
+// clock runs, which build 1 already established and which was never in doubt.
+// What can actually fail now is the test loop stalling -- and a free-running
+// heartbeat would carry on blinking cheerfully through exactly that, leaving a
+// frozen count looking identical to a healthy zero. Rule 11: an instrument
+// whose silence has two causes is worthless. Driving the marker from pass
+// completion collapses both causes into one visible symptom.
+reg        pass_tog = 0;
 
 always @(posedge clk_ram) begin
     if (!rstn) begin
         tstate  <= T_IDLE;
         p2_cs   <= 1'b0;
         p2_we   <= 1'b0;
-        p2_addr <= 22'd0;
-        p2_din  <= 16'd0;
-        wr_done <= 1'b0;
-        rd_done <= 1'b0;
-        mism    <= 5'd0;
+        p2_addr  <= 22'd0;
+        p2_din   <= 16'd0;
+        mism     <= 5'd0;
+        pass_tog <= 1'b0;
     end else begin
         case (tstate)
 
@@ -268,7 +320,6 @@ always @(posedge clk_ram) begin
                 // latches this same address again and issues a second access.
                 p2_cs <= 1'b0;
                 if (p2_addr == LAST_ADDR) begin
-                    wr_done <= 1'b1;
                     p2_addr <= 22'd0;
                     tstate  <= T_RD;
                 end else begin
@@ -289,15 +340,23 @@ always @(posedge clk_ram) begin
                 if (p2_dout != pattern && mism != 5'd31)
                     mism <= mism + 1'b1;
                 if (p2_addr == LAST_ADDR) begin
-                    rd_done <= 1'b1;
-                    tstate  <= T_DONE;
+                    // **Loop, and never write again.** Straight back to T_RD
+                    // rather than T_WR: the array keeps the values written in
+                    // pass 1, so a location written wrongly fails on every
+                    // pass while a read race lands somewhere new each time --
+                    // and with nothing rewriting the array this doubles as a
+                    // refresh soak that runs for as long as the board is on.
+                    pass_tog <= ~pass_tog;
+                    p2_addr  <= 22'd0;
+                    tstate   <= T_RD;
                 end else begin
                     p2_addr <= p2_addr + 1'b1;
                     tstate  <= T_RD;
                 end
             end
 
-        T_DONE: ;   // hold. Every LED is a level; nothing to keep running.
+        T_DONE: ;   // unreachable now that the read pass loops. Kept so the
+                    // case is complete and the state encoding is unchanged.
 
         default: tstate <= T_IDLE;
 
@@ -312,35 +371,63 @@ end
 // reverse of led[]. His LED 6 is led[0]. Position confusion has cost this
 // project time twice, so exactly one LED blinks as the marker.
 //
+// **THESE MEANINGS ARE NOT BUILD 1'S. Do not read this board against the old
+// map.** Build 1's three self-checks all passed on hardware and are retired;
+// their lamps now carry the number. Reusing settled LEDs is the intended thing
+// to do -- a bit that has nothing left to say is a wasted lamp -- but reading
+// a new build against an old map is worse than not reading it at all, so this
+// note is here and in the commit.
+//
 //   his LED | bit    | meaning
 //   --------|--------|------------------------------------------------------
-//      6    | led[0] | HEARTBEAT ~1.3 Hz -- the marker, and proof of life
-//      5    | led[1] | controller reported READY          <- self-check A
-//      4    | led[2] | write pass finished, all 8 MB      <- self-check B
-//      3    | led[3] | read pass finished, all 8 MB       <- self-check C
-//      2    | led[4] | ANY mismatch                       <- the measurement
-//      1    | led[5] | 16 or more mismatches              <- magnitude
+//      6    | led[0] | BLINKS ONCE PER COMPLETED READ PASS, ~0.9 Hz.
+//              |        | The marker, AND the self-check: if it stops, the loop
+//              |        | stalled and the number below is frozen, not zero.
+//      5    | led[1] | mismatch count, bit 0   (least significant)
+//      4    | led[2] | mismatch count, bit 1
+//      3    | led[3] | mismatch count, bit 2
+//      2    | led[4] | mismatch count, bit 3
+//      1    | led[5] | mismatch count, bit 4   (MOST significant)
 //
-// **Read 5, 4 and 3 first.** All three must be lit before LED 2 means
-// anything: a dark LED 2 with a dark LED 3 is "the test never finished", not
-// "the memory is good". That is rule 11 -- an instrument whose silence has two
-// causes is worthless.
+// **Read it as a binary number, LED 1 leftmost.** Same convention as the
+// MAX_AR build, which was read this way successfully. Lit = 1. So 1,4 lit and
+// the rest dark is 10010 = 18.
 //
-// SUCCESS LOOKS LIKE: 6 blinking, 5 lit, 4 lit, 3 lit, 2 dark, 1 dark.
-// Takes roughly 1.5 s from power-on -- two full sweeps of 4.2 M words at one
-// access per 139 ns sync -- so give it a couple of seconds before reading.
+// The count saturates at 31 (all five lit). Pinned at 31 means "many", not
+// "exactly 31".
 //
-// A LIT LED 2 IS ALSO A GOOD OUTCOME. It means the controller is reachable and
-// something specific is wrong with the mapping, which is a far better position
-// than the ambiguity we have now.
-reg [24:0] heartbeat = 0;
-always @(posedge clk_sys) heartbeat <= heartbeat + 1'b1;
-
-assign led[0] = ~heartbeat[24];
-assign led[1] = ~ram_ready;
-assign led[2] = ~wr_done;
-assign led[3] = ~rd_done;
-assign led[4] = ~(mism != 5'd0);
-assign led[5] = ~(mism >= 5'd16);
+// HOW TO READ THIS BOARD
+// ----------------------
+// 1. **Check LED 6 is blinking.** Roughly once a second. If it is frozen --
+//    stuck lit or stuck dark -- the loop has stalled and nothing else here
+//    means anything.
+//
+//    It powers up **LIT** and stays lit for the first ~1.2 s, through the
+//    write pass and the first read pass, before it toggles for the first time.
+//    So "lit and not yet moving" is normal for the first second or so, and
+//    only becomes a stall after that. (The LEDs are active low and `pass_tog`
+//    resets to 0, hence lit rather than dark -- an earlier draft of this
+//    comment said dark, which is exactly the kind of slip that has cost this
+//    project two readings already.)
+// 2. **Read the number.**
+// 3. **Wait a minute and read it again.**
+//
+//      * unchanged  -> it happened once, at start-up, and is not recurring
+//      * climbing   -> ongoing corruption, and the rate is what we needed
+//
+// A count of exactly 1 that never moves should make us suspect THIS HARNESS
+// before the chip -- most likely at the seam where the write pass hands over
+// to the read pass. Five instruments on this project have given confident
+// wrong answers and there is no reason to assume the sixth is different.
+//
+// Zero, with LED 6 blinking steadily, would mean build 1's mismatch was a
+// one-off that a second pass does not reproduce -- also a real result, and the
+// one that clears the way to stage 2.
+assign led[0] = ~pass_tog;
+assign led[1] = ~mism[0];
+assign led[2] = ~mism[1];
+assign led[3] = ~mism[2];
+assign led[4] = ~mism[3];
+assign led[5] = ~mism[4];
 
 endmodule
