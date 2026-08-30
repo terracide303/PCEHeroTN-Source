@@ -284,7 +284,42 @@ localparam T_IDLE  = 3'd0,
            T_DONE  = 3'd5;
 
 reg [2:0]  tstate = T_IDLE;
-reg [4:0]  mism = 0;             // saturating -- a count, not a flag (rule 14)
+// Saturating at 15 now, not 31 -- the top lamp has been given to `first_bad`
+// below, and a 5-bit count shown on four lamps would alias 16..31 back onto
+// 0..15, which is a silently wrong reading rather than a missing one.
+reg [3:0]  mism = 0;
+
+// **BUILD 4's question.** Was the mismatch the VERY FIRST compared read?
+//
+// Builds 2 and 3 both read exactly 1, on an unshifted and then a 270-degree
+// shifted SDRAM clock. A marginal analogue effect wanders -- some boots 0,
+// some 2 or 3. Landing on exactly 1 every time is deterministic, and
+// deterministic means logic.
+//
+// And passes 2..~200 contributed ZERO errors across ~865 million reads of the
+// same stored values, so the array itself is perfect: all 4,194,304 words are
+// correct in the chip. The single fault is one READ in pass 1 that came back
+// wrong, at a location that reads correctly ever afterwards.
+//
+// What is unique about pass 1's read? It is the only one that follows four
+// million consecutive writes. That is a **bus turnaround**: the data lines
+// have been driven by the FPGA for 0.6 s solid and have to go high-Z so the
+// chip can drive them. Exactly one read sits on that handover, and exactly one
+// read is wrong.
+//
+// **Why this is worth a build rather than a shrug.** A long burst of writes
+// followed immediately by a read happens in exactly one place in the real
+// design: the instant the ROM copy finishes and the CPU makes its first fetch.
+// That fetch is the reset vector, which is where this project's boot fault has
+// lived all week. Not a claim that it is the same bug -- but too close to walk
+// past without measuring.
+//
+// first_cmp_seen exists so `first_bad` cannot lie by omission: it distinguishes
+// "the first read was fine" from "no read has happened yet". LED 6 blinking
+// already proves passes complete, so this is belt and braces, but the bit costs
+// one flop and rule 11 has been earned the hard way here.
+reg        first_cmp_seen = 0;
+reg        first_bad      = 0;
 
 // Toggles once per COMPLETED read pass, ~0.9 Hz. This is the position marker
 // and the self-check in one flop.
@@ -305,8 +340,10 @@ always @(posedge clk_ram) begin
         p2_we   <= 1'b0;
         p2_addr  <= 22'd0;
         p2_din   <= 16'd0;
-        mism     <= 5'd0;
+        mism     <= 4'd0;
         pass_tog <= 1'b0;
+        first_cmp_seen <= 1'b0;
+        first_bad      <= 1'b0;
     end else begin
         case (tstate)
 
@@ -350,8 +387,16 @@ always @(posedge clk_ram) begin
         T_RDACK:
             if (ack_edge) begin
                 p2_cs <= 1'b0;
-                if (p2_dout != pattern && mism != 5'd31)
+                if (p2_dout != pattern && mism != 4'd15)
                     mism <= mism + 1'b1;
+
+                // Latch the verdict on the FIRST comparison this design ever
+                // makes -- the read immediately after the write pass, and the
+                // one the turnaround theory predicts is bad.
+                if (!first_cmp_seen) begin
+                    first_cmp_seen <= 1'b1;
+                    if (p2_dout != pattern) first_bad <= 1'b1;
+                end
                 if (p2_addr == LAST_ADDR) begin
                     // **Loop, and never write again.** Straight back to T_RD
                     // rather than T_WR: the array keeps the values written in
@@ -399,15 +444,27 @@ end
 //      5    | led[1] | mismatch count, bit 0   (least significant)
 //      4    | led[2] | mismatch count, bit 1
 //      3    | led[3] | mismatch count, bit 2
-//      2    | led[4] | mismatch count, bit 3
-//      1    | led[5] | mismatch count, bit 4   (MOST significant)
+//      2    | led[4] | mismatch count, bit 3   (MOST significant)
+//      1    | led[5] | **FIRST COMPARED READ WAS THE BAD ONE**  <- build 4
 //
 // **Read it as a binary number, LED 1 leftmost.** Same convention as the
 // MAX_AR build, which was read this way successfully. Lit = 1. So 1,4 lit and
 // the rest dark is 10010 = 18.
 //
-// The count saturates at 31 (all five lit). Pinned at 31 means "many", not
-// "exactly 31".
+// **The count is now four lamps, 5 to 2, and saturates at 15.** LED 1 no longer
+// carries the top bit -- it carries build 4's verdict. Both builds so far read
+// a count of 1, so four bits is ample; if all four light, that is "15 or more"
+// and something has changed dramatically.
+//
+// **LED 1 is the whole point of this build:**
+//
+//   lit  -> the mismatch WAS the first compared read, i.e. the read that
+//           immediately follows four million consecutive writes. Bus
+//           turnaround confirmed. We then know to give rom_loader a throwaway
+//           read after the ROM copy, and the story is closed.
+//   dark -> the turnaround theory is wrong and the bad read is somewhere in
+//           the middle of the sweep. A different and more worrying animal,
+//           and worth knowing BEFORE a game is built on top of it.
 //
 // HOW TO READ THIS BOARD
 // ----------------------
@@ -441,6 +498,6 @@ assign led[1] = ~mism[0];
 assign led[2] = ~mism[1];
 assign led[3] = ~mism[2];
 assign led[4] = ~mism[3];
-assign led[5] = ~mism[4];
+assign led[5] = ~first_bad;
 
 endmodule
