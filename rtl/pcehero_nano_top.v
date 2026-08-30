@@ -880,6 +880,45 @@ always @(posedge clk_sys) heartbeat <= heartbeat + 1'b1;
 // question: does the machine work when we are not perturbing it?
 
 // ---------------------------------------------------------------------------
+// **LOADER CHAIN DIAGNOSTIC -- 2026-08-30. THE LED MEANINGS HAVE CHANGED.**
+//
+// Hardware read of the first build_nano.tcl flash: bars on screen, LED 6
+// blinking, EVERYTHING ELSE DARK.
+//
+// Bars mean the display path, clocks and HDMI are all healthy -- that is what
+// they are there for. LED 5 dark was the informative one: it was
+// `vec_lo_seen & vec_hi_seen`, so the CPU never fetched its reset vector AT
+// ALL. Not a wrong byte -- nothing happened. The core was never released,
+// which means `loading` never dropped, which means rom_loader stalled.
+//
+// So the fault is in the new loader-to-controller handshake, and the way to
+// find it is one LED per link in that chain rather than another theory. Rule
+// minus-one: a diagnostic directly on the signal, not a guess.
+//
+// Reading them IN ORDER walks the chain and the first dark one is the stall:
+//
+//   5 dark -> pce_sdram_ctrl never reported mem_ready. sdram.sv's init did not
+//             finish, or bus_reset_n never released. Nothing downstream can
+//             work and nothing downstream means anything.
+//   4 dark -> flash never returned the ROM's first byte. The SPI side, which
+//             is UNCHANGED from the working build -- so if this is dark the
+//             problem is upstream of the memory work entirely.
+//   3 dark -> the VRAM clear pass never completed. It holds vram_write high
+//             throughout, and the chipset port has absolute priority in
+//             sdram.sv, so a clear that never ends starves the CPU port
+//             forever. **This is the prime suspect.**
+//   2 LIT  -> still loading. Inverted deliberately: this is the one that was
+//             true on the failing board, so make it the one that lights.
+//   1 dark -> the verify read did not match. Reached the end but the data was
+//             wrong.
+//
+// 5,4,3 lit + 2 dark + 1 lit is a healthy load, and would mean the stall is
+// after the loader rather than inside it.
+//
+// The reset-vector bits below are retired for this build -- they answer a
+// question that cannot arise while the core is still held in reset.
+//
+// ---------------------------------------------------------------------------
 // RESET VECTOR CHECK
 //
 // MAX_AR reads $13 -- a COMPLETE VDC init -- on about 30% of boots, and 0 on
@@ -925,9 +964,9 @@ end
 // the same power-up instead of across different ones.
 wire full_init = (o_max_ar == 5'h13);
 
-assign led[0] = ~heartbeat[24];
+assign led[0] = ~heartbeat[24];   // marker
 // his LED 5 -- SELF-CHECK: did the CPU fetch the reset vector at all?
-assign led[1] = ~(vec_lo_seen & vec_hi_seen);
+assign led[1] = ~mem_ready;       // his LED 5: controller reported READY
 // **Count VRAM writes, do not just latch one.**
 //
 // `vram_written` is sticky, so it lights on a SINGLE write -- indistinguishable
@@ -943,7 +982,7 @@ assign led[1] = ~(vec_lo_seen & vec_hi_seen);
 reg [12:0] vram_wr_cnt = 0;
 always @(posedge clk_sys)
     if (!loading && o_vram0_we && !vram_wr_cnt[12]) vram_wr_cnt <= vram_wr_cnt + 1'b1;
-assign led[2] = ~vec_lo_bad;   // his LED 4: low byte wrong
+assign led[2] = ~rom_ok;          // his LED 4: flash returned the real ROM
 // The "can the CPU address above 256 KB?" question is answered in the source,
 // not by an LED: pce_top masks it by construction --
 //
@@ -969,12 +1008,12 @@ assign led[2] = ~vec_lo_bad;   // his LED 4: low byte wrong
 // EVER happen", which is the question. They are one flop each inside the VDC
 // with fanout one; seventeen wide debug ports once broke timing on this exact
 // path, so the budget here is deliberately tiny.
-assign led[3] = ~vec_hi_bad;   // his LED 3: high byte wrong
-assign led[4] = ~full_init;    // his LED 2: MAX_AR reached $13
+assign led[3] = ~vclr_cnt[15];    // his LED 3: VRAM clear pass finished
+assign led[4] = loading;          // his LED 2: LIT = still loading (STUCK). Dark = core released
 // Self-check: both bits above are sampled inside `if DCK_CE = '1'`. If the dot
 // clock is dead they read dark for a reason that has nothing to do with the
 // guard. led[5] MUST be lit for led[3] and led[4] to mean anything.
-assign led[5] = ~ldr_again;    // his LED 1: loader ran twice
+assign led[5] = ~sdram_ok;        // his LED 1: the verify read matched
 // LOOPED: lit only if the loader ever restarted after the first load.
 //
 // This was reloads[0], which TOGGLES per reload -- so "loaded once" and
