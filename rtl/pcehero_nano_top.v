@@ -562,12 +562,22 @@ wire [7:0]  rom_do;
 wire        rom_hit;
 wire        rom_rdy, loading, rom_ok, sdram_ok;
 wire        verified_out;   // reached the verify: flash read + full copy done
+wire [3:0]  ldr_state;      // rom_loader's state, shown directly on the LEDs
 
 // The loader owns memory_ctrl's CPU port: first to copy the HuCard from flash
 // into SDRAM, then to serve the CPU's fetches from it. Serial rather than
 // arbitrated -- the two phases never overlap, so there is no arbiter to get
 // wrong. `loading` holds the core in reset until the ROM is there.
-rom_loader #(.DUMMY_READ(1)) loader (
+// **DUMMY_READ back to 0.** The throwaway read between the copy and the verify
+// is the newest code in this path and the hardware points straight at it:
+// >=65536 accesses completed (so the handshake WORKS -- my prediction that it
+// never moved data was wrong) but `verified_out` never set, so the loader gets
+// through the copy and dies at or after S_DUMMY.
+//
+// What it cost to have it: `sdram_ok` may sit on the unreliable
+// write-to-read turnaround read. That is a DIAGNOSTIC being slightly wrong.
+// What it costs to keep it: the machine does not boot. Easy trade.
+rom_loader #(.DUMMY_READ(0)) loader (
     .clk        (clk_sys),
     .rstn       (rst_cnt[17]),
     .mem_ready  (mem_ready),
@@ -591,7 +601,8 @@ rom_loader #(.DUMMY_READ(1)) loader (
     .loading    (loading),
     .rom_ok     (rom_ok),
     .sdram_ok   (sdram_ok),
-    .verified_out (verified_out)
+    .verified_out (verified_out),
+    .state_out    (ldr_state)
 );
 
 // ---------------------------------------------------------------------------
@@ -1009,9 +1020,55 @@ always @(posedge clk_sys) begin
         wr_done_cnt <= wr_done_cnt + 1'b1;
 end
 
+// ---------------------------------------------------------------------------
+// **LOADER STATE, SHOWN DIRECTLY. LED MEANINGS CHANGED AGAIN.**
+//
+// LED 1 is the lamp NEAREST the USB-C connector (`led[5]`); LED 6 is the one
+// FURTHEST from it (`led[0]`, the heartbeat). Stated here because a previous
+// message got it backwards, which is exactly how a reading gets wasted.
+//
+// Reading of the counter build: 6 blinking, 5 lit, 3 lit, rest dark.
+//
+// **The apparent contradiction in that reading was my instrument, not the
+// board.** `wr_done_cnt` saturates at 65536 = 1_0000_0000_0000_0000, and I
+// displayed bit 4 AND bit 16 of the same counter -- so at saturation bit 16 is
+// set and bit 4 is clear. "Fewer than 16" and "at least 65536" were the same
+// number. Showing two bits of one saturating counter as if they were
+// independent thresholds is a instrument-design fault, and it nearly sent the
+// search the wrong way.
+//
+// What the reading actually says, and it is good news:
+//
+//   * flash works -- rom_ok was set
+//   * **at least 65536 memory accesses COMPLETED**, so the ram_busy handshake
+//     works. My prediction that it never moved data at all was wrong.
+//   * the verify was never reached, and `loading` never dropped
+//
+// So the copy runs and then stops. The newest code in that path is the
+// throwaway read added for the bus turnaround -- S_DUMMY, S_DUMMYW, S_VERIFY --
+// so `DUMMY_READ` is back to 0 above, and this build shows the loader's state
+// directly rather than inferring it from downstream flags.
+//
+//   LEDs 5,4,3,2 are the state as a 4-bit binary number, **LED 5 the most
+//   significant**. LED 1 dark still means loading.
+//
+//     0  S_START    waiting for mem_ready, then for the flash reader
+//     1  S_COPY     waiting for a byte from flash
+//     2  S_WRITE    pushing a byte into SDRAM      <- stuck here = write side
+//     3  S_WRDONE   releasing the request          <- stuck here = ram_busy never falls
+//     4  S_RUN      **serving the CPU. The loader is DONE.**
+//     5  S_FETCH    fetching a cache line
+//     6  S_FETCHED  completing a fetch
+//     7  S_VERIFY   reading address 0 back         <- stuck here = the verify handshake
+//     8  S_DUMMY    the throwaway read             <- should not occur now
+//     9  S_DUMMYW   one cycle of separation        <- should not occur now
+//
+// **State 4 with LED 1 lit is success.** Anything else names the exact step,
+// which is what three rounds of guessing failed to do.
+//
 assign led[0] = ~heartbeat[24];   // marker
 // his LED 5 -- SELF-CHECK: did the CPU fetch the reset vector at all?
-assign led[1] = ~rom_ok;          // his LED 5: flash returned the ROM's first byte
+assign led[1] = ~ldr_state[3];    // his LED 5: loader state, bit 3 (MSB)
 // **Count VRAM writes, do not just latch one.**
 //
 // `vram_written` is sticky, so it lights on a SINGLE write -- indistinguishable
@@ -1027,7 +1084,7 @@ assign led[1] = ~rom_ok;          // his LED 5: flash returned the ROM's first b
 reg [12:0] vram_wr_cnt = 0;
 always @(posedge clk_sys)
     if (!loading && o_vram0_we && !vram_wr_cnt[12]) vram_wr_cnt <= vram_wr_cnt + 1'b1;
-assign led[2] = ~wr_done_cnt[4];  // his LED 4: >=16 memory accesses COMPLETED
+assign led[2] = ~ldr_state[2];    // his LED 4: loader state, bit 2
 // The "can the CPU address above 256 KB?" question is answered in the source,
 // not by an LED: pce_top masks it by construction --
 //
@@ -1053,8 +1110,8 @@ assign led[2] = ~wr_done_cnt[4];  // his LED 4: >=16 memory accesses COMPLETED
 // EVER happen", which is the question. They are one flop each inside the VDC
 // with fanout one; seventeen wide debug ports once broke timing on this exact
 // path, so the budget here is deliberately tiny.
-assign led[3] = ~wr_done_cnt[16]; // his LED 3: >=65536 accesses completed (copy running)
-assign led[4] = ~verified_out;        // his LED 2: reached the verify, i.e. the copy finished
+assign led[3] = ~ldr_state[1];    // his LED 3: loader state, bit 1
+assign led[4] = ~ldr_state[0];    // his LED 2: loader state, bit 0 (LSB)
 // Self-check: both bits above are sampled inside `if DCK_CE = '1'`. If the dot
 // clock is dead they read dark for a reason that has nothing to do with the
 // guard. led[5] MUST be lit for led[3] and led[4] to mean anything.

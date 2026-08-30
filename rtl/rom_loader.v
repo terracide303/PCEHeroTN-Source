@@ -152,7 +152,12 @@ module rom_loader #(
     // completed. Distinct from sdram_ok, which additionally requires the byte
     // to have matched. Diagnostic only; nothing depends on it, and the old top
     // simply does not connect it.
-    output reg         verified_out
+    output reg         verified_out,
+
+    // **The state itself.** Four bits, and it ends the guessing: it says which
+    // step the loader is sitting in rather than letting it be inferred from
+    // downstream flags. Diagnostic only, purely observational.
+    output wire [3:0]  state_out
 );
 
 wire [7:0]  fl_dout;
@@ -190,6 +195,7 @@ localparam S_DUMMY   = 4'd8;
 localparam S_DUMMYW  = 4'd9;
 
 reg [3:0] state;
+assign state_out = state;
 reg [7:0] hold_byte;
 reg [22:0] hold_addr;
 reg       verified;
