@@ -43,9 +43,39 @@ module clocks (
     input  wire clkin_27m,
 
     output wire clk_sys,      // 43.2 MHz  -> pce_top CLK
-    output wire clk_ram,      // 86.4 MHz  -> SDRAM
+    output wire clk_ram,      // 86.4 MHz  -> the SDRAM CONTROLLER's logic
     output wire clk_pixel,    // 27 MHz    -> HDMI pixel clock
     output wire clk_pixel_x5, // 135 MHz   -> HDMI serialiser
+
+    // 86.4 MHz, PHASE SHIFTED 270 deg -> the SDRAM CHIP's clock pin.
+    //
+    // **The controller runs on clk_ram; the chip must be clocked by this.**
+    // Not the same signal, and that is the entire point.
+    //
+    // Read from NanoMig (MiSTle-Dev), src/tang/nano20k/top.sv, which ships on
+    // this exact board:
+    //
+    //     .clk        ( clk_85m )              // controller logic
+    //     assign O_sdram_clk = clk_85m_shifted;   // the chip
+    //
+    // and src/tang/nano20k/amigaclks.v:
+    //
+    //     .CLKOUTP(clk_sdram)
+    //     defparam sysclk_inst.PSDA_SEL = "1100";   // 12/16 = 270 deg
+    //
+    // Why it matters: with the chip clocked in phase with the FPGA's own
+    // logic, every read is sampled on the same edge the data is changing on,
+    // with no setup or hold margin to speak of. It works nearly all the time.
+    // "Nearly" is the problem -- that is a fault that shows up as one bad word
+    // in millions, which is exactly what build 1 of the SDRAM test measured
+    // (1 mismatch in 4,194,304, then zero in ~865 million further reads).
+    //
+    // **This output is additive.** Existing tops that do not connect it are
+    // unaffected: build_rom.tcl's design keeps feeding the chip clk_ram and
+    // behaves exactly as before, so the 50%-working reference build is not
+    // disturbed by this commit.
+    output wire clk_ram_sdram,
+
     output wire locked
 );
 
@@ -60,7 +90,7 @@ assign locked = core_locked & hdmi_locked;
 rPLL rpll_inst (
     .CLKOUT   (clk_ram),
     .LOCK     (core_locked),
-    .CLKOUTP  (),
+    .CLKOUTP  (clk_ram_sdram),   // 270 deg shifted -- goes to the CHIP, not the logic
     .CLKOUTD  (),
     .CLKOUTD3 (),
     .RESET    (gnd),
@@ -82,7 +112,7 @@ defparam rpll_inst.DYN_FBDIV_SEL = "false";
 defparam rpll_inst.FBDIV_SEL = 15;          // multiply by 16
 defparam rpll_inst.DYN_ODIV_SEL = "false";
 defparam rpll_inst.ODIV_SEL = 8;
-defparam rpll_inst.PSDA_SEL = "0000";
+defparam rpll_inst.PSDA_SEL = "1100";   // 12/16 = 270 deg, matching NanoMig
 defparam rpll_inst.DYN_DA_EN = "false";
 defparam rpll_inst.DUTYDA_SEL = "1000";
 defparam rpll_inst.CLKOUT_FT_DIR = 1'b1;

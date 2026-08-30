@@ -112,6 +112,11 @@ module pcehero_sdtest_top (
 // about the one that matters.
 wire clk_sys, clk_ram, clk_pixel, clk_pixel_x5, pll_locked;
 
+// 86.4 MHz shifted 270 deg. Goes to the SDRAM CHIP's clock pin; clk_ram drives
+// the controller's own logic. See clocks.v -- read from NanoMig, which ships
+// on this board and does exactly this.
+wire clk_ram_sdram;
+
 // **Instance name is load-bearing.** pcehero.sdc addresses the PLL as
 // `clocks_inst/rpll_inst/CLKOUT`; rename this and every generated-clock
 // constraint silently stops matching, so the tool analyses the design with no
@@ -122,6 +127,7 @@ clocks clocks_inst (
     .clk_ram     (clk_ram),
     .clk_pixel   (clk_pixel),
     .clk_pixel_x5(clk_pixel_x5),
+    .clk_ram_sdram(clk_ram_sdram),
     .locked      (pll_locked)
 );
 
@@ -237,7 +243,14 @@ sdram #(
     .p2_ack    (p2_ack)
 );
 
-assign O_sdram_clk   = clk_ram;
+// **THE CHIP GETS THE SHIFTED CLOCK, THE CONTROLLER GETS clk_ram.**
+//
+// Build 2 fed the chip clk_ram, unshifted -- every read sampled on the same
+// edge the data changes on, with no margin. Build 1 measured exactly what that
+// looks like: 1 bad word in 4,194,304, then zero in ~865 million further
+// reads. NanoMig's top.sv drives the pin from clk_85m_shifted while running
+// the controller on clk_85m, and that difference is what this line adopts.
+assign O_sdram_clk   = clk_ram_sdram;
 assign O_sdram_cke   = sd_cke;
 assign O_sdram_cs_n  = sd_cs;
 assign O_sdram_ras_n = sd_ras;
