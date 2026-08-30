@@ -61,10 +61,15 @@
 // port per sync, chipset first, so doing that here would mean the VDC claims
 // every slot and the CPU never gets one.
 //
-// The VDC's real demand is about one access per 199 ns (docs/INTEGRATION.md's
-// slot budget) against a 140 ns dot, so most slots are genuinely idle. Wiring
-// VRAM0_RD through means the chipset port is asserted only when the VDC is
-// really asking, and every other slot falls through to the CPU.
+// **CORRECTED 2026-08-30, after hardware.** This comment used to claim that
+// most slots are genuinely idle -- inferred from INTEGRATION.md's "one access
+// per 199 ns" demand figure -- and that wiring VRAM0_RD through would therefore
+// let idle slots fall to the CPU. **That is wrong.** `huc6270.vhd` line 1659
+// asserts `RAM_RD` as the DEFAULT of its slot decoder and clears it only in the
+// `others` case, so the VDC asks in nearly every slot. Wiring VRAM0_RD through
+// is still right -- it skips the genuinely idle slots -- but it is nowhere near
+// enough on its own, and the CPU starved in S_FETCH until the fairness flag
+// below was added. Inference from a budget figure, contradicted by the source.
 //
 // `pce_top_extram.vhd` already exposes VRAM0_RD and the top already carries it
 // as `o_vram0_rd` -- it simply was never connected to the memory controller.
@@ -266,20 +271,56 @@ wire p2_done = (p2_ack != p2_ack_d);
 // and write-enable COMBINATIONALLY for one dot period and there is nothing to
 // stall. Held until served; the controller samples cs continuously while it
 // waits for its slot, exactly as NanoMig drives it.
+// **FAIRNESS. Without this the CPU never gets a single memory slot.**
+//
+// `sdram.sv` serves the chipset port first, unconditionally:
+//
+//     if (cs && !refresh) ... else if (refreshcnt == 0) ... else if (p2_cs) ...
+//
+// And `huc6270.vhd` asserts `RAM_RD` as the DEFAULT of its slot decoder
+// (line 1659), clearing it only in the `others` case. So the VDC asks for a
+// read in nearly every slot, takes every one, and `rom_loader` sits in
+// `S_FETCH` forever waiting for a `ram_busy` that never rises.
+//
+// Measured exactly that on hardware: loader completed, core released, state 5.
+//
+// **`memory_ctrl` alternated rather than ranking**, which is why the old design
+// worked at all -- and it is the one thing the old design got right that this
+// one did not. Strict alternation costs the VDC half its slots though, so this
+// only yields when the CPU is ACTUALLY waiting: the VDC keeps every slot it
+// asks for until the CPU has a request outstanding, and then gives up one.
+//
+// The CPU misses its line cache on roughly one fetch in four, so the VDC loses
+// far fewer slots than a fixed alternation would take from it.
+reg ch_had_last = 1'b0;
+wire cpu_pending = p2_cs;
+
 always @(posedge clk_108m or negedge bus_reset_n) begin
     if (!bus_reset_n) begin
-        ch_cs     <= 1'b0;
-        ch_we     <= 1'b0;
-        ch_addr   <= 22'd0;
-        ch_din    <= 16'd0;
-        vram_dout <= 16'd0;
+        ch_cs       <= 1'b0;
+        ch_we       <= 1'b0;
+        ch_addr     <= 22'd0;
+        ch_din      <= 16'd0;
+        vram_dout   <= 16'd0;
+        ch_had_last <= 1'b0;
     end else begin
-        if (sync && !ch_cs && (vram_rd || vram_write)) begin
-            ch_addr <= VRAM_BASE + {6'd0, vram_addr[15:0]};
-            ch_din  <= vram_din;
-            ch_we   <= vram_write;
-            ch_cs   <= 1'b1;
-        end else if (ch_done) begin
+        if (sync && !ch_cs && (vram_rd || vram_write)
+                 && !(cpu_pending && ch_had_last)) begin
+            ch_addr     <= VRAM_BASE + {6'd0, vram_addr[15:0]};
+            ch_din      <= vram_din;
+            ch_we       <= vram_write;
+            ch_cs       <= 1'b1;
+            ch_had_last <= 1'b1;
+        end else if (sync && cpu_pending) begin
+            // This slot is yielded to the CPU. Clearing the flag means the VDC
+            // takes the next one, so the CPU can never hold the port either.
+            ch_had_last <= 1'b0;
+        end
+
+        // Completion is checked independently of the arbitration above -- an
+        // `else if` here would drop an ack that lands on the same cycle as a
+        // sync, and that is a stall you would spend a build finding.
+        if (ch_done) begin
             ch_cs <= 1'b0;
             if (!ch_we) vram_dout <= ch_dout;
         end
