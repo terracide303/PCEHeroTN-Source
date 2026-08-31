@@ -562,7 +562,8 @@ wire [7:0]  rom_do;
 wire        rom_hit;
 wire        rom_rdy, loading, rom_ok, sdram_ok;
 wire        verified_out;   // reached the verify: flash read + full copy done
-wire [3:0]  ldr_state;      // rom_loader's state, shown directly on the LEDs
+wire [3:0]  ldr_state;      // rom_loader's state
+wire [2:0]  mem_cstate;     // pce_sdram_ctrl's state -- the untested read path
 
 // The loader owns memory_ctrl's CPU port: first to copy the HuCard from flash
 // into SDRAM, then to serve the CPU's fetches from it. Serial rather than
@@ -687,6 +688,7 @@ pce_sdram_ctrl memory (
     // asking, so idle slots fall through to the CPU. During the VRAM clear
     // we are driving the writes ourselves, so no read is wanted.
     .vram_rd      (vram_clearing ? 1'b0 : vram_rd_r),
+    .cstate_out   (mem_cstate),
 
     .O_sdram_clk  (O_sdram_clk),
     .O_sdram_cke  (O_sdram_cke),
@@ -1105,7 +1107,21 @@ always @(posedge clk_sys) if (reset_n) core_ran <= 1'b1;
 // never be released.
 wire clear_done = vclr_cnt[15];
 
-assign led[1] = ~cpu_fetch_cnt[8]; // his LED 5: **RUNNING** -- >=256 CPU fetches done
+// **CONTROLLER state, not the loader's.** The loader is stuck in S_VERIFY --
+// established on hardware -- and that verify is the FIRST READ this controller
+// has ever done. Everything before it was writes. So look inside the read path.
+//
+//   0 C_IDLE   waiting for a request
+//   1 C_WR     a write in flight
+//   2 C_RD0    **first half of a 32-bit read**
+//   3 C_RD1    **second half**
+//   4 C_DONE   data valid, waiting for ram_req to drop
+//
+// Stuck at 2 means the first access never acks. Stuck at 3 means the first
+// acked and the second never did -- which would indict holding p2_cs high
+// across both. Stuck at 4 means rom_loader never dropped ram_req: a mutual
+// deadlock, and the shape this project has hit twice before.
+assign led[1] = ~mem_cstate[2];   // his LED 5: controller state, bit 2
 // **Count VRAM writes, do not just latch one.**
 //
 // `vram_written` is sticky, so it lights on a SINGLE write -- indistinguishable
@@ -1121,7 +1137,7 @@ assign led[1] = ~cpu_fetch_cnt[8]; // his LED 5: **RUNNING** -- >=256 CPU fetche
 reg [12:0] vram_wr_cnt = 0;
 always @(posedge clk_sys)
     if (!loading && o_vram0_we && !vram_wr_cnt[12]) vram_wr_cnt <= vram_wr_cnt + 1'b1;
-assign led[2] = ~ldr_state[2];    // his LED 4: loader state, bit 2
+assign led[2] = ~mem_cstate[1];   // his LED 4: controller state, bit 1
 // The "can the CPU address above 256 KB?" question is answered in the source,
 // not by an LED: pce_top masks it by construction --
 //
@@ -1147,7 +1163,7 @@ assign led[2] = ~ldr_state[2];    // his LED 4: loader state, bit 2
 // EVER happen", which is the question. They are one flop each inside the VDC
 // with fanout one; seventeen wide debug ports once broke timing on this exact
 // path, so the budget here is deliberately tiny.
-assign led[3] = ~clear_done;      // his LED 3: the VRAM clear finished
+assign led[3] = ~mem_cstate[0];   // his LED 3: controller state, bit 0
 assign led[4] = ~core_ran;        // his LED 2: **THE CORE LEFT RESET** (sticky)
 // Self-check: both bits above are sampled inside `if DCK_CE = '1'`. If the dot
 // clock is dead they read dark for a reason that has nothing to do with the

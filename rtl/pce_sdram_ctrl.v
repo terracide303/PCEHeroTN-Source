@@ -146,6 +146,12 @@ module pce_sdram_ctrl (
     input  wire        bus_rfsh_n,   // unused: this controller refreshes itself
     output wire        mem_ready,
 
+    // **The controller's own state.** The ROM copy is 262144 WRITES; the verify
+    // is the first READ this controller has ever performed, and reads take two
+    // chained accesses -- a path that had never executed until the loader hung
+    // on it. Rule 0: what in this design has never been executed?
+    output wire [2:0]  cstate_out,
+
     output wire        O_sdram_clk,
     output wire        O_sdram_cke,
     output wire        O_sdram_cs_n,
@@ -357,6 +363,7 @@ localparam C_IDLE = 3'd0,
            C_DONE = 3'd4;
 
 reg [2:0]  cstate = C_IDLE;
+assign cstate_out = cstate;
 reg [15:0] word0;
 
 always @(posedge clk_108m or negedge bus_reset_n) begin
