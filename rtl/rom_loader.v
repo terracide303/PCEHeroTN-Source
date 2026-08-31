@@ -103,7 +103,31 @@ module rom_loader #(
     // guaranteed hang rather than a possible one.
     //
     // Defaults to 1 so build_rom.tcl's reference design is unchanged.
-    parameter        VERIFY_READ = 1
+    parameter        VERIFY_READ = 1,
+
+    // **A 16-BIT CACHE LINE INSTEAD OF 32.**
+    //
+    // The 32-bit line requires the controller to stitch two 16-bit accesses
+    // together by hand, and that hand-rolled assembly is the prime suspect for
+    // the CPU executing wrongly: memory demonstrably moves data (>=256 accesses
+    // complete) but the game never finishes its VDC init, which is what wrong
+    // BYTES look like rather than absent ones.
+    //
+    // The byte mapping has been traced twice and looks correct, which is
+    // precisely when to delete the mechanism rather than keep debugging it.
+    // 16 bits is the port's native width: one access, no assembly, nothing to
+    // get backwards.
+    //
+    // Cost: the line covers 2 bytes instead of 4, so a sequential fetch misses
+    // every other byte instead of every fourth. The CPU is stallable and the
+    // controller has bandwidth to spare, so this buys correctness with speed we
+    // are not short of. If it proves to be the fix, the RIGHT answer afterwards
+    // is not to reinstate this assembly but to set `CHIP48_BURST = 1` and take
+    // `p2_dout48` -- 64 bits in ONE access, which is what Torlus's core does and
+    // is a parameter on the controller we already use.
+    //
+    // Defaults to 0 (32-bit line) so build_rom.tcl is unchanged.
+    parameter        LINE16 = 0
 ) (
     input  wire        clk,
     input  wire        rstn,
@@ -281,7 +305,10 @@ reg [31:0] line_data;
 reg [19:0] line_tag;
 reg        line_valid;
 
-wire line_hit = line_valid && (rom_a[21:2] == line_tag);
+// With LINE16 the tag covers a 2-byte line, so only rom_a[21:1] identifies it.
+wire line_hit = line_valid &&
+                (LINE16 ? (rom_a[21:1] == line_tag[19:1])
+                        : (rom_a[21:2] == line_tag));
 
 
 always @(posedge clk or negedge rstn) begin
@@ -437,7 +464,8 @@ always @(posedge clk or negedge rstn) begin
             // level held for many clk_sys cycles cannot retrigger.
             if (rom_rd && !line_hit) begin
                 // Fetch the ALIGNED word containing this byte.
-                ram_addr <= SDRAM_BASE + {1'b0, rom_a[21:2], 2'b00};
+                ram_addr <= LINE16 ? (SDRAM_BASE + {2'b0, rom_a[21:1], 1'b0})
+                                   : (SDRAM_BASE + {1'b0, rom_a[21:2], 2'b00});
                 ram_req  <= 1'b1;
                 fetching <= 1'b1;
                 state    <= S_FETCH;
@@ -450,7 +478,8 @@ always @(posedge clk or negedge rstn) begin
             ram_req <= 1'b0;
             if (!ram_busy) begin
                 line_data  <= ram_dout_w;
-                line_tag   <= ram_addr[21:2] - SDRAM_BASE[21:2];
+                line_tag   <= LINE16 ? {(ram_addr[21:1] - SDRAM_BASE[21:1]), 1'b0}
+                                     : (ram_addr[21:2] - SDRAM_BASE[21:2]);
                 line_valid <= 1'b1;
                 fetching   <= 1'b0;
                 state     <= S_RUN;
@@ -502,9 +531,12 @@ assign rom_hit = line_hit;
 
 // The requested byte, selected out of the cached word. memory_ctrl stores the
 // byte for address A in lane A[1:0], so the same select applies here.
-assign rom_do = (rom_a[1:0] == 2'd0) ? line_data[7:0]   :
-                (rom_a[1:0] == 2'd1) ? line_data[15:8]  :
-                (rom_a[1:0] == 2'd2) ? line_data[23:16] :
-                                       line_data[31:24];
+// With a 16-bit line only rom_a[0] selects, and the controller returns the
+// word in the low half -- no stitching, so no lane ordering to get wrong.
+assign rom_do = LINE16 ? (rom_a[0] ? line_data[15:8] : line_data[7:0])
+                       : ((rom_a[1:0] == 2'd0) ? line_data[7:0]   :
+                          (rom_a[1:0] == 2'd1) ? line_data[15:8]  :
+                          (rom_a[1:0] == 2'd2) ? line_data[23:16] :
+                                                 line_data[31:24]);
 
 endmodule

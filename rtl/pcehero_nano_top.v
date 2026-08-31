@@ -584,7 +584,7 @@ wire [2:0]  mem_cstate;     // pce_sdram_ctrl's state -- the untested read path
 // this port, it is the first read pce_sdram_ctrl ever performs, and the loader
 // hangs in it on hardware. Checking the original beat three rounds of reasoning
 // about the handshake.
-rom_loader #(.DUMMY_READ(0), .VERIFY_READ(0)) loader (
+rom_loader #(.DUMMY_READ(0), .VERIFY_READ(0), .LINE16(1)) loader (
     .clk        (clk_sys),
     .rstn       (rst_cnt[17]),
     .mem_ready  (mem_ready),

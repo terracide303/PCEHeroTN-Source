@@ -410,11 +410,18 @@ always @(posedge clk_108m or negedge bus_reset_n) begin
                     p2_cs   <= 1'b1;
                     cstate  <= C_WR;
                 end else begin
-                    p2_addr <= {1'b0, ram_addr[22:2], 1'b0};
+                    // **ONE access, at the word the CPU actually asked for.**
+                    // The two-access assembly is gone: it was hand-written, it
+                    // is the prime suspect for the CPU getting wrong bytes, and
+                    // deleting it is cheaper than proving it correct. The word
+                    // address is simply ram_addr[22:1] -- the same expression
+                    // the write path has used for a quarter of a million
+                    // successful writes.
+                    p2_addr <= {1'b0, ram_addr[22:1]};
                     p2_ds   <= 2'b00;
                     p2_we   <= 1'b0;
                     p2_cs   <= 1'b1;
-                    cstate  <= C_RD0;
+                    cstate  <= C_RD1;
                 end
             end
 
@@ -455,11 +462,11 @@ always @(posedge clk_108m or negedge bus_reset_n) begin
         C_RD1:
             if (p2_done) begin
                 p2_cs      <= 1'b0;
-                ram_dout_w <= {p2_dout, word0};
-                ram_dout   <= (ram_addr[1:0] == 2'd0) ? word0[7:0]    :
-                              (ram_addr[1:0] == 2'd1) ? word0[15:8]   :
-                              (ram_addr[1:0] == 2'd2) ? p2_dout[7:0]  :
-                                                        p2_dout[15:8];
+                // The whole 16-bit word goes up in the low half; rom_loader
+                // with LINE16 = 1 selects the byte with rom_a[0]. No lanes to
+                // stitch and nothing to order wrongly.
+                ram_dout_w <= {16'd0, p2_dout};
+                ram_dout   <= ram_addr[0] ? p2_dout[15:8] : p2_dout[7:0];
                 cstate     <= C_DONE;
             end
 
