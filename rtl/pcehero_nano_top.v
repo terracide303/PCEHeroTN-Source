@@ -981,8 +981,13 @@ always @(posedge clk_sys) heartbeat <= heartbeat + 1'b1;
 // read clean and miss it entirely.
 reg vec_lo_seen = 0, vec_hi_seen = 0;
 reg vec_lo_bad  = 0, vec_hi_bad  = 0;
+// **Gated on `rom_hit`, not just `rom_rdy`.** `rom_rdy` stays high while the
+// cache holds a DIFFERENT line, so `rom_do` is then another address's byte and
+// a checker sampling on `rom_rdy` alone reports corruption that is not there.
+// That happened on this project and the reading was retracted; `rom_hit` exists
+// because of it.
 always @(posedge clk_sys) begin
-    if (!loading && rom_rdy && o_rom_rd) begin
+    if (!loading && rom_rdy && rom_hit && o_rom_rd) begin
         if (o_rom_a[21:0] == 22'h001FFE) begin
             vec_lo_seen <= 1'b1;
             if (rom_do != 8'h27) vec_lo_bad <= 1'b1;
@@ -1162,7 +1167,22 @@ end
 // Named for what it measures, not what it implies -- `$13` is the highest
 // register written, and rule 14's caveat applies: it does not prove `$05` was
 // among them.
-assign led[1] = ~full_init;        // his LED 5: **MAX_AR = $13 -- FULL VDC INIT**
+// **IS THE CPU GETTING THE RIGHT BYTES?**
+//
+// The single-access read did not fix it: LEDs 2 and 3 lit, 4 and 5 dark --
+// memory completes accesses, the core runs, and the game still never finishes
+// its VDC init. So the hand-rolled 32-bit assembly was NOT the bug, and the
+// read path stops being the suspect.
+//
+// The direct question is whether the CPU receives correct data at all. R-Type
+// II holds `27 E1` at $001FFE/$001FFF, and at reset MPR7 = $00 maps the vector
+// fetch there, so watching the CPU's OWN fetches against known values answers
+// it outright -- no inference from downstream behaviour.
+//
+// LED 5 is the self-check and MUST be lit for LEDs 4 and 3 to mean anything:
+// if the vector was never fetched, "not wrong" and "never looked" are the same
+// darkness. Rule 11.
+assign led[1] = ~(vec_lo_seen & vec_hi_seen); // his LED 5: SELF-CHECK -- vector fetched
 // **Count VRAM writes, do not just latch one.**
 //
 // `vram_written` is sticky, so it lights on a SINGLE write -- indistinguishable
@@ -1178,7 +1198,7 @@ assign led[1] = ~full_init;        // his LED 5: **MAX_AR = $13 -- FULL VDC INIT
 reg [12:0] vram_wr_cnt = 0;
 always @(posedge clk_sys)
     if (!loading && o_vram0_we && !vram_wr_cnt[12]) vram_wr_cnt <= vram_wr_cnt + 1'b1;
-assign led[2] = ~vram_wr_cnt[12]; // his LED 4: **VDC wrote VRAM >=4096 times** -- it is drawing
+assign led[2] = ~vec_lo_bad;      // his LED 4: **$001FFE came back WRONG** (not $27)
 // The "can the CPU address above 256 KB?" question is answered in the source,
 // not by an LED: pce_top masks it by construction --
 //
@@ -1204,7 +1224,7 @@ assign led[2] = ~vram_wr_cnt[12]; // his LED 4: **VDC wrote VRAM >=4096 times** 
 // EVER happen", which is the question. They are one flop each inside the VDC
 // with fanout one; seventeen wide debug ports once broke timing on this exact
 // path, so the budget here is deliberately tiny.
-assign led[3] = ~mem_done_cnt[8]; // his LED 3: >=256 memory accesses completed (proven good, kept)
+assign led[3] = ~vec_hi_bad;      // his LED 3: **$001FFF came back WRONG** (not $E1)
 assign led[4] = ~core_ran;        // his LED 2: **THE CORE LEFT RESET** (sticky)
 // Self-check: both bits above are sampled inside `if DCK_CE = '1'`. If the dot
 // clock is dead they read dark for a reason that has nothing to do with the
