@@ -1373,7 +1373,7 @@ always @(posedge clk_sys) begin
         max_page <= o_rom_a[12:8];
 end
 
-assign led[1] = ~scan_done;       // his LED 5: the scan FINISHED (ran at all)
+assign led[1] = ~loading;         // his LED 5: the core has been RELEASED
 // **Count VRAM writes, do not just latch one.**
 //
 // `vram_written` is sticky, so it lights on a SINGLE write -- indistinguishable
@@ -1389,7 +1389,7 @@ assign led[1] = ~scan_done;       // his LED 5: the scan FINISHED (ran at all)
 reg [12:0] vram_wr_cnt = 0;
 always @(posedge clk_sys)
     if (!loading && o_vram0_we && !vram_wr_cnt[12]) vram_wr_cnt <= vram_wr_cnt + 1'b1;
-assign led[2] = ~first_ok;        // his LED 4: byte 0 came back as $62
+assign led[2] = ~ldr_state[3];    // his LED 4: rom_loader's state, bit 3
 // The "can the CPU address above 256 KB?" question is answered in the source,
 // not by an LED: pce_top masks it by construction --
 //
@@ -1415,8 +1415,8 @@ assign led[2] = ~first_ok;        // his LED 4: byte 0 came back as $62
 // EVER happen", which is the question. They are one flop each inside the VDC
 // with fanout one; seventeen wide debug ports once broke timing on this exact
 // path, so the budget here is deliberately tiny.
-assign led[3] = ~first_byte_rd[7]; // his LED 3: what it ACTUALLY was, bit 7
-assign led[4] = ~first_byte_rd[6]; // his LED 2: bit 6
+assign led[3] = ~ldr_state[2];    // his LED 3: bit 2
+assign led[4] = ~ldr_state[1];    // his LED 2: bit 1
 // Self-check: both bits above are sampled inside `if DCK_CE = '1'`. If the dot
 // clock is dead they read dark for a reason that has nothing to do with the
 // guard. led[5] MUST be lit for led[3] and led[4] to mean anything.
@@ -1431,7 +1431,7 @@ assign led[4] = ~first_byte_rd[6]; // his LED 2: bit 6
 // always means TRUE -- and this line, written before that rule, is exactly what
 // it was written about. Now inverted like every other lamp: **LIT = still
 // loading.**
-assign led[5] = ~first_byte_rd[5]; // his LED 1: bit 5
+assign led[5] = ~ldr_state[0];    // his LED 1: bit 0
 // LOOPED: lit only if the loader ever restarted after the first load.
 //
 // This was reloads[0], which TOGGLES per reload -- so "loaded once" and

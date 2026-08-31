@@ -304,6 +304,9 @@ flash_reader reader (
     .start      (fl_start),
     .base_addr  (FLASH_BASE),
     .length     (ROM_BYTES),
+    // Only S_COPY can accept a byte. Everywhere else the reader must wait --
+    // the originals' we_req/we_ack handshake, in the shape this reader has.
+    .hold       (state != S_COPY),
     .dout       (fl_dout),
     .dout_valid (fl_valid),
     .dout_index (fl_index),
