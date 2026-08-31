@@ -11,3 +11,8 @@ sim/*.log
 *.pce
 *.ghw
 *.vcd
+
+# derived from roms/game.pce by the Verilog testbench; regenerate, do not commit
+sim/game.hex
+sim/*.vvp
+sim/*.vcd
