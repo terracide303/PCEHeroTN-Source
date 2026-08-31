@@ -278,6 +278,11 @@ module rom_loader #(
     output reg         first_ok,
     output reg  [7:0]  first_byte_rd,   // what address 0 ACTUALLY returned
 
+    // **The self-check that build 26 lacked.** Set when the verify read has
+    // COMPLETED, so "the byte was 0x00" and "the read never happened" are
+    // different readings instead of the same one.
+    output reg         verify_ran,
+
     output reg         rom_match,   // pass 2: every block matched
     output reg  [3:0]  bad_cnt,     // pass 2: HOW MANY blocks did not (0-8)
     output reg         any_bad,     // pass 1: at least one block did not
@@ -429,6 +434,7 @@ always @(posedge clk or negedge rstn) begin
         first_ok  <= 1'b0;
         scan_done <= 1'b0;
         first_byte_rd <= 8'd0;
+        verify_ran    <= 1'b0;
         ram_din16 <= 16'd0;
         ram_wword <= 1'b0;
         sdram_ok  <= 1'b0;
@@ -600,6 +606,11 @@ always @(posedge clk or negedge rstn) begin
         S_VERIFY: begin
             if (ram_busy) ram_req <= 1'b0;
             else if (!ram_req) begin
+                // **REPORT THE VALUE, NOT THE VERDICT.** sdram_ok alone is one
+                // bit that has never read true; first_byte_rd says WHICH byte
+                // came back, and the byte names its own failure mode.
+                first_byte_rd <= ram_dout;
+                verify_ran    <= 1'b1;
                 if (ram_dout == FIRST_BYTE) sdram_ok <= 1'b1;
                 verified <= 1'b1;
                 verified_out <= 1'b1;

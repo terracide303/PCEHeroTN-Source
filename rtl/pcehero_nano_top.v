@@ -584,7 +584,7 @@ wire [2:0]  mem_cstate;     // pce_sdram_ctrl's state -- the untested read path
 // this port, it is the first read pce_sdram_ctrl ever performs, and the loader
 // hangs in it on hardware. Checking the original beat three rounds of reasoning
 // about the handshake.
-wire rom_match, any_bad, first_ok, scan_done, ram_wword;
+wire rom_match, any_bad, first_ok, scan_done, ram_wword, verify_ran;
 wire [15:0] ram_din16;
 wire [7:0] first_byte_rd;
 wire [2:0] bad_blk;
@@ -604,7 +604,7 @@ wire [3:0] bad_cnt;
 //
 // With it off the loader takes the original's BOOT_REL path: copy done, release
 // the core.
-rom_loader #(.DUMMY_READ(0), .VERIFY_READ(0), .LINE16(1), .FULL_VERIFY(0)) loader (
+rom_loader #(.DUMMY_READ(0), .VERIFY_READ(1), .LINE16(1), .FULL_VERIFY(0)) loader (
     .clk        (clk_sys),
     .rstn       (rst_cnt[17]),
     .mem_ready  (mem_ready),
@@ -636,6 +636,7 @@ rom_loader #(.DUMMY_READ(0), .VERIFY_READ(0), .LINE16(1), .FULL_VERIFY(0)) loade
     .bad_cnt      (bad_cnt),
     .first_ok      (first_ok),
     .first_byte_rd (first_byte_rd),
+    .verify_ran    (verify_ran),
     .scan_done     (scan_done),
     .ram_din16     (ram_din16),
     .ram_wword     (ram_wword)
@@ -1417,7 +1418,32 @@ end
 // LED 5 dark: the ROM is still wrong, and LEDs 4-1 mean nothing.
 // LED 5 lit, 4-1 dark: the ROM is good and the game stops before touching video.
 
-assign led[1] = ~reset_vec_ok;    // his LED 5: CPU fetched $001FFE and got $27
+// **Build 33 reports the VALUE, not a verdict -- the rule I wrote and then
+// did not follow.**
+//
+// Proven elsewhere, so none of it is in question here: the flash holds the game
+// byte-for-byte (dumped and compared), and the ROM path moves 262144/262144
+// bytes exactly in simulation, with and without the VDC contending for slots.
+// Yet LED 5 stayed dark on silicon in builds 31 and 32.
+//
+// The one component nothing has ever tested is the instrument. reset_vec_ok has
+// been dark in EVERY build it has existed in, and I read that as evidence about
+// the ROM. A bit that has never once read true is an assumption, not a
+// measurement.
+//
+// So: turn the loader's single read of address 0 back on and show the byte.
+// Address 0 of this ROM is $62.
+//
+//   LED 5  the verify read COMPLETED  -- the self-check build 26 lacked
+//   LEDs 4-3-2-1  bits 7..4 of the byte that actually came back
+//
+// $62 -> 0110 -> LEDs 3 and 2 lit, 4 and 1 dark. Memory is fine and the CPU-side
+//   instrument was the liar.
+// $00 -> all dark -> nothing was ever written there.
+// $FF -> all lit  -> floating bus.
+// anything else names its own failure mode.
+// LED 5 dark -> the read never completed; LEDs 4-1 mean nothing.
+assign led[1] = ~verify_ran;      // his LED 5: the verify read COMPLETED
 // **Count VRAM writes, do not just latch one.**
 //
 // `vram_written` is sticky, so it lights on a SINGLE write -- indistinguishable
@@ -1433,7 +1459,7 @@ assign led[1] = ~reset_vec_ok;    // his LED 5: CPU fetched $001FFE and got $27
 reg [12:0] vram_wr_cnt = 0;
 always @(posedge clk_sys)
     if (!loading && o_vram0_we && !vram_wr_cnt[12]) vram_wr_cnt <= vram_wr_cnt + 1'b1;
-assign led[2] = ~vdc_written;     // his LED 4: CPU ever wrote a VDC register
+assign led[2] = ~first_byte_rd[7]; // his LED 4: byte at address 0, bit 7
 // The "can the CPU address above 256 KB?" question is answered in the source,
 // not by an LED: pce_top masks it by construction --
 //
@@ -1459,8 +1485,8 @@ assign led[2] = ~vdc_written;     // his LED 4: CPU ever wrote a VDC register
 // EVER happen", which is the question. They are one flop each inside the VDC
 // with fanout one; seventeen wide debug ports once broke timing on this exact
 // path, so the budget here is deliberately tiny.
-assign led[3] = ~above8k_seen;    // his LED 3: CPU ever left the reset bank
-assign led[4] = ~vdc_irq_seen;    // his LED 2: the VDC ever raised its IRQ
+assign led[3] = ~first_byte_rd[6]; // his LED 3: bit 6
+assign led[4] = ~first_byte_rd[5]; // his LED 2: bit 5
 // Self-check: both bits above are sampled inside `if DCK_CE = '1'`. If the dot
 // clock is dead they read dark for a reason that has nothing to do with the
 // guard. led[5] MUST be lit for led[3] and led[4] to mean anything.
@@ -1475,7 +1501,7 @@ assign led[4] = ~vdc_irq_seen;    // his LED 2: the VDC ever raised its IRQ
 // always means TRUE -- and this line, written before that rule, is exactly what
 // it was written about. Now inverted like every other lamp: **LIT = still
 // loading.**
-assign led[5] = ~vec_taken_s;     // his LED 1: CPU ever took the IRQ1 vector
+assign led[5] = ~first_byte_rd[4]; // his LED 1: bit 4
 // LOOPED: lit only if the loader ever restarted after the first load.
 //
 // This was reloads[0], which TOGGLES per reload -- so "loaded once" and
