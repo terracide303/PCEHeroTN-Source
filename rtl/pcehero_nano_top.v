@@ -1390,7 +1390,34 @@ end
 // **LIT = STILL LOADING. DARK = RELEASED.** `led[n] = ~signal` means lit
 // signals TRUE, and `loading` is true WHILE it loads. I wrote the reading guide
 // backwards and read the board wrong for a minute -- third time in this project.
-assign led[1] = ~loading;         // his LED 5: LIT while loading, DARK when done
+// **Build 30: the boot map, with the ROM proof folded into it.**
+//
+// Build 29 read loading=false, state 6 (S_FETCHED): the copy completes and the
+// core runs. Bars on the monitor, no game.
+//
+// Removing FULL_VERIFY also removed the proof that the ROM is correct. LED 5
+// buys it back for a few gates: the HuC6280 manual puts the reset vector at
+// physical $001FFE/$001FFF, this ROM holds 27 E1 there, and reset_vec_ok fires
+// only when the CPU FETCHES $001FFE and the byte coming back is $27 -- the
+// whole path, CPU through line cache through adapter through SDRAM, at a known
+// address with a known value.
+//
+// The manual also names a gate worth remembering: "the Interrupt Disable (I) is
+// set when the system is reset". Nothing can be taken until the game runs CLI,
+// so the chain is: map memory -> configure the VDC -> enable its interrupt ->
+// CLI -> wait for VSYNC. The Tech Notes' vsync_wait_loop is the LAST step, and
+// o_max_ar = 0 puts us earlier than that.
+//
+//   LED 5  reset vector fetched and correct  -- self-check, MUST be lit
+//   LED 4  a VDC register was ever written   -- did it configure video?
+//   LED 3  the CPU left the reset bank       -- did it reach the game?
+//   LED 2  the VDC ever raised its IRQ       -- is the heartbeat sent?
+//   LED 1  the CPU ever took the IRQ1 vector -- did it arrive and clear I?
+//
+// LED 5 dark: the ROM is still wrong, and LEDs 4-1 mean nothing.
+// LED 5 lit, 4-1 dark: the ROM is good and the game stops before touching video.
+
+assign led[1] = ~reset_vec_ok;    // his LED 5: CPU fetched $001FFE and got $27
 // **Count VRAM writes, do not just latch one.**
 //
 // `vram_written` is sticky, so it lights on a SINGLE write -- indistinguishable
@@ -1406,7 +1433,7 @@ assign led[1] = ~loading;         // his LED 5: LIT while loading, DARK when don
 reg [12:0] vram_wr_cnt = 0;
 always @(posedge clk_sys)
     if (!loading && o_vram0_we && !vram_wr_cnt[12]) vram_wr_cnt <= vram_wr_cnt + 1'b1;
-assign led[2] = ~ldr_state[3];    // his LED 4: rom_loader's state, bit 3
+assign led[2] = ~vdc_written;     // his LED 4: CPU ever wrote a VDC register
 // The "can the CPU address above 256 KB?" question is answered in the source,
 // not by an LED: pce_top masks it by construction --
 //
@@ -1432,8 +1459,8 @@ assign led[2] = ~ldr_state[3];    // his LED 4: rom_loader's state, bit 3
 // EVER happen", which is the question. They are one flop each inside the VDC
 // with fanout one; seventeen wide debug ports once broke timing on this exact
 // path, so the budget here is deliberately tiny.
-assign led[3] = ~ldr_state[2];    // his LED 3: bit 2
-assign led[4] = ~ldr_state[1];    // his LED 2: bit 1
+assign led[3] = ~above8k_seen;    // his LED 3: CPU ever left the reset bank
+assign led[4] = ~vdc_irq_seen;    // his LED 2: the VDC ever raised its IRQ
 // Self-check: both bits above are sampled inside `if DCK_CE = '1'`. If the dot
 // clock is dead they read dark for a reason that has nothing to do with the
 // guard. led[5] MUST be lit for led[3] and led[4] to mean anything.
@@ -1448,7 +1475,7 @@ assign led[4] = ~ldr_state[1];    // his LED 2: bit 1
 // always means TRUE -- and this line, written before that rule, is exactly what
 // it was written about. Now inverted like every other lamp: **LIT = still
 // loading.**
-assign led[5] = ~ldr_state[0];    // his LED 1: bit 0
+assign led[5] = ~vec_taken_s;     // his LED 1: CPU ever took the IRQ1 vector
 // LOOPED: lit only if the loader ever restarted after the first load.
 //
 // This was reloads[0], which TOGGLES per reload -- so "loaded once" and
