@@ -1277,9 +1277,27 @@ end
 //
 // A running maximum, so it cannot go down, and it is a value not a predicate --
 // rule 3: display a value before testing predicates about it.
+// **VOID ON THE FIRST TRY, AND MY MISTAKE.** The reset vector is at $001FFE,
+// which is page $1F = 31 -- the very TOP of the first 8 KB. So the CPU's first
+// ever fetch saturated the maximum and every lamp lit, meaning only "it fetched
+// its reset vector", which three earlier builds had already proven.
+//
+// Rule 11, third time today: an instrument whose reading is dominated by an
+// event that always happens. I had written $001FFE into two previous builds and
+// still did not see it.
+//
+// **Page 31 is now excluded.** The boot code lives at $0127 and the spin loop at
+// $0233, so nothing we care about is in the vector page, and excluding it makes
+// the maximum reflect executed CODE rather than the vector fetch.
+//
+// Self-check, and it is real this time: a reading of 0 would mean the CPU
+// fetched nothing below $1F00 at all, which contradicts the separately proven
+// execution -- so 0 indicts the instrument, and any non-zero value is a genuine
+// measurement of how far the boot got.
 reg [4:0] max_page = 0;
 always @(posedge clk_sys) begin
-    if (!loading && o_rom_rd && o_rom_a[21:13] == 9'd0 && o_rom_a[12:8] > max_page)
+    if (!loading && o_rom_rd && o_rom_a[21:13] == 9'd0
+        && o_rom_a[12:8] != 5'd31 && o_rom_a[12:8] > max_page)
         max_page <= o_rom_a[12:8];
 end
 
