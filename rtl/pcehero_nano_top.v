@@ -1082,6 +1082,29 @@ always @(posedge clk_sys) begin
         cpu_fetch_cnt <= cpu_fetch_cnt + 1'b1;
 end
 
+// **IS THE MACHINE ACTUALLY SWITCHED ON?**
+//
+// Eleven builds and nothing has ever measured this. Every conclusion about the
+// CPU has been inferred from something downstream -- whether it fetched, whether
+// it wrote a register -- and all of that is meaningless if the core is still
+// held in reset. Rule minus-two: measure the signal, not its consequences.
+//
+// `reset_n = sys_rst_n & ~loading & ~vram_clearing`, and `vram_clearing` now
+// runs AFTER loading (gated on `~loading`, which was the fix for the CPU
+// starvation). So the clear is the newest thing standing between the loader
+// finishing and the CPU starting, and it is unmeasured.
+//
+// Sticky, because the question is "did this EVER happen" -- a level would only
+// show the instant it is read.
+reg core_ran = 0;
+always @(posedge clk_sys) if (reset_n) core_ran <= 1'b1;
+
+// And whether the clear finishes at all. Its counter should reach 32768 in
+// about 6 ms -- 32768 falling edges of video_dlclk, which free-runs while the
+// core is in reset. If this stays dark the clear is stalled and the core can
+// never be released.
+wire clear_done = vclr_cnt[15];
+
 assign led[1] = ~cpu_fetch_cnt[8]; // his LED 5: **RUNNING** -- >=256 CPU fetches done
 // **Count VRAM writes, do not just latch one.**
 //
@@ -1124,8 +1147,8 @@ assign led[2] = ~ldr_state[2];    // his LED 4: loader state, bit 2
 // EVER happen", which is the question. They are one flop each inside the VDC
 // with fanout one; seventeen wide debug ports once broke timing on this exact
 // path, so the budget here is deliberately tiny.
-assign led[3] = ~ldr_state[1];    // his LED 3: loader state, bit 1
-assign led[4] = ~ldr_state[0];    // his LED 2: loader state, bit 0 (LSB)
+assign led[3] = ~clear_done;      // his LED 3: the VRAM clear finished
+assign led[4] = ~core_ran;        // his LED 2: **THE CORE LEFT RESET** (sticky)
 // Self-check: both bits above are sampled inside `if DCK_CE = '1'`. If the dot
 // clock is dead they read dark for a reason that has nothing to do with the
 // guard. led[5] MUST be lit for led[3] and led[4] to mean anything.
