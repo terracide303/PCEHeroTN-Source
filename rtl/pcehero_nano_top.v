@@ -1823,13 +1823,40 @@ always @(posedge clk_sys)
     if (!loading && o_rom_rd && (o_rom_a == 22'h001FF8 || o_rom_a == 22'h001FF9))
         forced_taken <= 1'b1;
 
+// **THE INSTRUMENT TAP, PIPELINED. Read this before adding another sticky bit.**
+//
+// Build 30 was described in its own commit as "no new logic, existing sticky
+// bits re-routed to LEDs". It came back at 42.380 MHz against a 43.2 floor with
+// real Setup TNS -- WORSE than build 28.
+//
+// The description was wrong. Those bits were unused, so synthesis had deleted
+// them AND everything feeding them. Routing them to LEDs resurrected a 22-bit
+// address comparator and a byte comparator hanging directly off o_rom_a/rom_do
+// -- the CPU's instruction fetch path, which is the critical path in this
+// design. Not new logic; NEWLY RETAINED logic, which costs exactly the same.
+//
+// A sticky bit does not need its answer in the same cycle. Register the taps
+// once, then compare from the registered copies: the wide comparators move off
+// the fetch path and into a slack-rich corner, at the price of one cycle of
+// latency that nothing here can observe.
+reg [21:0] dbg_rom_a  = 0;
+reg [7:0]  dbg_rom_do = 0;
+reg        dbg_rom_rd = 0, dbg_rom_rdy = 0, dbg_loading = 1;
+always @(posedge clk_sys) begin
+    dbg_rom_a   <= o_rom_a;
+    dbg_rom_do  <= rom_do;
+    dbg_rom_rd  <= o_rom_rd;
+    dbg_rom_rdy <= rom_rdy;
+    dbg_loading <= loading;
+end
+
 reg ie_any_s = 0, irq_vbl_s = 0, irq_rcr_s = 0, irq_any_s = 0, vec_taken_s = 0;
 always @(posedge clk_sys) if (!loading) begin
     if (o_cr_ie_vc | o_cr_ie_rc) ie_any_s <= 1'b1;
     if (o_irq_vbl)  irq_vbl_s <= 1'b1;
     if (o_irq_rcr)  irq_rcr_s <= 1'b1;
     if (o_irq_any)  irq_any_s <= 1'b1;
-    if (o_rom_rd && (o_rom_a == 22'h001FF8 || o_rom_a == 22'h001FF9))
+    if (dbg_rom_rd && (dbg_rom_a == 22'h001FF8 || dbg_rom_a == 22'h001FF9))
         vec_taken_s <= 1'b1;
 end
 
@@ -1914,7 +1941,7 @@ end
 // real happens after that, and all of it lives in other banks.
 reg above8k_seen = 0;
 always @(posedge clk_sys)
-    if (!loading && o_rom_rd && o_rom_a[21:13] != 9'd0) above8k_seen <= 1'b1;
+    if (!dbg_loading && dbg_rom_rd && dbg_rom_a[21:13] != 9'd0) above8k_seen <= 1'b1;
 
 reg vdc_irq_seen = 0;
 always @(posedge clk_sys)
@@ -1922,7 +1949,7 @@ always @(posedge clk_sys)
 
 reg reset_vec_ok = 0;
 always @(posedge clk_sys)
-    if (!loading && rom_rdy && o_rom_a == 22'h001FFE && rom_do == 8'h27)
+    if (!dbg_loading && dbg_rom_rdy && dbg_rom_a == 22'h001FFE && dbg_rom_do == 8'h27)
         reset_vec_ok <= 1'b1;
 
 reg [21:0] fetches = 0;
