@@ -1255,7 +1255,35 @@ end
 //
 // Named for what it measures, not what it implies: it is the HIGHEST register
 // written and does not prove `$05` was among them. Rule 14's caveat.
-assign led[1] = ~o_max_ar[4];     // his LED 5: MAX_AR bit 4 (most significant)
+// **WHERE IN THE FIRST 8 KB DOES IT STOP?**
+//
+// `MAX_AR` read 0: the game never writes a single VDC register with data. With
+// the coverage map all-dark, the picture is stable -- the CPU starts correctly,
+// stays inside the first 8 KB, and configures nothing.
+//
+// **But "under 8 KB" may not mean "got nowhere".** The OLD build's recorded end
+// state is the game spinning at `$0233` waiting for a vblank interrupt that
+// never fires -- and `$0233` is inside the first 8 KB. So this reading is also
+// consistent with the game booting correctly and stopping exactly where the old
+// build stops, which would make this not a memory fault at all.
+//
+// Nothing so far can separate those, because the coverage map's resolution is
+// 8 KB. So: the highest `rom_a[12:8]` ever fetched -- the furthest 256-byte page
+// reached inside the first 8 KB, as a 5-bit number, LED 5 most significant.
+//
+//    1   -> only $0100-$01FF. The reset entry at $E127 -> $0127 and no further
+//    2   -> reached $0200-$02FF. **That is where $0233's spin loop lives**
+//    3+  -> got past the loop into real initialisation
+//
+// A running maximum, so it cannot go down, and it is a value not a predicate --
+// rule 3: display a value before testing predicates about it.
+reg [4:0] max_page = 0;
+always @(posedge clk_sys) begin
+    if (!loading && o_rom_rd && o_rom_a[21:13] == 9'd0 && o_rom_a[12:8] > max_page)
+        max_page <= o_rom_a[12:8];
+end
+
+assign led[1] = ~max_page[4];     // his LED 5: furthest 256-byte page, bit 4
 // **Count VRAM writes, do not just latch one.**
 //
 // `vram_written` is sticky, so it lights on a SINGLE write -- indistinguishable
@@ -1271,7 +1299,7 @@ assign led[1] = ~o_max_ar[4];     // his LED 5: MAX_AR bit 4 (most significant)
 reg [12:0] vram_wr_cnt = 0;
 always @(posedge clk_sys)
     if (!loading && o_vram0_we && !vram_wr_cnt[12]) vram_wr_cnt <= vram_wr_cnt + 1'b1;
-assign led[2] = ~o_max_ar[3];     // his LED 4: MAX_AR bit 3
+assign led[2] = ~max_page[3];     // his LED 4: bit 3
 // The "can the CPU address above 256 KB?" question is answered in the source,
 // not by an LED: pce_top masks it by construction --
 //
@@ -1297,8 +1325,8 @@ assign led[2] = ~o_max_ar[3];     // his LED 4: MAX_AR bit 3
 // EVER happen", which is the question. They are one flop each inside the VDC
 // with fanout one; seventeen wide debug ports once broke timing on this exact
 // path, so the budget here is deliberately tiny.
-assign led[3] = ~o_max_ar[2];     // his LED 3: MAX_AR bit 2
-assign led[4] = ~o_max_ar[1];     // his LED 2: MAX_AR bit 1
+assign led[3] = ~max_page[2];     // his LED 3: bit 2
+assign led[4] = ~max_page[1];     // his LED 2: bit 1
 // Self-check: both bits above are sampled inside `if DCK_CE = '1'`. If the dot
 // clock is dead they read dark for a reason that has nothing to do with the
 // guard. led[5] MUST be lit for led[3] and led[4] to mean anything.
@@ -1313,7 +1341,7 @@ assign led[4] = ~o_max_ar[1];     // his LED 2: MAX_AR bit 1
 // always means TRUE -- and this line, written before that rule, is exactly what
 // it was written about. Now inverted like every other lamp: **LIT = still
 // loading.**
-assign led[5] = ~o_max_ar[0];     // his LED 1: MAX_AR bit 0 (least significant)
+assign led[5] = ~max_page[0];     // his LED 1: bit 0 (least significant)
 // LOOPED: lit only if the loader ever restarted after the first load.
 //
 // This was reloads[0], which TOGGLES per reload -- so "loaded once" and
