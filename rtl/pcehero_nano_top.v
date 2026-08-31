@@ -1146,7 +1146,23 @@ always @(posedge clk_sys) begin
         mem_done_cnt <= mem_done_cnt + 1'b1;
 end
 
-assign led[1] = ~mem_done_cnt[8];  // his LED 5: **>=256 MEMORY ACCESSES COMPLETED SINCE POWER-UP**
+// **Bars on screen but no picture. Two very different causes, and nothing
+// currently distinguishes them:**
+//
+//   1. the game runs fine and the VIDEO path is wrong -- the named suspect, the
+//      VDC's address captured a dot late from a clk_sys register
+//   2. the game does not run correctly at all -- memory delivers data, but the
+//      wrong data, so the CPU executes rubbish
+//
+// `MAX_AR` is the measure this project already had for exactly that split: the
+// highest VDC register the game ever writes with real data. `$13` means a
+// COMPLETE initialisation through the DMA registers, which only happens if the
+// CPU executed the boot code correctly.
+//
+// Named for what it measures, not what it implies -- `$13` is the highest
+// register written, and rule 14's caveat applies: it does not prove `$05` was
+// among them.
+assign led[1] = ~full_init;        // his LED 5: **MAX_AR = $13 -- FULL VDC INIT**
 // **Count VRAM writes, do not just latch one.**
 //
 // `vram_written` is sticky, so it lights on a SINGLE write -- indistinguishable
@@ -1162,7 +1178,7 @@ assign led[1] = ~mem_done_cnt[8];  // his LED 5: **>=256 MEMORY ACCESSES COMPLET
 reg [12:0] vram_wr_cnt = 0;
 always @(posedge clk_sys)
     if (!loading && o_vram0_we && !vram_wr_cnt[12]) vram_wr_cnt <= vram_wr_cnt + 1'b1;
-assign led[2] = ~mem_cstate[1];   // his LED 4: controller state, bit 1 (of 2)
+assign led[2] = ~vram_wr_cnt[12]; // his LED 4: **VDC wrote VRAM >=4096 times** -- it is drawing
 // The "can the CPU address above 256 KB?" question is answered in the source,
 // not by an LED: pce_top masks it by construction --
 //
@@ -1188,7 +1204,7 @@ assign led[2] = ~mem_cstate[1];   // his LED 4: controller state, bit 1 (of 2)
 // EVER happen", which is the question. They are one flop each inside the VDC
 // with fanout one; seventeen wide debug ports once broke timing on this exact
 // path, so the budget here is deliberately tiny.
-assign led[3] = ~mem_cstate[0];   // his LED 3: controller state, bit 0 (of 2)
+assign led[3] = ~mem_done_cnt[8]; // his LED 3: >=256 memory accesses completed (proven good, kept)
 assign led[4] = ~core_ran;        // his LED 2: **THE CORE LEFT RESET** (sticky)
 // Self-check: both bits above are sampled inside `if DCK_CE = '1'`. If the dot
 // clock is dead they read dark for a reason that has nothing to do with the
