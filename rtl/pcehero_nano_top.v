@@ -1201,7 +1201,32 @@ end
 // `mism_00` is the self-check: address 0 is fetched on essentially every boot,
 // so if that bit never has the chance to set, none of the others mean anything
 // either. All four gated on `rom_hit`, for the reason recorded above.
-assign led[1] = ~mism_1F;         // his LED 5: $001FFE wrong (known good -- expect DARK)
+// **EXECUTION COVERAGE. Which parts of the ROM does the CPU actually read?**
+//
+// Reading of the corruption map: every lamp dark, LED 1 dark too.
+//
+// **Half that reading was void and it was my instrument's fault.** `mism_10`
+// and `mism_20` only set if the CPU FETCHES $010000 and $020000 -- I gave them
+// no "seen" bit, so dark meant "correct OR never fetched". Two causes, one
+// darkness, which is precisely rule 11. `$001FFE` is trustworthy because the
+// previous build separately proved the CPU fetches it; the upper two are not.
+//
+// And LED 1 said why: the CPU never fetched above 128 KB at all. So those two
+// addresses were almost certainly never read.
+//
+// What is actually wanted is the coverage itself. `bank_or` is a sticky OR of
+// `rom_a[17:13]` across every fetch, so these five lamps say which address bits
+// the CPU has EVER driven -- a map of how far through the ROM it gets.
+//
+//   all dark            -> the CPU has only ever fetched inside the first 8 KB
+//   some lit            -> it reaches those regions
+//   pattern over boots  -> compare against a good boot on the old build
+//
+// Self-checking by construction: a CPU that fetches nothing at all also reads
+// all-dark, but LED 6 blinking plus the earlier vector-fetch proof already
+// establish that it fetches. And rom_a[12:0] is not covered, so "all dark" means
+// the first 8 KB, not "nothing".
+assign led[1] = ~bank_or[4];      // his LED 5: fetched with rom_a[17] set (>=128 KB)
 // **Count VRAM writes, do not just latch one.**
 //
 // `vram_written` is sticky, so it lights on a SINGLE write -- indistinguishable
@@ -1217,7 +1242,7 @@ assign led[1] = ~mism_1F;         // his LED 5: $001FFE wrong (known good -- exp
 reg [12:0] vram_wr_cnt = 0;
 always @(posedge clk_sys)
     if (!loading && o_vram0_we && !vram_wr_cnt[12]) vram_wr_cnt <= vram_wr_cnt + 1'b1;
-assign led[2] = ~mism_00;         // his LED 4: **$000000 wrong** (not $62)
+assign led[2] = ~bank_or[3];      // his LED 4: fetched with rom_a[16] set (>=64 KB)
 // The "can the CPU address above 256 KB?" question is answered in the source,
 // not by an LED: pce_top masks it by construction --
 //
@@ -1243,8 +1268,8 @@ assign led[2] = ~mism_00;         // his LED 4: **$000000 wrong** (not $62)
 // EVER happen", which is the question. They are one flop each inside the VDC
 // with fanout one; seventeen wide debug ports once broke timing on this exact
 // path, so the budget here is deliberately tiny.
-assign led[3] = ~mism_10;         // his LED 3: **$010000 wrong** (not $CE) -- second 64 KB
-assign led[4] = ~mism_20;         // his LED 2: **$020000 wrong** (not $E0) -- third 64 KB
+assign led[3] = ~bank_or[2];      // his LED 3: fetched with rom_a[15] set (>=32 KB)
+assign led[4] = ~bank_or[1];      // his LED 2: fetched with rom_a[14] set (>=16 KB)
 // Self-check: both bits above are sampled inside `if DCK_CE = '1'`. If the dot
 // clock is dead they read dark for a reason that has nothing to do with the
 // guard. led[5] MUST be lit for led[3] and led[4] to mean anything.
@@ -1259,7 +1284,7 @@ assign led[4] = ~mism_20;         // his LED 2: **$020000 wrong** (not $E0) -- t
 // always means TRUE -- and this line, written before that rule, is exactly what
 // it was written about. Now inverted like every other lamp: **LIT = still
 // loading.**
-assign led[5] = ~bank_or[4];      // his LED 1: CPU has fetched from bank >= 16 (high ROM reached)
+assign led[5] = ~bank_or[0];      // his LED 1: fetched with rom_a[13] set (>=8 KB)
 // LOOPED: lit only if the loader ever restarted after the first load.
 //
 // This was reloads[0], which TOGGLES per reload -- so "loaded once" and
