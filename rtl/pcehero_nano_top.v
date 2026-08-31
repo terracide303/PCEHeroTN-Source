@@ -1387,7 +1387,10 @@ always @(posedge clk_sys) begin
         max_page <= o_rom_a[12:8];
 end
 
-assign led[1] = ~loading;         // his LED 5: the core has been RELEASED
+// **LIT = STILL LOADING. DARK = RELEASED.** `led[n] = ~signal` means lit
+// signals TRUE, and `loading` is true WHILE it loads. I wrote the reading guide
+// backwards and read the board wrong for a minute -- third time in this project.
+assign led[1] = ~loading;         // his LED 5: LIT while loading, DARK when done
 // **Count VRAM writes, do not just latch one.**
 //
 // `vram_written` is sticky, so it lights on a SINGLE write -- indistinguishable
