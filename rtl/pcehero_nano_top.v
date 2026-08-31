@@ -584,7 +584,7 @@ wire [2:0]  mem_cstate;     // pce_sdram_ctrl's state -- the untested read path
 // this port, it is the first read pce_sdram_ctrl ever performs, and the loader
 // hangs in it on hardware. Checking the original beat three rounds of reasoning
 // about the handshake.
-wire rom_match, any_bad;
+wire rom_match, any_bad, first_ok;
 wire [2:0] bad_blk;
 wire [3:0] bad_cnt;
 
@@ -617,7 +617,8 @@ rom_loader #(.DUMMY_READ(0), .VERIFY_READ(0), .LINE16(1), .FULL_VERIFY(1)) loade
     .rom_match    (rom_match),
     .any_bad      (any_bad),
     .bad_blk      (bad_blk),
-    .bad_cnt      (bad_cnt)
+    .bad_cnt      (bad_cnt),
+    .first_ok     (first_ok)
 );
 
 // ---------------------------------------------------------------------------
@@ -1302,6 +1303,33 @@ end
 // fetched nothing below $1F00 at all, which contradicts the separately proven
 // execution -- so 0 indicts the instrument, and any non-zero value is a genuine
 // measurement of how far the boot got.
+// **Build 26 maps the boot, from the docs and the working original.**
+//
+// Two things settled the plan, and neither was reasoning about our own RTL.
+//
+// memory_ctrl -- the controller in the build that PUTS A PICTURE ON SCREEN --
+// does masked single-byte writes for every ROM byte: replicate across all four
+// lanes, unmask one with sdram_addr[1:0]. So byte-masked writing works on this
+// chip with this ROM, and "the mask never landed" is dead. That makes the block
+// checksum the prime suspect rather than the memory.
+//
+// The HuC62 Tech Notes give the standard boot: init, zero the vsync counters,
+// then "wait in the loop until vsync_count is incremented in vsync_handle".
+// A program that runs a lot of code, stops, never touches video, and does it
+// identically every power-up is the exact shape of a machine waiting for a
+// VSYNC interrupt that never arrives.
+//
+// Five independent yes/no facts, no counters, nothing that can saturate:
+//   LED 5  byte 0 reads back as $62      -- self-check; should be LIT
+//   LED 4  the VDC ever raised its IRQ   -- is the heartbeat being sent?
+//   LED 3  the CPU ever took it          -- did it arrive?
+//   LED 2  the CPU ever wrote the VDC    -- did it get past the wait?
+//   LED 1  the CPU ever left the 8 KB    -- did it reach the game?
+//
+// LED 5 dark means memory is real after all, and 4-1 do not matter yet.
+// LED 5 lit and 4-3-2-1 dark is the doc's hypothesis confirmed.
+// All five dark means the loader never released the core. Void.
+//
 // **Build 25 asks whether build 24 measured or imagined it.**
 //
 // Build 24 read: LED 4 lit, LEDs 3-2-1 dark -- block 0 of 8 failed. But the
@@ -1337,7 +1365,7 @@ always @(posedge clk_sys) begin
         max_page <= o_rom_a[12:8];
 end
 
-assign led[1] = ~rom_match;       // his LED 5: PASS 2 found every block good
+assign led[1] = ~first_ok;        // his LED 5: byte 0 reads back as $62
 // **Count VRAM writes, do not just latch one.**
 //
 // `vram_written` is sticky, so it lights on a SINGLE write -- indistinguishable
@@ -1353,7 +1381,7 @@ assign led[1] = ~rom_match;       // his LED 5: PASS 2 found every block good
 reg [12:0] vram_wr_cnt = 0;
 always @(posedge clk_sys)
     if (!loading && o_vram0_we && !vram_wr_cnt[12]) vram_wr_cnt <= vram_wr_cnt + 1'b1;
-assign led[2] = ~bad_cnt[3];      // his LED 4: pass-2 bad-block count, bit 3
+assign led[2] = ~vdc_irq_seen;    // his LED 4: the VDC ever raised its IRQ
 // The "can the CPU address above 256 KB?" question is answered in the source,
 // not by an LED: pce_top masks it by construction --
 //
@@ -1379,8 +1407,8 @@ assign led[2] = ~bad_cnt[3];      // his LED 4: pass-2 bad-block count, bit 3
 // EVER happen", which is the question. They are one flop each inside the VDC
 // with fanout one; seventeen wide debug ports once broke timing on this exact
 // path, so the budget here is deliberately tiny.
-assign led[3] = ~bad_cnt[2];      // his LED 3: bit 2
-assign led[4] = ~bad_cnt[1];      // his LED 2: bit 1
+assign led[3] = ~vec_taken_s;     // his LED 3: CPU ever fetched the IRQ1 vector
+assign led[4] = ~vdc_written;     // his LED 2: CPU ever wrote a VDC register
 // Self-check: both bits above are sampled inside `if DCK_CE = '1'`. If the dot
 // clock is dead they read dark for a reason that has nothing to do with the
 // guard. led[5] MUST be lit for led[3] and led[4] to mean anything.
@@ -1395,7 +1423,7 @@ assign led[4] = ~bad_cnt[1];      // his LED 2: bit 1
 // always means TRUE -- and this line, written before that rule, is exactly what
 // it was written about. Now inverted like every other lamp: **LIT = still
 // loading.**
-assign led[5] = ~bad_cnt[0];      // his LED 1: bit 0 (count, not a block number)
+assign led[5] = ~above8k_seen;    // his LED 1: CPU ever addressed above 8 KB
 // LOOPED: lit only if the loader ever restarted after the first load.
 //
 // This was reloads[0], which TOGGLES per reload -- so "loaded once" and
@@ -1828,6 +1856,13 @@ always @(posedge clk_sys) begin
     if (!loading && o_vce_wr) vce_written <= 1'b1;
     if (!loading && o_vdc_wr) vdc_written <= 1'b1;
 end
+
+// Did the CPU ever address anything outside the reset bank? The HuC62 Tech
+// Notes' boot shape is: init, then sit in a loop waiting for VSYNC. Everything
+// real happens after that, and all of it lives in other banks.
+reg above8k_seen = 0;
+always @(posedge clk_sys)
+    if (!loading && o_rom_rd && o_rom_a[21:13] != 9'd0) above8k_seen <= 1'b1;
 
 reg vdc_irq_seen = 0;
 always @(posedge clk_sys)

@@ -243,6 +243,14 @@ module rom_loader #(
     // genuinely corrupt. Pass 2 follows a read, not a write, so it is clean of
     // that artefact. If pass 2 disagrees with pass 1, the MEASUREMENT was wrong,
     // not the memory.
+    // **One byte, read back through the whole chain, compared to a value we
+    // already know is right.** rom_ok proves flash delivers $62; this proves
+    // SDRAM gives it back. It is the smallest possible check on the memory
+    // path, and it is deliberately independent of the block checksums -- which
+    // are now the prime suspect, because memory_ctrl does masked single-byte
+    // writes for every ROM byte in the build that puts a picture on screen.
+    output reg         first_ok,
+
     output reg         rom_match,   // pass 2: every block matched
     output reg  [3:0]  bad_cnt,     // pass 2: HOW MANY blocks did not (0-8)
     output reg         any_bad,     // pass 1: at least one block did not
@@ -380,6 +388,7 @@ always @(posedge clk or negedge rstn) begin
         bad_blk   <= 3'd0;
         bad_cnt   <= 4'd0;
         pass      <= 1'b0;
+        first_ok  <= 1'b0;
         sdram_ok  <= 1'b0;
         verified_out <= 1'b0;
         verified  <= 1'b0;
@@ -480,6 +489,9 @@ always @(posedge clk or negedge rstn) begin
             if (ram_busy) ram_req <= 1'b0;
             else if (!ram_req) begin
                 rd_sum <= rd_acc;
+                // Pass 2 only: pass 1's first read is the turnaround read.
+                if (pass && scan_addr == 18'd0 && ram_dout == FIRST_BYTE)
+                    first_ok <= 1'b1;
                 if (scan_addr[14:0] == 15'h7FFF
                     && rd_acc != wr_blk[scan_addr[17:15]]) begin
                     if (!pass) begin
