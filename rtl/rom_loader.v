@@ -78,6 +78,30 @@ module rom_loader #(
     // copy, exactly as the original does. Cost: `sdram_ok` never sets -- a
     // diagnostic the original never had either.
     //
+    // **Why we do NOT also copy the original's CPU_CLKRST wait.** Checked, and
+    // it cannot be copied -- the original's release is:
+    //
+    //     when BOOT_REL =>
+    //         if CPU_CLKRST = '1' then ROM_RESET_N <= '1';
+    //
+    // `CPU_CLKRST` comes from the ORIGINAL's `huc6280.vhd`, where `CLKDIV_HI`
+    // increments on every clock unconditionally and `CLKRST_FF` pulses when it
+    // wraps to zero. It is a FREE-RUNNING phase marker: it fires whether or not
+    // the CPU is in reset and whether or not ROM_RDY is high. Waiting on it is
+    // therefore always safe there.
+    //
+    // **Our CPU is MiSTer's HUC6280, which has no such output.** The nearest
+    // signal is `rom_clken`, from `CPU_CE` -- and HUC6280.vhd only pulses CE
+    // while `WAIT_N` is high, `WAIT_N` is `ROM_RDY`, and `rom_rdy` is low while
+    // `loading` is high. So waiting for it before releasing would wait forever
+    // on a pulse our own not-ready signal suppresses. **That is the exact
+    // deadlock this project hit twice** -- see the ROM_CLKEN and ROM_RDY
+    // comments below.
+    //
+    // So: release immediately after the copy. Same behaviour as the original
+    // minus a phase alignment our CPU cannot provide, and the alternative is a
+    // guaranteed hang rather than a possible one.
+    //
     // Defaults to 1 so build_rom.tcl's reference design is unchanged.
     parameter        VERIFY_READ = 1
 ) (
