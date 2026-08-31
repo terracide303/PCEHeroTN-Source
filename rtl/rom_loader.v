@@ -61,7 +61,25 @@ module rom_loader #(
     //
     // **Defaults to 0 so build_rom.tcl's reference design is bit-identical.**
     // Only pcehero_nano_top.v passes 1.
-    parameter        DUMMY_READ = 0
+    parameter        DUMMY_READ = 0,
+
+    // **The original core does not do this at all.**
+    //
+    // `source/src/pc_engine/pce_top.vhd`, the DE0-Nano boot state machine:
+    // BOOT_READ_1 -> BOOT_READ_2 -> BOOT_WRITE_1/2 -> ... -> BOOT_REL, and
+    // BOOT_REL simply does `ROM_RESET_N <= '1'` once `CPU_CLKRST` is high.
+    // **It copies and releases. It never reads anything back.**
+    //
+    // S_VERIFY is ours -- a self-check invented for this port. It is also the
+    // FIRST READ pce_sdram_ctrl ever performs (the whole copy is writes), and
+    // the loader hangs in it on hardware.
+    //
+    // With VERIFY_READ = 0 the loader releases the core straight after the
+    // copy, exactly as the original does. Cost: `sdram_ok` never sets -- a
+    // diagnostic the original never had either.
+    //
+    // Defaults to 1 so build_rom.tcl's reference design is unchanged.
+    parameter        VERIFY_READ = 1
 ) (
     input  wire        clk,
     input  wire        rstn,
@@ -290,10 +308,18 @@ always @(posedge clk or negedge rstn) begin
                 //
                 // With DUMMY_READ, burn one read first -- the turnaround read
                 // is unreliable and this is exactly where it lands.
-                ram_addr  <= SDRAM_BASE;
-                ram_write <= 1'b0;
-                ram_req   <= 1'b1;
-                state     <= DUMMY_READ ? S_DUMMY : S_VERIFY;
+                if (VERIFY_READ) begin
+                    ram_addr  <= SDRAM_BASE;
+                    ram_write <= 1'b0;
+                    ram_req   <= 1'b1;
+                    state     <= DUMMY_READ ? S_DUMMY : S_VERIFY;
+                end else begin
+                    // The original's BOOT_REL: copy done, release the core.
+                    verified     <= 1'b1;
+                    verified_out <= 1'b1;
+                    loading      <= 1'b0;
+                    state        <= S_RUN;
+                end
             end
         end
 

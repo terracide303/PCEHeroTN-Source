@@ -578,7 +578,13 @@ wire [2:0]  mem_cstate;     // pce_sdram_ctrl's state -- the untested read path
 // What it cost to have it: `sdram_ok` may sit on the unreliable
 // write-to-read turnaround read. That is a DIAGNOSTIC being slightly wrong.
 // What it costs to keep it: the machine does not boot. Easy trade.
-rom_loader #(.DUMMY_READ(0)) loader (
+// **VERIFY_READ = 0: copy, then release, exactly as the original core does.**
+// `source/src/pc_engine/pce_top.vhd`'s BOOT_REL asserts ROM_RESET_N straight
+// after the copy and never reads anything back. Our S_VERIFY is an invention of
+// this port, it is the first read pce_sdram_ctrl ever performs, and the loader
+// hangs in it on hardware. Checking the original beat three rounds of reasoning
+// about the handshake.
+rom_loader #(.DUMMY_READ(0), .VERIFY_READ(0)) loader (
     .clk        (clk_sys),
     .rstn       (rst_cnt[17]),
     .mem_ready  (mem_ready),
