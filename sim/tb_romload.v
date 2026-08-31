@@ -60,6 +60,24 @@ module tb_romload;
 
     reg  [21:0] rom_a = 0;  reg rom_rd = 0;
 
+    // **THE CHIPSET PORT, WHICH THE FIRST VERSION OF THIS BENCH TIED OFF.**
+    //
+    // That omission is the difference between the bench and the board. On
+    // hardware the VDC asserts vram_rd in nearly every slot and the chipset
+    // port has priority; the CPU only gets the slots the VDC leaves. The ROM
+    // path passed 262144/262144 here with the port idle, and LED 5 was still
+    // dark on silicon -- so contention is the untested interaction.
+    //
+    // The VDC is held in reset while the ROM loads, so this stays quiet during
+    // the copy and hammers during the read-back, which is exactly when
+    // reset_vec_ok is evaluated on hardware.
+    reg         vdc_rd   = 0;
+    reg  [16:0] vdc_addr = 0;
+    always @(posedge clk_sys) if (!loading) begin
+        vdc_rd   <= 1'b1;
+        vdc_addr <= vdc_addr + 17'd1;
+    end
+
     wire sdram_clk, sdram_cke, sdram_cs_n, sdram_cas_n, sdram_ras_n, sdram_wen_n;
     wire [10:0] sdram_addr; wire [1:0] sdram_ba; wire [3:0] sdram_dqm;
     wire [31:0] sdram_dq;
@@ -90,7 +108,8 @@ module tb_romload;
         .ram_din(ram_din), .ram_req(ram_req), .ram_write(ram_write),
         .ram_addr(ram_addr), .ram_dout(ram_dout), .ram_dout_w(ram_dout_w),
         .ram_busy(ram_busy),
-        .vram_din(16'd0), .vram_write(1'b0), .vram_rd(1'b0), .vram_addr(17'd0),
+        .vram_din(16'd0), .vram_write(1'b0), .vram_rd(vdc_rd),
+        .vram_addr(vdc_addr),
         .vram_dout(), .bus_rfsh_n(1'b1), .mem_ready(mem_ready), .cstate_out(),
         .O_sdram_clk(sdram_clk), .O_sdram_cke(sdram_cke),
         .O_sdram_cs_n(sdram_cs_n), .O_sdram_cas_n(sdram_cas_n),
