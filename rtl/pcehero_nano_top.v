@@ -1226,7 +1226,36 @@ end
 // all-dark, but LED 6 blinking plus the earlier vector-fetch proof already
 // establish that it fetches. And rom_a[12:0] is not covered, so "all dark" means
 // the first 8 KB, not "nothing".
-assign led[1] = ~bank_or[4];      // his LED 5: fetched with rom_a[17] set (>=128 KB)
+// **HOW FAR DOES THE VDC INIT ACTUALLY GET?**
+//
+// Coverage reading: every lamp dark. **The CPU only ever executes inside the
+// first 8 KB** -- rom_a[17:13] never non-zero. Predicted, so the working
+// assumption holds.
+//
+// That matters because the OLD build's notes say the opposite: "the CPU boots,
+// ranges across the whole ROM, configures the VDC". Same correct reset vector,
+// same correct data, and ours stops far earlier.
+//
+// `MAX_AR` is the highest VDC register the game has ever written with real
+// data, and it characterised this whole boot in one reading before: `$13` is a
+// complete init through the DMA registers, `0` means not one register ever took
+// data. Five bits, five lamps, read as a binary number with LED 5 most
+// significant.
+//
+//   0        no register ever written with data -- the CPU never gets there
+//   1-2      MAWR/MARR/VWR only: VRAM access, no configuration at all
+//   5        reached CR ($05), which is where the game enables vblank
+//   $08-13   scroll and DMA registers: init got a long way
+//   $13      COMPLETE
+//
+// Self-checking by construction, per rule 16e: all-dark is `MAX_AR = 0`, which
+// is a RESULT and not an absence -- an earlier build separately proved the VDC
+// does see CPU register writes, so zero here means the game never writes one
+// with data, not that nothing was looked at.
+//
+// Named for what it measures, not what it implies: it is the HIGHEST register
+// written and does not prove `$05` was among them. Rule 14's caveat.
+assign led[1] = ~o_max_ar[4];     // his LED 5: MAX_AR bit 4 (most significant)
 // **Count VRAM writes, do not just latch one.**
 //
 // `vram_written` is sticky, so it lights on a SINGLE write -- indistinguishable
@@ -1242,7 +1271,7 @@ assign led[1] = ~bank_or[4];      // his LED 5: fetched with rom_a[17] set (>=12
 reg [12:0] vram_wr_cnt = 0;
 always @(posedge clk_sys)
     if (!loading && o_vram0_we && !vram_wr_cnt[12]) vram_wr_cnt <= vram_wr_cnt + 1'b1;
-assign led[2] = ~bank_or[3];      // his LED 4: fetched with rom_a[16] set (>=64 KB)
+assign led[2] = ~o_max_ar[3];     // his LED 4: MAX_AR bit 3
 // The "can the CPU address above 256 KB?" question is answered in the source,
 // not by an LED: pce_top masks it by construction --
 //
@@ -1268,8 +1297,8 @@ assign led[2] = ~bank_or[3];      // his LED 4: fetched with rom_a[16] set (>=64
 // EVER happen", which is the question. They are one flop each inside the VDC
 // with fanout one; seventeen wide debug ports once broke timing on this exact
 // path, so the budget here is deliberately tiny.
-assign led[3] = ~bank_or[2];      // his LED 3: fetched with rom_a[15] set (>=32 KB)
-assign led[4] = ~bank_or[1];      // his LED 2: fetched with rom_a[14] set (>=16 KB)
+assign led[3] = ~o_max_ar[2];     // his LED 3: MAX_AR bit 2
+assign led[4] = ~o_max_ar[1];     // his LED 2: MAX_AR bit 1
 // Self-check: both bits above are sampled inside `if DCK_CE = '1'`. If the dot
 // clock is dead they read dark for a reason that has nothing to do with the
 // guard. led[5] MUST be lit for led[3] and led[4] to mean anything.
@@ -1284,7 +1313,7 @@ assign led[4] = ~bank_or[1];      // his LED 2: fetched with rom_a[14] set (>=16
 // always means TRUE -- and this line, written before that rule, is exactly what
 // it was written about. Now inverted like every other lamp: **LIT = still
 // loading.**
-assign led[5] = ~bank_or[0];      // his LED 1: fetched with rom_a[13] set (>=8 KB)
+assign led[5] = ~o_max_ar[0];     // his LED 1: MAX_AR bit 0 (least significant)
 // LOOPED: lit only if the loader ever restarted after the first load.
 //
 // This was reloads[0], which TOGGLES per reload -- so "loaded once" and
