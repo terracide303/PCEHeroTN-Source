@@ -469,8 +469,15 @@ always @(posedge clk or negedge rstn) begin
                     rom_ok <= 1'b1;
                 // Accumulate, and keep the running total in the block's slot.
                 // The last byte of a block leaves that block's total behind.
-                wr_sum              <= wr_acc;
-                wr_blk[fl_index[17:15]] <= wr_acc;
+                //
+                // **Gated so it truly vanishes when FULL_VERIFY is off.** These
+                // were unconditional; with the scan gone nothing reads wr_blk,
+                // but relying on the synthesiser to notice an unread 8x16 array
+                // is a guess, and this build is 0.073 MHz under the floor.
+                if (FULL_VERIFY) begin
+                    wr_sum                  <= wr_acc;
+                    wr_blk[fl_index[17:15]] <= wr_acc;
+                end
             end else if (fl_done) begin
                 // Read address 0 back before releasing the core, so a corrupt
                 // SDRAM write cannot masquerade as a broken CPU.

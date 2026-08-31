@@ -590,7 +590,21 @@ wire [7:0] first_byte_rd;
 wire [2:0] bad_blk;
 wire [3:0] bad_cnt;
 
-rom_loader #(.DUMMY_READ(0), .VERIFY_READ(0), .LINE16(1), .FULL_VERIFY(1)) loader (
+// **FULL_VERIFY is OFF from build 29.**
+//
+// Build 28 came in at clk_sys 43.127 MHz against a 43.2 MHz floor -- genuinely
+// failing, non-zero TNS, two real violations. The verify machinery is a two-pass
+// 512 K-access scan, two 16-bit checksum accumulators and an 8x16 block array,
+// and NOTHING now reads its results: the LEDs carry rom_loader's state instead.
+//
+// It did its job. It proved the ROM in SDRAM does not match flash, which is what
+// sent us to the original core and turned up both real faults -- the byte-masked
+// bulk load and the missing back-pressure. Keeping it now costs margin and buys
+// nothing.
+//
+// With it off the loader takes the original's BOOT_REL path: copy done, release
+// the core.
+rom_loader #(.DUMMY_READ(0), .VERIFY_READ(0), .LINE16(1), .FULL_VERIFY(0)) loader (
     .clk        (clk_sys),
     .rstn       (rst_cnt[17]),
     .mem_ready  (mem_ready),
