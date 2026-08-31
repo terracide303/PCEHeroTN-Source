@@ -237,9 +237,16 @@ module rom_loader #(
     // rom_match and any_bad are deliberately separate signals rather than one
     // bit and its inverse: both lit or both dark means the instrument itself
     // did not run, and that reading is otherwise indistinguishable from a pass.
-    output reg         rom_match,   // all eight blocks matched
-    output reg         any_bad,     // at least one block did not
-    output reg  [2:0]  bad_blk,     // the first one that did not
+    // Pass 2 is the verdict. Pass 1 runs immediately after a 262144-byte write
+    // burst, so its first read is the documented unreliable turnaround read --
+    // which lands in block 0 and cannot be told apart from block 0 being
+    // genuinely corrupt. Pass 2 follows a read, not a write, so it is clean of
+    // that artefact. If pass 2 disagrees with pass 1, the MEASUREMENT was wrong,
+    // not the memory.
+    output reg         rom_match,   // pass 2: every block matched
+    output reg  [3:0]  bad_cnt,     // pass 2: HOW MANY blocks did not (0-8)
+    output reg         any_bad,     // pass 1: at least one block did not
+    output reg  [2:0]  bad_blk,     // pass 1: the first one that did not
 
     // **The state itself.** Four bits, and it ends the guessing: it says which
     // step the loader is sitting in rather than letting it be inferred from
@@ -294,6 +301,7 @@ reg [15:0] wr_sum;         // running, over bytes coming out of flash
 reg [15:0] rd_sum;         // running, over bytes read back
 reg [15:0] wr_blk [0:7];   // per-32 KB totals from the write pass
 reg [17:0] scan_addr;
+reg        pass;           // 0 = first read-back, 1 = the verdict pass
 
 wire [15:0] wr_acc = (fl_index[14:0] == 15'd0)
                    ? {8'd0, fl_dout}
@@ -370,6 +378,8 @@ always @(posedge clk or negedge rstn) begin
         rom_match <= 1'b0;
         any_bad   <= 1'b0;
         bad_blk   <= 3'd0;
+        bad_cnt   <= 4'd0;
+        pass      <= 1'b0;
         sdram_ok  <= 1'b0;
         verified_out <= 1'b0;
         verified  <= 1'b0;
@@ -470,14 +480,31 @@ always @(posedge clk or negedge rstn) begin
             if (ram_busy) ram_req <= 1'b0;
             else if (!ram_req) begin
                 rd_sum <= rd_acc;
-                if (scan_addr[14:0] == 15'h7FFF) begin
-                    if (rd_acc != wr_blk[scan_addr[17:15]] && !any_bad) begin
-                        any_bad <= 1'b1;
-                        bad_blk <= scan_addr[17:15];
+                if (scan_addr[14:0] == 15'h7FFF
+                    && rd_acc != wr_blk[scan_addr[17:15]]) begin
+                    if (!pass) begin
+                        if (!any_bad) begin
+                            any_bad <= 1'b1;
+                            bad_blk <= scan_addr[17:15];
+                        end
+                    end else begin
+                        // Pass 2 counts rather than locates: one bad block is a
+                        // local fault, eight is the whole copy, and those want
+                        // completely different next moves.
+                        bad_cnt <= bad_cnt + 4'd1;
                     end
                 end
                 if (scan_addr == (ROM_BYTES[17:0] - 18'd1)) begin
-                    state <= S_VSCANW;
+                    if (!pass) begin
+                        // Straight into pass 2. No write in between, so its
+                        // first read is not a turnaround read.
+                        pass      <= 1'b1;
+                        scan_addr <= 18'd0;
+                        ram_addr  <= SDRAM_BASE;
+                        ram_req   <= 1'b1;
+                    end else begin
+                        state <= S_VSCANW;
+                    end
                 end else begin
                     scan_addr <= scan_addr + 18'd1;
                     ram_addr  <= SDRAM_BASE + {5'd0, scan_addr} + 23'd1;
@@ -488,7 +515,7 @@ always @(posedge clk or negedge rstn) begin
 
         // One cycle later, so the final block's verdict has landed in any_bad.
         S_VSCANW: begin
-            if (!any_bad) rom_match <= 1'b1;
+            if (bad_cnt == 4'd0) rom_match <= 1'b1;
             verified     <= 1'b1;
             verified_out <= 1'b1;
             loading      <= 1'b0;      // release the core either way

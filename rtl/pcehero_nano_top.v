@@ -586,6 +586,7 @@ wire [2:0]  mem_cstate;     // pce_sdram_ctrl's state -- the untested read path
 // about the handshake.
 wire rom_match, any_bad;
 wire [2:0] bad_blk;
+wire [3:0] bad_cnt;
 
 rom_loader #(.DUMMY_READ(0), .VERIFY_READ(0), .LINE16(1), .FULL_VERIFY(1)) loader (
     .clk        (clk_sys),
@@ -615,7 +616,8 @@ rom_loader #(.DUMMY_READ(0), .VERIFY_READ(0), .LINE16(1), .FULL_VERIFY(1)) loade
     .state_out    (ldr_state),
     .rom_match    (rom_match),
     .any_bad      (any_bad),
-    .bad_blk      (bad_blk)
+    .bad_blk      (bad_blk),
+    .bad_cnt      (bad_cnt)
 );
 
 // ---------------------------------------------------------------------------
@@ -1300,6 +1302,21 @@ end
 // fetched nothing below $1F00 at all, which contradicts the separately proven
 // execution -- so 0 indicts the instrument, and any non-zero value is a genuine
 // measurement of how far the boot got.
+// **Build 25 asks whether build 24 measured or imagined it.**
+//
+// Build 24 read: LED 4 lit, LEDs 3-2-1 dark -- block 0 of 8 failed. But the
+// scan's first read follows a 262144-byte write burst, and that read is the
+// documented-unreliable turnaround read. It lands in block 0. So "block 0 is
+// corrupt" and "the first read lied" produce an identical reading.
+//
+// Pass 2 separates them: same scan, run again, with no write before it.
+//
+// LED 5 lit, 4-3-2-1 dark: pass 2 clean -> build 24 measured its own artefact,
+// the ROM is intact, and the fault is entirely in the core.
+// LED 5 dark, count = 1: one block really is corrupt, and pass 1 named it as 0.
+// LED 5 dark, count = 8: the whole copy is wrong, which is a different bug.
+// ALL FIVE DARK: the scan never finished. Void, as three instruments before it.
+//
 // **Build 24 reads the ROM, not the CPU.**
 //
 // max_page answered: 17. The processor ranges across the whole reset bank, so
@@ -1320,7 +1337,7 @@ always @(posedge clk_sys) begin
         max_page <= o_rom_a[12:8];
 end
 
-assign led[1] = ~rom_match;       // his LED 5: all 256 KB survived the copy
+assign led[1] = ~rom_match;       // his LED 5: PASS 2 found every block good
 // **Count VRAM writes, do not just latch one.**
 //
 // `vram_written` is sticky, so it lights on a SINGLE write -- indistinguishable
@@ -1336,7 +1353,7 @@ assign led[1] = ~rom_match;       // his LED 5: all 256 KB survived the copy
 reg [12:0] vram_wr_cnt = 0;
 always @(posedge clk_sys)
     if (!loading && o_vram0_we && !vram_wr_cnt[12]) vram_wr_cnt <= vram_wr_cnt + 1'b1;
-assign led[2] = ~any_bad;         // his LED 4: at least one block did not
+assign led[2] = ~bad_cnt[3];      // his LED 4: pass-2 bad-block count, bit 3
 // The "can the CPU address above 256 KB?" question is answered in the source,
 // not by an LED: pce_top masks it by construction --
 //
@@ -1362,8 +1379,8 @@ assign led[2] = ~any_bad;         // his LED 4: at least one block did not
 // EVER happen", which is the question. They are one flop each inside the VDC
 // with fanout one; seventeen wide debug ports once broke timing on this exact
 // path, so the budget here is deliberately tiny.
-assign led[3] = ~bad_blk[2];      // his LED 3: which block, bit 2
-assign led[4] = ~bad_blk[1];      // his LED 2: bit 1
+assign led[3] = ~bad_cnt[2];      // his LED 3: bit 2
+assign led[4] = ~bad_cnt[1];      // his LED 2: bit 1
 // Self-check: both bits above are sampled inside `if DCK_CE = '1'`. If the dot
 // clock is dead they read dark for a reason that has nothing to do with the
 // guard. led[5] MUST be lit for led[3] and led[4] to mean anything.
@@ -1378,7 +1395,7 @@ assign led[4] = ~bad_blk[1];      // his LED 2: bit 1
 // always means TRUE -- and this line, written before that rule, is exactly what
 // it was written about. Now inverted like every other lamp: **LIT = still
 // loading.**
-assign led[5] = ~bad_blk[0];      // his LED 1: bit 0
+assign led[5] = ~bad_cnt[0];      // his LED 1: bit 0 (count, not a block number)
 // LOOPED: lit only if the loader ever restarted after the first load.
 //
 // This was reloads[0], which TOGGLES per reload -- so "loaded once" and
