@@ -19,6 +19,25 @@ module tb_romload;
     localparam SIZE = 262144;
 `endif
 
+    // **X-PROPAGATION SEED -- REQUIRED. DO NOT DELETE.**
+    //
+    // sdram.sv declares `output reg ack` / `output reg p2_ack` with no reset.
+    // In simulation they start as X, ~X is X, so they never become real, and
+    // pce_sdram_ctrl's p2_done = (p2_ack != p2_ack_d) is X and never true.
+    // Every access then hangs waiting for an acknowledge that cannot arrive,
+    // while sdram.sv runs complete cycles throughout -- only the handshake is
+    // dead. Symptom: loader parked in S_WRDONE (state 3), cstate C_WR, acks=1.
+    //
+    // Real flops power up defined, so hardware does not need this. Seeded in the
+    // BENCH, never in sdram.sv, which the hardware build uses.
+    //
+    // This block was accidentally deleted once by an unrelated edit and cost two
+    // six-minute runs that looked like a design bug. It lives at the top now.
+    initial begin
+        ctrl.ram.ack    = 1'b0;
+        ctrl.ram.p2_ack = 1'b0;
+    end
+
     reg clk_sys = 0, clk_ram = 0, rstn = 0;
     always #11.574 clk_sys = ~clk_sys;   // 43.2 MHz
     always #5.787  clk_ram = ~clk_ram;   // 86.4 MHz
@@ -107,6 +126,17 @@ module tb_romload;
 
     // (the @200us/@1ms probe block lived here; it found the X-propagation
     //  above and is removed so the real assertion can run to completion)
+
+    // Periodic census: WHEN does it stop, and holding what?
+    integer k;
+    initial begin
+        for (k = 1; k <= 40; k = k + 1) begin
+            #500000;
+            if (loading)
+                $display("CENSUS t=%0dus ldr=%0d cstate=%0d acks=%0d p2_cs=%b busy=%b",
+                         k*500, ldr_state, ctrl.cstate, n_p2ack, ctrl.p2_cs, ram_busy);
+        end
+    end
 
     reg [7:0] golden [0:SIZE-1];
     integer i, bad, shown;

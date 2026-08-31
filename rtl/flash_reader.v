@@ -122,7 +122,8 @@ localparam S_CMD   = 3'd2;
 localparam S_ADDR  = 3'd3;
 localparam S_DATA  = 3'd4;
 localparam S_DONE  = 3'd5;
-localparam S_HOLD  = 3'd6;   // byte delivered, waiting for the consumer
+localparam S_HOLD  = 3'd6;   // byte delivered, let `hold` settle
+localparam S_HOLD2 = 3'd7;   // now sample it
 
 reg [2:0]  state;
 reg [1:0]  sub;
@@ -217,9 +218,23 @@ always @(posedge clk or negedge rstn) begin
             end
         end
 
-        // Wait for room, then fetch the next byte. Without this the reader
-        // outruns rom_loader and bytes vanish.
-        S_HOLD: if (!hold) begin
+        // **ONE SETTLE CYCLE, THEN SAMPLE. The delay is the whole fix.**
+        //
+        // `hold` is driven from rom_loader's `state != S_COPY`, and on the cycle
+        // a byte is delivered the loader is STILL in S_COPY -- it moves to
+        // S_WRITE on the next clock. Sampling `hold` immediately therefore sees
+        // it low, launches the next transfer, and that byte lands while the
+        // loader is away writing. It is dropped.
+        //
+        // Measured in simulation before this fix: one wrong byte every 106,
+        // with the SDRAM write count still exactly correct -- because a missed
+        // EVEN byte leaves hold_lo stale and the word is written anyway, with a
+        // wrong low half. 65 bad bytes in 8 KB, invisible to six LEDs.
+        //
+        // Same shape as S_DUMMYW in rom_loader, and for the same reason.
+        S_HOLD: state <= S_HOLD2;
+
+        S_HOLD2: if (!hold) begin
             xfer_tx  <= 8'h00;
             xfer_req <= 1'b1;
             state    <= S_DATA;
