@@ -294,6 +294,27 @@ wire        fl_valid, fl_busy, fl_done;
 wire [23:0] fl_index;
 reg         fl_start;
 
+// **Declared before the flash_reader instantiation on purpose.** Its `hold`
+// input is driven from `state != S_COPY`, and Verilog localparams must exist
+// before they are referenced -- Gowin rejects the forward reference outright
+// (ERROR EX3884), it is not a warning.
+
+localparam S_START   = 3'd0;
+localparam S_COPY    = 3'd1;   // waiting for a byte from flash
+localparam S_WRITE   = 3'd2;   // pushing it into SDRAM
+localparam S_WRDONE  = 3'd3;
+localparam S_RUN     = 3'd4;   // serving the CPU
+localparam S_FETCH   = 3'd5;
+localparam S_FETCHED = 3'd6;
+localparam S_VERIFY  = 3'd7;   // read address 0 back out of SDRAM
+// Reuses S_START's encoding is NOT safe -- give the dummy read its own.
+localparam S_DUMMY   = 4'd8;
+localparam S_DUMMYW  = 4'd9;
+localparam S_VSCAN   = 4'd10;  // read the whole image back
+localparam S_VSCANW  = 4'd11;  // settle, then release
+
+reg [3:0] state;
+
 flash_reader reader (
     .clk        (clk),
     .rstn       (rstn),
@@ -314,21 +335,6 @@ flash_reader reader (
     .done       (fl_done)
 );
 
-localparam S_START   = 3'd0;
-localparam S_COPY    = 3'd1;   // waiting for a byte from flash
-localparam S_WRITE   = 3'd2;   // pushing it into SDRAM
-localparam S_WRDONE  = 3'd3;
-localparam S_RUN     = 3'd4;   // serving the CPU
-localparam S_FETCH   = 3'd5;
-localparam S_FETCHED = 3'd6;
-localparam S_VERIFY  = 3'd7;   // read address 0 back out of SDRAM
-// Reuses S_START's encoding is NOT safe -- give the dummy read its own.
-localparam S_DUMMY   = 4'd8;
-localparam S_DUMMYW  = 4'd9;
-localparam S_VSCAN   = 4'd10;  // read the whole image back
-localparam S_VSCANW  = 4'd11;  // settle, then release
-
-reg [3:0] state;
 assign state_out = state;
 reg [7:0]  hold_byte;
 reg [7:0]  hold_lo;      // even byte, waiting for its partner
