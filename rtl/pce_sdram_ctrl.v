@@ -313,7 +313,31 @@ wire p2_done = (p2_ack != p2_ack_d);
 // is already low at that point, and simply not re-asserting means `sdram.sv`
 // sees only `p2_cs` and must serve it.
 reg yield_next = 1'b0;
-wire cpu_pending = p2_cs;
+// The CPU-port state machine's encoding, declared here because the
+// arbitration below needs to know what state it is in.
+localparam C_IDLE = 3'd0,
+           C_WR   = 3'd1,
+           C_RD0  = 3'd2,
+           C_RD1  = 3'd3,
+           C_DONE = 3'd4,
+           C_RD1A = 3'd5;   // one cycle with p2_cs LOW between the two halves
+reg [2:0]  cstate = C_IDLE;
+assign cstate_out = cstate;
+
+// **`p2_cs` is the wrong signal to key the yield off.** It says "a request is
+// asserted right now"; what the arbiter needs is "the CPU still wants memory".
+//
+// Those differ for exactly one cycle -- `C_RD1A`, which drops `p2_cs` on purpose
+// so the second half of a read is an independent transaction. If the VDC
+// happens to finish during that cycle, the CPU looks idle, no yield is granted,
+// and the VDC (which asserts a read in nearly every slot) takes every slot from
+// then on. Measured: the controller sits in `C_RD1` and the second half is
+// never served.
+//
+// An interaction between the two most recent fixes, and neither is wrong on its
+// own. Keying on the state machine's intent rather than its instantaneous
+// output removes the coupling entirely.
+wire cpu_pending = (cstate != C_IDLE) && (cstate != C_DONE);
 
 always @(posedge clk_108m or negedge bus_reset_n) begin
     if (!bus_reset_n) begin
@@ -356,15 +380,7 @@ end
 // A write is one access. A read is two, assembling the 4-byte line rom_loader
 // caches. `ram_busy` follows memory_ctrl's contract exactly: high on accept,
 // low when the data is valid.
-localparam C_IDLE = 3'd0,
-           C_WR   = 3'd1,
-           C_RD0  = 3'd2,
-           C_RD1  = 3'd3,
-           C_DONE = 3'd4,
-           C_RD1A = 3'd5;   // one cycle with p2_cs LOW between the two halves
 
-reg [2:0]  cstate = C_IDLE;
-assign cstate_out = cstate;
 reg [15:0] word0;
 
 always @(posedge clk_108m or negedge bus_reset_n) begin

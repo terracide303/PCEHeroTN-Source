@@ -1127,7 +1127,26 @@ wire clear_done = vclr_cnt[15];
 // acked and the second never did -- which would indict holding p2_cs high
 // across both. Stuck at 4 means rom_loader never dropped ram_req: a mutual
 // deadlock, and the shape this project has hit twice before.
-assign led[1] = ~mem_cstate[2];   // his LED 5: controller state, bit 2
+// **ACTIVITY, NOT A VALUE. Rule 1, and rule 4.**
+//
+// The previous build asked whether LEDs 5/4/3 were "flickering". They are not
+// judgeable by eye -- this project's own rule says a bit toggling fast reads as
+// lit whether it fired once or a thousand times -- so the reading could not
+// distinguish "stuck in C_RD1" from "cycling through C_RD1 too fast to see".
+// Asking a human to resolve that was the instrument's fault, not the reader's.
+//
+// So count what COMPLETES. `mem_done` pulses once per finished CPU-port
+// transaction; 256 of them is a level that cannot be misread, and a running
+// CPU passes it in well under a millisecond.
+reg [8:0] mem_done_cnt = 0;
+reg       cst_d = 0;
+always @(posedge clk_sys) begin
+    cst_d <= (mem_cstate == 3'd4);          // C_DONE
+    if ((mem_cstate == 3'd4) && !cst_d && !mem_done_cnt[8])
+        mem_done_cnt <= mem_done_cnt + 1'b1;
+end
+
+assign led[1] = ~mem_done_cnt[8];  // his LED 5: **>=256 MEMORY ACCESSES COMPLETED SINCE POWER-UP**
 // **Count VRAM writes, do not just latch one.**
 //
 // `vram_written` is sticky, so it lights on a SINGLE write -- indistinguishable
@@ -1143,7 +1162,7 @@ assign led[1] = ~mem_cstate[2];   // his LED 5: controller state, bit 2
 reg [12:0] vram_wr_cnt = 0;
 always @(posedge clk_sys)
     if (!loading && o_vram0_we && !vram_wr_cnt[12]) vram_wr_cnt <= vram_wr_cnt + 1'b1;
-assign led[2] = ~mem_cstate[1];   // his LED 4: controller state, bit 1
+assign led[2] = ~mem_cstate[1];   // his LED 4: controller state, bit 1 (of 2)
 // The "can the CPU address above 256 KB?" question is answered in the source,
 // not by an LED: pce_top masks it by construction --
 //
@@ -1169,7 +1188,7 @@ assign led[2] = ~mem_cstate[1];   // his LED 4: controller state, bit 1
 // EVER happen", which is the question. They are one flop each inside the VDC
 // with fanout one; seventeen wide debug ports once broke timing on this exact
 // path, so the budget here is deliberately tiny.
-assign led[3] = ~mem_cstate[0];   // his LED 3: controller state, bit 0
+assign led[3] = ~mem_cstate[0];   // his LED 3: controller state, bit 0 (of 2)
 assign led[4] = ~core_ran;        // his LED 2: **THE CORE LEFT RESET** (sticky)
 // Self-check: both bits above are sampled inside `if DCK_CE = '1'`. If the dot
 // clock is dead they read dark for a reason that has nothing to do with the
