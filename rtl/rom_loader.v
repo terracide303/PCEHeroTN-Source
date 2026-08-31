@@ -127,7 +127,19 @@ module rom_loader #(
     // is a parameter on the controller we already use.
     //
     // Defaults to 0 (32-bit line) so build_rom.tcl is unchanged.
-    parameter        LINE16 = 0
+    parameter        LINE16 = 0,
+
+    // **FULL-IMAGE VERIFY.** Checksum every byte coming out of flash, read all
+    // of SDRAM back, checksum that, and compare -- per 32 KB block, so a
+    // failure says which eighth of the ROM is wrong instead of just "wrong".
+    //
+    // Two bytes of a 256 KB ROM have ever been verified. Everything else is
+    // assumed, and the CPU demonstrably executes real code across the reset
+    // bank while never reaching the hardware, which is what wrong bytes in an
+    // unverified region would look like.
+    //
+    // Costs ~50 ms once, at boot. Defaults off so build_rom.tcl is unchanged.
+    parameter        FULL_VERIFY = 0
 ) (
     input  wire        clk,
     input  wire        rstn,
@@ -220,6 +232,15 @@ module rom_loader #(
     // simply does not connect it.
     output reg         verified_out,
 
+    // --- FULL_VERIFY results. Meaningless unless FULL_VERIFY = 1. ------------
+    //
+    // rom_match and any_bad are deliberately separate signals rather than one
+    // bit and its inverse: both lit or both dark means the instrument itself
+    // did not run, and that reading is otherwise indistinguishable from a pass.
+    output reg         rom_match,   // all eight blocks matched
+    output reg         any_bad,     // at least one block did not
+    output reg  [2:0]  bad_blk,     // the first one that did not
+
     // **The state itself.** Four bits, and it ends the guessing: it says which
     // step the loader is sitting in rather than letting it be inferred from
     // downstream flags. Diagnostic only, purely observational.
@@ -259,10 +280,28 @@ localparam S_VERIFY  = 3'd7;   // read address 0 back out of SDRAM
 // Reuses S_START's encoding is NOT safe -- give the dummy read its own.
 localparam S_DUMMY   = 4'd8;
 localparam S_DUMMYW  = 4'd9;
+localparam S_VSCAN   = 4'd10;  // read the whole image back
+localparam S_VSCANW  = 4'd11;  // settle, then release
 
 reg [3:0] state;
 assign state_out = state;
 reg [7:0] hold_byte;
+
+// Order-sensitive checksum: rotate left, then XOR the byte in. A plain sum
+// would not notice a transposition or a block repeated in the wrong place,
+// and a repeated block is exactly what a stuck address bit produces.
+reg [15:0] wr_sum;         // running, over bytes coming out of flash
+reg [15:0] rd_sum;         // running, over bytes read back
+reg [15:0] wr_blk [0:7];   // per-32 KB totals from the write pass
+reg [17:0] scan_addr;
+
+wire [15:0] wr_acc = (fl_index[14:0] == 15'd0)
+                   ? {8'd0, fl_dout}
+                   : ({wr_sum[14:0], wr_sum[15]} ^ {8'd0, fl_dout});
+
+wire [15:0] rd_acc = (scan_addr[14:0] == 15'd0)
+                   ? {8'd0, ram_dout}
+                   : ({rd_sum[14:0], rd_sum[15]} ^ {8'd0, ram_dout});
 reg [22:0] hold_addr;
 reg       verified;
 
@@ -325,6 +364,12 @@ always @(posedge clk or negedge rstn) begin
         line_data  <= 32'd0;
         fetching   <= 1'b0;
         rom_ok    <= 1'b0;
+        wr_sum    <= 16'd0;
+        rd_sum    <= 16'd0;
+        scan_addr <= 18'd0;
+        rom_match <= 1'b0;
+        any_bad   <= 1'b0;
+        bad_blk   <= 3'd0;
         sdram_ok  <= 1'b0;
         verified_out <= 1'b0;
         verified  <= 1'b0;
@@ -353,6 +398,10 @@ always @(posedge clk or negedge rstn) begin
                 // Prove the flash is really being read, not just clocked.
                 if (fl_index == 24'd0 && fl_dout == FIRST_BYTE)
                     rom_ok <= 1'b1;
+                // Accumulate, and keep the running total in the block's slot.
+                // The last byte of a block leaves that block's total behind.
+                wr_sum              <= wr_acc;
+                wr_blk[fl_index[17:15]] <= wr_acc;
             end else if (fl_done) begin
                 // Read address 0 back before releasing the core, so a corrupt
                 // SDRAM write cannot masquerade as a broken CPU.
@@ -364,6 +413,12 @@ always @(posedge clk or negedge rstn) begin
                     ram_write <= 1'b0;
                     ram_req   <= 1'b1;
                     state     <= DUMMY_READ ? S_DUMMY : S_VERIFY;
+                end else if (FULL_VERIFY) begin
+                    scan_addr <= 18'd0;
+                    ram_addr  <= SDRAM_BASE;
+                    ram_write <= 1'b0;
+                    ram_req   <= 1'b1;
+                    state     <= S_VSCAN;
                 end else begin
                     // The original's BOOT_REL: copy done, release the core.
                     verified     <= 1'b1;
@@ -405,6 +460,40 @@ always @(posedge clk or negedge rstn) begin
         // starts testing ram_busy -- without it the verify could observe the
         // dummy read's own busy and finish immediately on stale data.
         S_DUMMYW: state <= S_VERIFY;
+
+        // Read every byte back. Same handshake as S_VERIFY, which is the one
+        // that has worked: assert req, drop it when busy rises, take the data
+        // when both are low. Re-asserting req in the same state is safe --
+        // ram_req is high on the next cycle, so the take-branch cannot fire on
+        // stale data. That is what S_DUMMYW existed to prevent across states.
+        S_VSCAN: begin
+            if (ram_busy) ram_req <= 1'b0;
+            else if (!ram_req) begin
+                rd_sum <= rd_acc;
+                if (scan_addr[14:0] == 15'h7FFF) begin
+                    if (rd_acc != wr_blk[scan_addr[17:15]] && !any_bad) begin
+                        any_bad <= 1'b1;
+                        bad_blk <= scan_addr[17:15];
+                    end
+                end
+                if (scan_addr == (ROM_BYTES[17:0] - 18'd1)) begin
+                    state <= S_VSCANW;
+                end else begin
+                    scan_addr <= scan_addr + 18'd1;
+                    ram_addr  <= SDRAM_BASE + {5'd0, scan_addr} + 23'd1;
+                    ram_req   <= 1'b1;
+                end
+            end
+        end
+
+        // One cycle later, so the final block's verdict has landed in any_bad.
+        S_VSCANW: begin
+            if (!any_bad) rom_match <= 1'b1;
+            verified     <= 1'b1;
+            verified_out <= 1'b1;
+            loading      <= 1'b0;      // release the core either way
+            state        <= S_RUN;
+        end
 
         S_VERIFY: begin
             if (ram_busy) ram_req <= 1'b0;
