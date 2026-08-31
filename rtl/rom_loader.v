@@ -249,7 +249,34 @@ module rom_loader #(
     // path, and it is deliberately independent of the block checksums -- which
     // are now the prime suspect, because memory_ctrl does masked single-byte
     // writes for every ROM byte in the build that puts a picture on screen.
+    // **WORD WRITES FOR THE ROM LOAD -- what the original core does.**
+    //
+    // source/mist/sdram.v has TWO write paths, separated by one flag:
+    //
+    //     if (we_ack != we_req || we) begin
+    //         data <= din;      // 16-bit
+    //         b    <= we;       // <-- the BYTE flag
+    //     end
+    //     ...
+    //     SDRAM_A <= {~a[0]&wr&b, a[0]&wr&b, ...};   // DQM = 00 when b = 0
+    //
+    // `we` is the RUNNING CPU writing work RAM -- b = 1, one byte, DQM masks
+    // the other. The ROM download uses the we_req/we_ack handshake with `we`
+    // low, so b = 0 and **DQM is 00: a full 16-bit word.**
+    //
+    // Neither original core byte-masks the ROM load. We did, 262144 times.
+    // memory_ctrl tolerated it at ~50%; sdram.sv does not. And the standalone
+    // 8 MB test that passed 865 million reads used p2_ds = 2'b00 -- it was
+    // accidentally testing the ORIGINAL's path, not ours.
+    output reg  [15:0] ram_din16,
+    output reg         ram_wword,
+
+    // Unambiguous "the scan finished". Build 26 read all-dark and could not be
+    // told apart from "the core never ran", because LED 5 carried two meanings.
+    output reg         scan_done,
+
     output reg         first_ok,
+    output reg  [7:0]  first_byte_rd,   // what address 0 ACTUALLY returned
 
     output reg         rom_match,   // pass 2: every block matched
     output reg  [3:0]  bad_cnt,     // pass 2: HOW MANY blocks did not (0-8)
@@ -300,7 +327,9 @@ localparam S_VSCANW  = 4'd11;  // settle, then release
 
 reg [3:0] state;
 assign state_out = state;
-reg [7:0] hold_byte;
+reg [7:0]  hold_byte;
+reg [7:0]  hold_lo;      // even byte, waiting for its partner
+reg [15:0] hold_word;
 
 // Order-sensitive checksum: rotate left, then XOR the byte in. A plain sum
 // would not notice a transposition or a block repeated in the wrong place,
@@ -389,6 +418,10 @@ always @(posedge clk or negedge rstn) begin
         bad_cnt   <= 4'd0;
         pass      <= 1'b0;
         first_ok  <= 1'b0;
+        scan_done <= 1'b0;
+        first_byte_rd <= 8'd0;
+        ram_din16 <= 16'd0;
+        ram_wword <= 1'b0;
         sdram_ok  <= 1'b0;
         verified_out <= 1'b0;
         verified  <= 1'b0;
@@ -412,8 +445,16 @@ always @(posedge clk or negedge rstn) begin
         S_COPY: begin
             if (fl_valid) begin
                 hold_byte <= fl_dout;
-                hold_addr <= SDRAM_BASE + fl_index[22:0];
-                state     <= S_WRITE;
+                // Even byte: hold it and take another. Odd byte: form the word
+                // and write both at once, DQM 00, exactly as the original does.
+                // ROM_BYTES is even, so there is never a dangling byte.
+                if (!fl_index[0]) begin
+                    hold_lo <= fl_dout;
+                end else begin
+                    hold_addr <= SDRAM_BASE + {fl_index[22:1], 1'b0};
+                    hold_word <= {fl_dout, hold_lo};
+                    state     <= S_WRITE;
+                end
                 // Prove the flash is really being read, not just clocked.
                 if (fl_index == 24'd0 && fl_dout == FIRST_BYTE)
                     rom_ok <= 1'b1;
@@ -436,6 +477,7 @@ always @(posedge clk or negedge rstn) begin
                     scan_addr <= 18'd0;
                     ram_addr  <= SDRAM_BASE;
                     ram_write <= 1'b0;
+                    ram_wword <= 1'b0;   // reads stay byte-wide
                     ram_req   <= 1'b1;
                     state     <= S_VSCAN;
                 end else begin
@@ -449,8 +491,10 @@ always @(posedge clk or negedge rstn) begin
         end
 
         S_WRITE: begin
-            ram_addr  <= hold_addr;
-            ram_din   <= hold_byte;
+            ram_addr  <= hold_addr;      // even byte address -> word address
+            ram_din   <= hold_byte;      // unused while ram_wword is set
+            ram_din16 <= hold_word;      // {odd byte, even byte}
+            ram_wword <= 1'b1;           // DQM 00: write BOTH bytes
             ram_write <= 1'b1;
             ram_req   <= 1'b1;
             if (ram_busy) state <= S_WRDONE;
@@ -490,8 +534,10 @@ always @(posedge clk or negedge rstn) begin
             else if (!ram_req) begin
                 rd_sum <= rd_acc;
                 // Pass 2 only: pass 1's first read is the turnaround read.
-                if (pass && scan_addr == 18'd0 && ram_dout == FIRST_BYTE)
-                    first_ok <= 1'b1;
+                if (pass && scan_addr == 18'd0) begin
+                    first_byte_rd <= ram_dout;
+                    if (ram_dout == FIRST_BYTE) first_ok <= 1'b1;
+                end
                 if (scan_addr[14:0] == 15'h7FFF
                     && rd_acc != wr_blk[scan_addr[17:15]]) begin
                     if (!pass) begin
@@ -527,6 +573,7 @@ always @(posedge clk or negedge rstn) begin
 
         // One cycle later, so the final block's verdict has landed in any_bad.
         S_VSCANW: begin
+            scan_done <= 1'b1;
             if (bad_cnt == 4'd0) rom_match <= 1'b1;
             verified     <= 1'b1;
             verified_out <= 1'b1;

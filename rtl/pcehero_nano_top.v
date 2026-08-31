@@ -584,7 +584,9 @@ wire [2:0]  mem_cstate;     // pce_sdram_ctrl's state -- the untested read path
 // this port, it is the first read pce_sdram_ctrl ever performs, and the loader
 // hangs in it on hardware. Checking the original beat three rounds of reasoning
 // about the handshake.
-wire rom_match, any_bad, first_ok;
+wire rom_match, any_bad, first_ok, scan_done, ram_wword;
+wire [15:0] ram_din16;
+wire [7:0] first_byte_rd;
 wire [2:0] bad_blk;
 wire [3:0] bad_cnt;
 
@@ -618,7 +620,11 @@ rom_loader #(.DUMMY_READ(0), .VERIFY_READ(0), .LINE16(1), .FULL_VERIFY(1)) loade
     .any_bad      (any_bad),
     .bad_blk      (bad_blk),
     .bad_cnt      (bad_cnt),
-    .first_ok     (first_ok)
+    .first_ok      (first_ok),
+    .first_byte_rd (first_byte_rd),
+    .scan_done     (scan_done),
+    .ram_din16     (ram_din16),
+    .ram_wword     (ram_wword)
 );
 
 // ---------------------------------------------------------------------------
@@ -680,6 +686,8 @@ pce_sdram_ctrl memory (
 
     // CPU/ROM port, driven by rom_loader
     .ram_din      (ram_din),
+    .ram_din16    (ram_din16),
+    .ram_wword    (ram_wword),
     .ram_req      (ram_req),
     .ram_write    (ram_write),
     .ram_addr     (ram_addr),
@@ -1365,7 +1373,7 @@ always @(posedge clk_sys) begin
         max_page <= o_rom_a[12:8];
 end
 
-assign led[1] = ~first_ok;        // his LED 5: byte 0 reads back as $62
+assign led[1] = ~scan_done;       // his LED 5: the scan FINISHED (ran at all)
 // **Count VRAM writes, do not just latch one.**
 //
 // `vram_written` is sticky, so it lights on a SINGLE write -- indistinguishable
@@ -1381,7 +1389,7 @@ assign led[1] = ~first_ok;        // his LED 5: byte 0 reads back as $62
 reg [12:0] vram_wr_cnt = 0;
 always @(posedge clk_sys)
     if (!loading && o_vram0_we && !vram_wr_cnt[12]) vram_wr_cnt <= vram_wr_cnt + 1'b1;
-assign led[2] = ~vdc_irq_seen;    // his LED 4: the VDC ever raised its IRQ
+assign led[2] = ~first_ok;        // his LED 4: byte 0 came back as $62
 // The "can the CPU address above 256 KB?" question is answered in the source,
 // not by an LED: pce_top masks it by construction --
 //
@@ -1407,8 +1415,8 @@ assign led[2] = ~vdc_irq_seen;    // his LED 4: the VDC ever raised its IRQ
 // EVER happen", which is the question. They are one flop each inside the VDC
 // with fanout one; seventeen wide debug ports once broke timing on this exact
 // path, so the budget here is deliberately tiny.
-assign led[3] = ~vec_taken_s;     // his LED 3: CPU ever fetched the IRQ1 vector
-assign led[4] = ~vdc_written;     // his LED 2: CPU ever wrote a VDC register
+assign led[3] = ~first_byte_rd[7]; // his LED 3: what it ACTUALLY was, bit 7
+assign led[4] = ~first_byte_rd[6]; // his LED 2: bit 6
 // Self-check: both bits above are sampled inside `if DCK_CE = '1'`. If the dot
 // clock is dead they read dark for a reason that has nothing to do with the
 // guard. led[5] MUST be lit for led[3] and led[4] to mean anything.
@@ -1423,7 +1431,7 @@ assign led[4] = ~vdc_written;     // his LED 2: CPU ever wrote a VDC register
 // always means TRUE -- and this line, written before that rule, is exactly what
 // it was written about. Now inverted like every other lamp: **LIT = still
 // loading.**
-assign led[5] = ~above8k_seen;    // his LED 1: CPU ever addressed above 8 KB
+assign led[5] = ~first_byte_rd[5]; // his LED 1: bit 5
 // LOOPED: lit only if the loader ever restarted after the first load.
 //
 // This was reloads[0], which TOGGLES per reload -- so "loaded once" and

@@ -124,6 +124,13 @@ module pce_sdram_ctrl (
 
     // The four-phase inputs, used ONLY to recover the dot edge. Nothing is
     // keyed to a specific corner -- that was the bug.
+    // **Word-write mode for the ROM load.** source/mist/sdram.v -- the core we
+    // are porting -- loads the ROM with DQM 00, a full 16-bit word, and reserves
+    // byte masking for the running CPU writing work RAM. Our loader byte-masked
+    // all 262144 ROM writes, which no original does.
+    input  wire [15:0] ram_din16,
+    input  wire        ram_wword,
+
     input  wire        video_dhclk,
     input  wire        video_dlclk,
 
@@ -403,9 +410,10 @@ always @(posedge clk_108m or negedge bus_reset_n) begin
                 ram_busy <= 1'b1;          // accepted
                 if (ram_write) begin
                     p2_addr <= {1'b0, ram_addr[22:1]};
-                    p2_din  <= {ram_din, ram_din};
+                    p2_din  <= ram_wword ? ram_din16 : {ram_din, ram_din};
                     // DQM: 0 = write this byte. Even byte -> mask the high one.
-                    p2_ds   <= ram_addr[0] ? 2'b01 : 2'b10;
+                    p2_ds   <= ram_wword ? 2'b00
+                                         : (ram_addr[0] ? 2'b01 : 2'b10);
                     p2_we   <= 1'b1;
                     p2_cs   <= 1'b1;
                     cstate  <= C_WR;
