@@ -360,7 +360,8 @@ localparam C_IDLE = 3'd0,
            C_WR   = 3'd1,
            C_RD0  = 3'd2,
            C_RD1  = 3'd3,
-           C_DONE = 3'd4;
+           C_DONE = 3'd4,
+           C_RD1A = 3'd5;   // one cycle with p2_cs LOW between the two halves
 
 reg [2:0]  cstate = C_IDLE;
 assign cstate_out = cstate;
@@ -407,15 +408,33 @@ always @(posedge clk_108m or negedge bus_reset_n) begin
                 cstate <= C_DONE;
             end
 
+        // **Measured on hardware: the controller hung in C_RD1.** LED reading
+        // was loader done, core out of reset, controller state 3. The first
+        // half acked and the second never did.
+        //
+        // The old version held `p2_cs` HIGH across both halves and only changed
+        // the address, assuming `sdram.sv` would re-latch it in STATE_RAS and
+        // issue a second access. **Nothing else in this design does that.**
+        // Every one of the 262144 writes raises the request, completes, and
+        // drops it. The two-access read was the only code holding a request
+        // across a completion, and it is the only code that hung.
+        //
+        // So make the second half an independent transaction, exactly like the
+        // first: drop `p2_cs`, set the new address, take one clean cycle, then
+        // request again. One cycle slower per cache miss, and provably the same
+        // shape as the path that has already moved a quarter of a million words.
         C_RD0:
             if (p2_done) begin
                 word0   <= p2_dout;
+                p2_cs   <= 1'b0;
                 p2_addr <= {1'b0, ram_addr[22:2], 1'b1};
-                // cs stays high: the controller returns to STATE_RAS and picks
-                // the new address up on the next slot. One dropped cycle saved,
-                // and the address is already stable.
-                cstate  <= C_RD1;
+                cstate  <= C_RD1A;
             end
+
+        C_RD1A: begin
+            p2_cs  <= 1'b1;
+            cstate <= C_RD1;
+        end
 
         C_RD1:
             if (p2_done) begin
