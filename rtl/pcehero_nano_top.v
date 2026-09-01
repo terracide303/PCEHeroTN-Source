@@ -1443,7 +1443,26 @@ end
 // $FF -> all lit  -> floating bus.
 // anything else names its own failure mode.
 // LED 5 dark -> the read never completed; LEDs 4-1 mean nothing.
-assign led[1] = ~vec_addr_seen;   // his LED 5: $001FFE was PRESENTED
+// **LED 5 IS HARDWIRED ON. It is the bitstream's identity.**
+//
+// Builds 34 and 35 both read as bare heartbeat, and I could not tell "the CPU
+// is not fetching" from "the new bitstream is not running" from "everything is
+// gated off because the core was never released". Three causes, one dark board,
+// three times now.
+//
+// A lamp that is unconditionally 1 answers the first question forever: if LED 5
+// is dark, whatever is running is NOT this build, and nothing else on the board
+// means anything. (The flash was also read back with --verify and matches, so
+// this is belt and braces -- but the belt costs one LUT.)
+//
+// The rest is the fetch chain in order, each with exactly one meaning:
+//   LED 4  the core was RELEASED (loading went low at least once)
+//   LED 3  the CPU fetched ANYTHING from ROM after release
+//   LED 2  it presented $001FFE specifically
+//   LED 1  rom_rdy went high for $001FFE
+//
+// Read them left to right and the first dark lamp names the fault.
+assign led[1] = ~1'b1;            // his LED 5: ALWAYS LIT -- this build is running
 // **Count VRAM writes, do not just latch one.**
 //
 // `vram_written` is sticky, so it lights on a SINGLE write -- indistinguishable
@@ -1459,7 +1478,7 @@ assign led[1] = ~vec_addr_seen;   // his LED 5: $001FFE was PRESENTED
 reg [12:0] vram_wr_cnt = 0;
 always @(posedge clk_sys)
     if (!loading && o_vram0_we && !vram_wr_cnt[12]) vram_wr_cnt <= vram_wr_cnt + 1'b1;
-assign led[2] = ~vec_rdy_seen;    // his LED 4: ...and rom_rdy went high for it
+assign led[2] = ~ldr_done;        // his LED 4: the core was RELEASED
 // The "can the CPU address above 256 KB?" question is answered in the source,
 // not by an LED: pce_top masks it by construction --
 //
@@ -1485,8 +1504,8 @@ assign led[2] = ~vec_rdy_seen;    // his LED 4: ...and rom_rdy went high for it
 // EVER happen", which is the question. They are one flop each inside the VDC
 // with fanout one; seventeen wide debug ports once broke timing on this exact
 // path, so the budget here is deliberately tiny.
-assign led[3] = ~vec_byte[7];     // his LED 3: the byte, bit 7
-assign led[4] = ~vec_byte[6];     // his LED 2: bit 6
+assign led[3] = ~any_fetch_seen;  // his LED 3: the CPU fetched ANYTHING
+assign led[4] = ~vec_addr_seen;   // his LED 2: it presented $001FFE
 // Self-check: both bits above are sampled inside `if DCK_CE = '1'`. If the dot
 // clock is dead they read dark for a reason that has nothing to do with the
 // guard. led[5] MUST be lit for led[3] and led[4] to mean anything.
@@ -1501,7 +1520,7 @@ assign led[4] = ~vec_byte[6];     // his LED 2: bit 6
 // always means TRUE -- and this line, written before that rule, is exactly what
 // it was written about. Now inverted like every other lamp: **LIT = still
 // loading.**
-assign led[5] = ~vec_byte[5];     // his LED 1: bit 5
+assign led[5] = ~vec_rdy_seen;    // his LED 1: rom_rdy went high for it
 // LOOPED: lit only if the loader ever restarted after the first load.
 //
 // This was reloads[0], which TOGGLES per reload -- so "loaded once" and
@@ -1999,6 +2018,13 @@ always @(posedge clk_sys)
 // Earlier builds did see fetches in page 31; that is why max_page had to
 // exclude it. So the address is being presented and the strict pairing is the
 // suspect, not the CPU.
+// Any ROM fetch at all, once the core is released. If this is dark the CPU is
+// not fetching ANYTHING, which is a completely different fault from "it does not
+// fetch $001FFE".
+reg any_fetch_seen = 0;
+always @(posedge clk_sys)
+    if (!dbg_loading && dbg_rom_rd) any_fetch_seen <= 1'b1;
+
 reg       vec_addr_seen = 0;   // $001FFE was PRESENTED at all
 reg       vec_rdy_seen  = 0;   // ...and rom_rdy was high for it
 reg [7:0] vec_byte      = 0;   // the byte at that moment
