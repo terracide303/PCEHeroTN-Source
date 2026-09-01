@@ -39,7 +39,45 @@ module tb_romload;
     //
     // This block was accidentally deleted once by an unrelated edit and cost two
     // six-minute runs that looked like a design bug. It lives at the top now.
+    // **memory_ctrl's ff_mem_seq is the one that matters HERE.** The comment
+    // above describes sdram.sv's ack/p2_ack, which this bench does not use --
+    // it runs memory_ctrl + sdram_model. The equivalent unreset flop is
+    // memory_ctrl.v:286:
+    //
+    //     reg [1:0] ff_mem_seq;                        // no reset, no init
+    //     always @(posedge clk_108m)
+    //         ff_mem_seq <= { ff_mem_seq[0], (~ff_mem_seq[1]) };
+    //
+    // It starts 2'bxx and ~x is x, so it stays xx forever. FreeCounter and
+    // RstSeq are both gated on `ff_mem_seq == 2'b00`, which is then X and never
+    // true -- RstSeq never leaves 0, mem_ready never asserts, and the loader
+    // sits in S_START for the entire run. MEASURED: the census showed RstSeq=0
+    // at t=75ms where ~73ms should have reached 24.
+    //
+    // Seeded in the BENCH. memory_ctrl.v is .protected and is a hardware file;
+    // on Gowin silicon this flop powers up defined and the ring runs normally.
+    // MEASURED, in this order, each one hiding the next:
+    //   ff_mem_seq = xx  -> RstSeq stuck at 0, mem_ready never asserts
+    //   ff_sdr_seq = xxx -> chip select never goes low, cs_low=0 for the run
+    //
+    // ff_sdr_seq (memory_ctrl.v:259) has no reset and its case default is
+    // `ff_sdr_seq <= ff_sdr_seq + 1`, so X matches default, stays X, and the
+    // whole command generator never starts. SdrSta/SdrCmd/the DQM regs are
+    // likewise undriven until it runs.
+    //
+    // Seeded to ZERO, not to a value chosen for convenience: a Gowin flop
+    // powers up to 0, so this is what silicon actually starts from. SdrCmd = 0
+    // is a mode-register-set with CS low, which is exactly what the real chip
+    // sees at power-up and what the init sequence then overrides.
     initial begin
+        ctrl.ff_mem_seq = 2'b00;
+        ctrl.ff_sdr_seq = 3'b000;
+        ctrl.SdrSta     = 3'b000;
+        ctrl.SdrCmd     = 4'b0000;
+        ctrl.SdrUdq     = 1'b0;
+        ctrl.SdrLdq     = 1'b0;
+        ctrl.SdrHUdq    = 1'b0;
+        ctrl.SdrHLdq    = 1'b0;
     end
 
     reg clk_sys = 0, clk_ram = 0, rstn = 0;
@@ -47,12 +85,24 @@ module tb_romload;
     always #5.787  clk_ram = ~clk_ram;   // 86.4 MHz
 
     // the dot phases the controller recovers `sync` from
-    reg dh = 0, dl = 0; integer dot = 0;
-    always @(posedge clk_ram) begin
-        dot <= dot + 1;
-        if (dot % 16 == 0)      begin dl <= 1; dh <= 0; end
-        else if (dot % 16 == 8) begin dl <= 0; dh <= 1; end
-    end
+    // **THE REAL PHASE GENERATOR, not an approximation.**
+    //
+    // The previous bench invented dh/dl from a counter, which is why it reported
+    // "loader never finished" where hardware disagrees: memory_ctrl keys on
+    // specific phase corners and was being fed a shape that does not occur.
+    //
+    // pce_slots resets its 4-phase sequence on video_ce and advances every
+    // PHASE_DIV=2 clocks otherwise, so a full cycle is 8 clk_sys ticks. At
+    // 43.2 MHz that is 5.4 MHz -- the documented dot clock. Hence 1-in-8.
+    reg [2:0] ce_cnt = 0;
+    wire video_ce = (ce_cnt == 0);
+    always @(posedge clk_sys) ce_cnt <= ce_cnt + 3'd1;
+
+    wire dh, dl;
+    pce_slots slots (
+        .clk_sys(clk_sys), .reset(~rstn), .video_ce(video_ce),
+        .video_dhclk(dh), .video_dlclk(dl)
+    );
 
     wire        mspi_sclk, mspi_cs, mspi_mosi, mspi_miso;
     wire [22:0] ram_addr;  wire [7:0] ram_din;  wire [15:0] ram_din16;
@@ -167,6 +217,44 @@ module tb_romload;
 
     // Periodic census: WHEN does it stop, and holding what?
 
+    // **A CENSUS, BECAUSE "loader never finished" IS A VERDICT, NOT A VALUE.**
+    //
+    // The previous failure said only that the copy did not complete. It did not
+    // say whether the SDRAM ever came out of its init sequence, whether the
+    // loader was waiting on flash or on memory, or how far the copy got -- so
+    // the cause had to be guessed, and the guess (an invented dh/dl shape) was
+    // wrong: wiring the real pce_slots changed nothing.
+    //
+    // memory_ctrl holds mem_ready low until RstSeq[4:3] == 2'b11, which is 24
+    // steps of ~3.03 ms = ~73 ms after reset (memory_ctrl.v:80-92). Any report
+    // that does not print RstSeq cannot tell "still initialising" from "stuck".
+    // **COUNT WHAT REACHES THE CHIP.** The first seeded run copied the ROM and
+    // the memory model logged ZERO writes and ZERO reads, which cannot both be
+    // true. So count the commands at the pins, by type, rather than infer.
+    integer n_act = 0, n_rd_cmd = 0, n_wr_cmd = 0, n_cs = 0;
+    always @(posedge clk_ram) if (!sdram_cs_n) begin
+        n_cs = n_cs + 1;
+        case ({sdram_ras_n, sdram_cas_n, sdram_wen_n})
+            3'b011: n_act    = n_act + 1;
+            3'b101: n_rd_cmd = n_rd_cmd + 1;
+            3'b100: n_wr_cmd = n_wr_cmd + 1;
+        endcase
+    end
+
+    integer ms;
+    initial begin
+        ms = 0;
+        forever begin
+            #1_000_000;   // 1 ms
+            ms = ms + 1;
+            if (ms <= 12 || ms % 25 == 0)
+                $display("t=%0dms  mem_ready=%b RstSeq=%0d | loader st=%0d addr=%06h | ram_req=%b busy=%b sdram_seq=%0d | dh=%b dl=%b | flash_a=%06h",
+                         ms, mem_ready, ctrl.RstSeq, dut.state, dut.hold_addr,
+                         ram_req, ram_busy, ctrl.sdram_seq, dh, dl, flash.a);
+            $fflush;   // piped output buffers 4 KB; without this the census is invisible until exit
+        end
+    end
+
     reg [7:0] golden [0:SIZE-1];
     integer i, bad, shown;
     initial $readmemh("sim/game.hex", golden);
@@ -197,6 +285,54 @@ module tb_romload;
         end
         $display("PASS  copy finished after %0d cycles", i);
 
+        // **DIRECT CHECK OF THE CHIP, BYPASSING THE CONTROLLER'S READ PATH.**
+        //
+        // memory_ctrl latches read data from its own output register SdrDat,
+        // never from the IO_sdram_dq pad (memory_ctrl.v:124 is the only
+        // reference to the pad, and it is a drive). Upstream MSXnano does the
+        // identical thing (fpga/src/memory.v:52,424) and ships working Gowin
+        // hardware, so silicon evidently resolves that read to the pad and
+        // Icarus cannot. Every read-back through the controller is `zz` here
+        // for that reason alone -- it says nothing about the write path.
+        //
+        // So look at what actually landed in the chip. The CPU mapping is
+        // row = sdram_addr[12:2], bank = sdram_addr[22:21],
+        // col = sdram_addr[20:13] (memory_ctrl.v:489-511), and the model keys
+        // on {ba, row, col} -- so reproduce exactly that, and split the
+        // mismatches BY BYTE LANE, because hardware says lane 3 is the
+        // suspect: reset vector $1FFE is lane 2 (never wrong in 10 boots) and
+        // $1FFF is lane 3 (wrong in 3 of 10).
+        begin : DIRECT
+            integer d_bad, d_shown, k; reg [31:0] w; reg [7:0] b;
+            integer lane_bad [0:3];
+            d_bad = 0; d_shown = 0;
+            for (k = 0; k < 4; k = k + 1) lane_bad[k] = 0;
+            for (i = 0; i < SIZE; i = i + 1) begin
+                w = mem.mem[{i[22:21], i[12:2], i[20:13]}];
+                case (i[1:0])
+                    2'd0: b = w[ 7: 0];
+                    2'd1: b = w[15: 8];
+                    2'd2: b = w[23:16];
+                    default: b = w[31:24];
+                endcase
+                if (b !== golden[i]) begin
+                    d_bad = d_bad + 1;
+                    lane_bad[i[1:0]] = lane_bad[i[1:0]] + 1;
+                    if (d_shown < 8) begin
+                        $display("IN-CHIP MISMATCH  addr %06h lane %0d  got %02h  want %02h",
+                                 i, i[1:0], b, golden[i]);
+                        d_shown = d_shown + 1;
+                    end
+                end
+            end
+            $display("==========================================================");
+            $display("  IN-CHIP: %0d of %0d bytes wrong", d_bad, SIZE);
+            $display("  by lane: L0=%0d  L1=%0d  L2=%0d  L3=%0d",
+                     lane_bad[0], lane_bad[1], lane_bad[2], lane_bad[3]);
+            $display("  reset vector: $1FFE (lane 2) and $1FFF (lane 3)");
+            $display("==========================================================");
+        end
+
         // read every byte back through the CPU port
         bad = 0; shown = 0;
         for (i = 0; i < SIZE; i = i + 1) begin
@@ -220,6 +356,8 @@ module tb_romload;
         $display("  bytes checked : %0d", SIZE);
         $display("  mismatches    : %0d", bad);
         $display("  sdram writes  : %0d   reads: %0d", mem.n_wr, mem.n_rd);
+        $display("  at the pins   : cs_low=%0d activate=%0d read=%0d write=%0d",
+                 n_cs, n_act, n_rd_cmd, n_wr_cmd);
         $display("  %s", bad ? "FAIL" : "PASS -- every byte read back");
         $display("----------------------------------------------------------");
         $finish;
