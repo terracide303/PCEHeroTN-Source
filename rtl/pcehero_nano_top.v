@@ -103,8 +103,17 @@ module pcehero_nano_top (
     output wire [2:0] tmds_data_p,
     output wire [2:0] tmds_data_n,
 
-    output wire [5:0] led
+    output wire [5:0] led,
+
+    // On-board WS2812 RGB LED data pin. Unused by this core. Driven to a
+    // DEFINED low rather than left floating: a floating WS2812 line couples
+    // switching noise / ground bounce into a compact PCB and can knock a PLL
+    // out of lock -- a class of failure that only shows under certain debug
+    // routines. See docs/PARTS_CATALOGUE.md "Board debugging hazards".
+    output wire       ws2812
 );
+
+assign ws2812 = 1'b0;
 
 wire clk_sys, clk_ram, clk_pixel, clk_pixel_x5, pll_locked;
 // 86.4 MHz shifted 270 deg -- the SDRAM CHIP's clock pin, not the logic.

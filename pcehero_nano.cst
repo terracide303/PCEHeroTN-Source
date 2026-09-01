@@ -1,0 +1,55 @@
+// PCEHeroTN -- constraints for build_nano.tcl (NanoMig SDRAM controller path).
+//
+// Forked from pcehero_rom.cst 2026-09-01 so the reference build's constraints
+// are not disturbed. Differences from pcehero_rom.cst:
+//   * led[0..5] get DRIVE=4 SLEW=SLOW -- these lamps change at ~1 Hz, the
+//     default 8 mA / fast slew only injects edge noise (docs/DIAGNOSTICS.md).
+//   * ws2812 (on-board RGB LED data pin) is constrained and pulled DOWN --
+//     never left floating. See docs/PARTS_CATALOGUE.md "Board debugging
+//     hazards". Pin 79 per common Sipeed references; VERIFY against the
+//     TN20k schematic if this build misbehaves.
+//
+// HDMI pin pairs from MSXHeroTN's tang9k.cst, known-good on this board.
+
+IO_LOC "ex_clk_27m" 4;
+IO_PORT "ex_clk_27m" IO_TYPE=LVCMOS33;
+
+IO_LOC "tmds_data_p[0]" 35,36;
+IO_PORT "tmds_data_p[0]" PULL_MODE=NONE DRIVE=4;
+IO_LOC "tmds_data_p[1]" 37,38;
+IO_PORT "tmds_data_p[1]" PULL_MODE=NONE DRIVE=4;
+IO_LOC "tmds_data_p[2]" 39,40;
+IO_PORT "tmds_data_p[2]" PULL_MODE=NONE DRIVE=4;
+IO_LOC "tmds_clk_p" 33,34;
+IO_PORT "tmds_clk_p" PULL_MODE=NONE DRIVE=4;
+
+// LEDs, active low. Position 0 is FURTHEST from the USB-C connector; led[5]
+// (pin 15) is NEAREST it. All LVCMOS33 to match the bank rail.
+IO_LOC  "led[0]" 20;
+IO_PORT "led[0]" IO_TYPE=LVCMOS33 DRIVE=4 SLEW=SLOW;
+IO_LOC  "led[1]" 19;
+IO_PORT "led[1]" IO_TYPE=LVCMOS33 DRIVE=4 SLEW=SLOW;
+IO_LOC  "led[2]" 18;
+IO_PORT "led[2]" IO_TYPE=LVCMOS33 DRIVE=4 SLEW=SLOW;
+IO_LOC  "led[3]" 17;
+IO_PORT "led[3]" IO_TYPE=LVCMOS33 DRIVE=4 SLEW=SLOW;
+IO_LOC  "led[4]" 16;
+IO_PORT "led[4]" IO_TYPE=LVCMOS33 DRIVE=4 SLEW=SLOW;
+IO_LOC  "led[5]" 15;
+IO_PORT "led[5]" IO_TYPE=LVCMOS33 DRIVE=4 SLEW=SLOW;
+
+// On-board WS2812 RGB LED data pin. Held low by the top level; pulled down
+// here as well so it is defined even before configuration completes.
+IO_LOC  "ws2812" 79;
+IO_PORT "ws2812" IO_TYPE=LVCMOS33 DRIVE=4 SLEW=SLOW PULL_MODE=DOWN;
+
+// Boot flash, where the HuCard lives. -use_mspi_as_gpio 1 in the build script
+// is what makes these reachable. Pins from CoreSwitch's coreswitch.cst.
+IO_LOC  "mspi_cs" 60;
+IO_PORT "mspi_cs" IO_TYPE=LVCMOS33 DRIVE=4;
+IO_LOC  "mspi_sclk" 59;
+IO_PORT "mspi_sclk" IO_TYPE=LVCMOS33 DRIVE=4;
+IO_LOC  "mspi_miso" 62;
+IO_PORT "mspi_miso" IO_TYPE=LVCMOS33;
+IO_LOC  "mspi_mosi" 61;
+IO_PORT "mspi_mosi" IO_TYPE=LVCMOS33 DRIVE=4;
