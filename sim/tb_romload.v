@@ -100,7 +100,7 @@ module tb_romload;
     wire [31:0] sdram_dq;
 
     rom_loader #(.DUMMY_READ(0), .VERIFY_READ(0), .LINE16(1), .FULL_VERIFY(0),
-             .ROM_BYTES(SIZE[23:0])) dut (
+             .WORD_WRITE(1), .ROM_BYTES(SIZE[23:0])) dut (
         .clk(clk_sys), .rstn(rstn), .mem_ready(mem_ready),
         .mspi_sclk(mspi_sclk), .mspi_cs(mspi_cs),
         .mspi_mosi(mspi_mosi), .mspi_miso(mspi_miso),

@@ -139,7 +139,22 @@ module rom_loader #(
     // unverified region would look like.
     //
     // Costs ~50 ms once, at boot. Defaults off so build_rom.tcl is unchanged.
-    parameter        FULL_VERIFY = 0
+    parameter        FULL_VERIFY = 0,
+
+    // **WORD_WRITE MUST DEFAULT TO 0. `build_rom.tcl` DEPENDS ON IT.**
+    //
+    // pcehero_rom_top.v instantiates this module with NO parameter overrides,
+    // and pairs with memory_ctrl, which takes byte writes on `ram_din`. When the
+    // pairing below was unconditional, that build wrote only the ODD byte of
+    // each pair at the EVEN address and never wrote odd addresses at all --
+    // silently breaking the one configuration that has ever put a picture on
+    // screen. Its 26-Aug bitstream still worked because it predates the change;
+    // a rebuild would not have.
+    //
+    // .protected lists memory_ctrl.v, pce_slots.v, build_rom.tcl,
+    // pcehero_rom_top.v and clocks.v -- but NOT this file, which that build
+    // depends on. A shared module is part of every build that includes it.
+    parameter        WORD_WRITE = 0
 ) (
     input  wire        clk,
     input  wire        rstn,
@@ -463,11 +478,17 @@ always @(posedge clk or negedge rstn) begin
                 // Even byte: hold it and take another. Odd byte: form the word
                 // and write both at once, DQM 00, exactly as the original does.
                 // ROM_BYTES is even, so there is never a dangling byte.
-                if (!fl_index[0]) begin
-                    hold_lo <= fl_dout;
+                if (WORD_WRITE) begin
+                    if (!fl_index[0]) begin
+                        hold_lo <= fl_dout;
+                    end else begin
+                        hold_addr <= SDRAM_BASE + {fl_index[22:1], 1'b0};
+                        hold_word <= {fl_dout, hold_lo};
+                        state     <= S_WRITE;
+                    end
                 end else begin
-                    hold_addr <= SDRAM_BASE + {fl_index[22:1], 1'b0};
-                    hold_word <= {fl_dout, hold_lo};
+                    // memory_ctrl's path: one byte per write, unchanged.
+                    hold_addr <= SDRAM_BASE + fl_index[22:0];
                     state     <= S_WRITE;
                 end
                 // Prove the flash is really being read, not just clocked.
@@ -516,7 +537,7 @@ always @(posedge clk or negedge rstn) begin
             ram_addr  <= hold_addr;      // even byte address -> word address
             ram_din   <= hold_byte;      // unused while ram_wword is set
             ram_din16 <= hold_word;      // {odd byte, even byte}
-            ram_wword <= 1'b1;           // DQM 00: write BOTH bytes
+            ram_wword <= WORD_WRITE[0];  // DQM 00 only when word-writing
             ram_write <= 1'b1;
             ram_req   <= 1'b1;
             if (ram_busy) state <= S_WRDONE;

@@ -604,7 +604,8 @@ wire [3:0] bad_cnt;
 //
 // With it off the loader takes the original's BOOT_REL path: copy done, release
 // the core.
-rom_loader #(.DUMMY_READ(0), .VERIFY_READ(1), .LINE16(1), .FULL_VERIFY(0)) loader (
+rom_loader #(.DUMMY_READ(0), .VERIFY_READ(1), .LINE16(1), .FULL_VERIFY(0),
+             .WORD_WRITE(1)) loader (
     .clk        (clk_sys),
     .rstn       (rst_cnt[17]),
     .mem_ready  (mem_ready),
