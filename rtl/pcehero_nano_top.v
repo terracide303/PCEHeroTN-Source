@@ -1454,7 +1454,7 @@ end
 //   LED 1  rom_rdy went high for $001FFE
 //
 // Read them left to right and the first dark lamp names the fault.
-assign led[1] = ~vec_hit_a;       // his LED 5: SELF-CHECK -- $001FFE was fetched (see INSTRUMENT A)
+assign led[1] = ~first_seen;      // his LED 5: SELF-CHECK -- CPU asserted o_rom_rd after reset (INSTRUMENT A2)
 // **Count VRAM writes, do not just latch one.**
 //
 // `vram_written` is sticky, so it lights on a SINGLE write -- indistinguishable
@@ -1470,7 +1470,7 @@ assign led[1] = ~vec_hit_a;       // his LED 5: SELF-CHECK -- $001FFE was fetche
 reg [12:0] vram_wr_cnt = 0;
 always @(posedge clk_sys)
     if (!loading && o_vram0_we && !vram_wr_cnt[12]) vram_wr_cnt <= vram_wr_cnt + 1'b1;
-assign led[2] = ~ldr_asked;       // his LED 4: rom_loader raised ram_req for the vector fetch
+assign led[2] = ~stuck_long;      // his LED 4: CPU deadlocked on its FIRST fetch (~1M clk, rom_rdy low)
 // The "can the CPU address above 256 KB?" question is answered in the source,
 // not by an LED: pce_top masks it by construction --
 //
@@ -1496,8 +1496,8 @@ assign led[2] = ~ldr_asked;       // his LED 4: rom_loader raised ram_req for th
 // EVER happen", which is the question. They are one flop each inside the VDC
 // with fanout one; seventeen wide debug ports once broke timing on this exact
 // path, so the budget here is deliberately tiny.
-assign led[3] = ~cst_at_vec[2];   // his LED 3: pce_sdram_ctrl cstate bit2 at the $001FFE fetch
-assign led[4] = ~cst_at_vec[1];   // his LED 2: cstate bit1
+assign led[3] = ~(stuck_long ? cst_stuck[2] : first_a[2]);  // LED 3: stuck? cstate bit2 : first-fetch addr bit2
+assign led[4] = ~(stuck_long ? cst_stuck[1] : first_a[1]);  // LED 2: cstate bit1 : addr bit1
 // Self-check: both bits above are sampled inside `if DCK_CE = '1'`. If the dot
 // clock is dead they read dark for a reason that has nothing to do with the
 // guard. led[5] MUST be lit for led[3] and led[4] to mean anything.
@@ -1512,7 +1512,7 @@ assign led[4] = ~cst_at_vec[1];   // his LED 2: cstate bit1
 // always means TRUE -- and this line, written before that rule, is exactly what
 // it was written about. Now inverted like every other lamp: **LIT = still
 // loading.**
-assign led[5] = ~cst_at_vec[0];   // his LED 1: cstate bit0  (C_IDLE0 C_WR1 C_RD0 2 C_RD1 3 C_DONE4 C_RD1A5)
+assign led[5] = ~(stuck_long ? cst_stuck[0] : first_a[0]);  // LED 1: cstate bit0 : addr bit0   (cst: C_IDLE0 C_WR1 C_RD0 2 C_RD1 3 C_DONE4 C_RD1A5)
 // LOOPED: lit only if the loader ever restarted after the first load.
 //
 // This was reloads[0], which TOGGLES per reload -- so "loaded once" and
@@ -2031,30 +2031,49 @@ always @(posedge clk_sys) if (!dbg_loading) begin
 end
 
 // ---------------------------------------------------------------------------
-// INSTRUMENT A -- where does the reset-vector fetch die? (2026-09-01)
+// INSTRUMENT A2 -- the CPU's FIRST fetch, and whether it stalls there.
 //
-// The 10-boot reading of 8343d39: core alive every boot, but rom_rdy for
-// $001FFE is 0/10 and vec_addr_seen only 2/10. rom_loader and all reset wiring
-// are identical to pcehero_rom_top.v (where the same lamps light every boot),
-// so the fault is in how pce_sdram_ctrl serves the CPU-port fetch. This latches
-// the observable state of that handshake at the vector fetch.
+// A1 (watch $001FFE) read vec_hit_a 0/10: the CPU never presents $001FFE.
+// But 8343d39 had any_fetch_seen 10/10 -- the CPU DOES assert o_rom_rd every
+// boot. Reconciling those: the CPU stalls on its FIRST bus cycle, before it
+// has computed the vector address, so o_rom_a sits at the reset value and
+// never reaches $001FFE. That is the rom_rdy-low-at-reset failure class
+// (docs/DIAGNOSTICS.md), here on the pce_sdram_ctrl path -- most likely the
+// 2-access read (C_RD0->C_RD1A->C_RD1) not completing on the first, tightest
+// fetch so ram_busy never clears and rom_rdy stays low.
 //
-//   vec_hit_a   : we ever saw o_rom_a == $001FFE after loading (SELF-CHECK)
-//   ldr_asked   : rom_loader raised ram_req during that fetch
-//   cst_at_vec  : pce_sdram_ctrl's cstate on the LAST cycle o_rom_a was $001FFE
-//                 C_IDLE=0 C_WR=1 C_RD0=2 C_RD1=3 C_DONE=4 C_RD1A=5
+// This latches the FIRST fetch (any address) after reset_n, and the controller
+// state if the CPU is still stalled on it a long time later.
 //
-// Reading (his numbering, LED 1 = nearest USB-C):
-//   LED 5 dark          -> vector never presented. Fault is upstream of the
-//                          controller (reset release / CPU never fetches it).
-//   LED 5 lit, 4 dark   -> loader never raised ram_req -> S_RUN->S_FETCH missed.
-//   5+4 lit, cst=0      -> controller never accepted the request.
-//   cst = 2/3/5         -> stuck mid 2-access read -> the latency theory.
-//   cst = 4 (C_DONE)    -> read completed; rom_rdy/detector issue instead.
+//   first_seen  : o_rom_rd asserted at least once after reset_n   (SELF-CHECK)
+//   first_a     : o_rom_a[15:0] on that first fetch
+//   stuck_long  : still the same fetch, rom_rdy low, ~1M clk later (a deadlock)
+//   cst_stuck   : mem_cstate latched when stuck_long fired
+//
+// LEDs (his numbering, LED 1 = nearest USB-C):
+//   LED 5  first_seen        -- dark => core never left reset. Instrument void.
+//   LED 4  stuck_long        -- lit => CPU is deadlocked on its first fetch.
+//   LED 3/2/1  cst_stuck     -- C_IDLE0 C_WR1 C_RD0 2 C_RD1 3 C_DONE4 C_RD1A5
+//   (if stuck_long dark, LEDs 3/2/1 show first_a[2:0] instead -- see below)
+reg [15:0] first_a     = 16'd0;
+reg        first_seen  = 1'b0;
+reg        stuck_long  = 1'b0;
+reg [2:0]  cst_stuck   = 3'd0;
+reg [21:0] stuck_cnt   = 22'd0;
+// kept from A1 so the reading guide's old names still resolve; off the LEDs
 reg [2:0] cst_at_vec = 3'd0;
 reg       ldr_asked  = 1'b0;
 reg       vec_hit_a  = 1'b0;
-always @(posedge clk_sys) if (!loading) begin
+always @(posedge clk_sys) if (reset_n) begin
+    if (o_rom_rd && !first_seen) begin
+        first_seen <= 1'b1;
+        first_a    <= o_rom_a[15:0];
+    end
+    // deadlock detector: same fetch, not ready, for a long time
+    if (first_seen && o_rom_rd && o_rom_a[15:0] == first_a && !rom_rdy) begin
+        if (!stuck_cnt[21]) stuck_cnt <= stuck_cnt + 1'b1;
+        else if (!stuck_long) begin stuck_long <= 1'b1; cst_stuck <= mem_cstate; end
+    end
     if (o_rom_rd && o_rom_a == 22'h001FFE) begin
         vec_hit_a  <= 1'b1;
         cst_at_vec <= mem_cstate;
