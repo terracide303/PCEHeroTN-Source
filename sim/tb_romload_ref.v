@@ -386,12 +386,28 @@ module tb_romload;
         if (dl) n_dl_hi = n_dl_hi + 1;
     end
 
+    // **WHERE DOES vram_addr CHANGE INSIDE A WRITE TRANSACTION?**
+    // Row is latched at ff_sdr_seq 0, column at 2, SdrDat at 3. If vram_addr
+    // differs between them, the data goes to the wrong row/column.
+    integer n_vwr = 0, n_vskew = 0;
+    reg [14:0] a_at0, a_at2;
+    always @(posedge clk_ram) begin
+        if (ctrl.ff_sdr_seq == 3'd0) a_at0 <= vdp_addr;
+        if (ctrl.ff_sdr_seq == 3'd2) a_at2 <= vdp_addr;
+        if (ctrl.ff_sdr_seq == 3'd3 && ctrl.SdrSta == 3'b111) begin
+            n_vwr = n_vwr + 1;
+            if (a_at0 !== a_at2 || a_at2 !== vdp_addr) n_vskew = n_vskew + 1;
+        end
+    end
+
     task report_split;
         begin
             $display("  dlclk across a transaction: %0d of %0d SPLIT  [CE_DIV=%0d]",
                      n_split, n_txn, CE_DIV);
             $display("  transactions: VDP=%0d  CPU=%0d   dlclk high for %0d clk_ram cycles",
                      n_vdp, n_cpu, n_dl_hi);
+            $display("  VDP writes: %0d, of which vram_addr SKEWED across the transaction: %0d",
+                     n_vwr, n_vskew);
         end
     endtask
 
