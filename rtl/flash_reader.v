@@ -40,23 +40,6 @@ module flash_reader (
 
     // Hold start high until busy rises.
     input  wire        start,
-
-    // **BACK-PRESSURE. The consumer is not always ready.**
-    //
-    // Both original cores flow-control the ROM download: source/mist/sdram.v
-    // and source/mister/ddram.sv use a we_req/we_ack toggle handshake, and the
-    // producer waits for the acknowledge before sending the next word.
-    //
-    // This reader had none. It pulsed dout_valid for ONE cycle and immediately
-    // started the next SPI transfer, so any byte arriving while rom_loader was
-    // busy writing was **silently lost** -- leaving stale or missing bytes
-    // scattered through the image, identically on every boot because the
-    // timing repeats. That is exactly what the block checksums have been
-    // reporting.
-    //
-    // Raise `hold` while you cannot accept a byte. The reader finishes the
-    // transfer in flight, presents it, and then waits.
-    input  wire        hold,
     input  wire [23:0] base_addr,
     input  wire [23:0] length,
 
@@ -122,8 +105,6 @@ localparam S_CMD   = 3'd2;
 localparam S_ADDR  = 3'd3;
 localparam S_DATA  = 3'd4;
 localparam S_DONE  = 3'd5;
-localparam S_HOLD  = 3'd6;   // byte delivered, let `hold` settle
-localparam S_HOLD2 = 3'd7;   // now sample it
 
 reg [2:0]  state;
 reg [1:0]  sub;
@@ -214,30 +195,9 @@ always @(posedge clk or negedge rstn) begin
                 state <= S_DONE;
             end else begin
                 remaining <= remaining - 24'd1;
-                state     <= S_HOLD;
+                xfer_tx   <= 8'h00;
+                xfer_req  <= 1'b1;
             end
-        end
-
-        // **ONE SETTLE CYCLE, THEN SAMPLE. The delay is the whole fix.**
-        //
-        // `hold` is driven from rom_loader's `state != S_COPY`, and on the cycle
-        // a byte is delivered the loader is STILL in S_COPY -- it moves to
-        // S_WRITE on the next clock. Sampling `hold` immediately therefore sees
-        // it low, launches the next transfer, and that byte lands while the
-        // loader is away writing. It is dropped.
-        //
-        // Measured in simulation before this fix: one wrong byte every 106,
-        // with the SDRAM write count still exactly correct -- because a missed
-        // EVEN byte leaves hold_lo stale and the word is written anyway, with a
-        // wrong low half. 65 bad bytes in 8 KB, invisible to six LEDs.
-        //
-        // Same shape as S_DUMMYW in rom_loader, and for the same reason.
-        S_HOLD: state <= S_HOLD2;
-
-        S_HOLD2: if (!hold) begin
-            xfer_tx  <= 8'h00;
-            xfer_req <= 1'b1;
-            state    <= S_DATA;
         end
 
         S_DONE: cs_n <= 1'b1;

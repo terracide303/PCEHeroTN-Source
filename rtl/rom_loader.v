@@ -132,10 +132,22 @@ wire        fl_valid, fl_busy, fl_done;
 wire [23:0] fl_index;
 reg         fl_start;
 
-// **Declared before the flash_reader instantiation on purpose.** Its `hold`
-// input is driven from `state != S_COPY`, and Gowin rejects a localparam
-// forward reference outright (ERROR EX3884) -- it is not a warning. This
-// cost build 28 a full round-trip to the build machine.
+flash_reader reader (
+    .clk        (clk),
+    .rstn       (rstn),
+    .sclk       (mspi_sclk),
+    .cs_n       (mspi_cs),
+    .mosi       (mspi_mosi),
+    .miso       (mspi_miso),
+    .start      (fl_start),
+    .base_addr  (FLASH_BASE),
+    .length     (ROM_BYTES),
+    .dout       (fl_dout),
+    .dout_valid (fl_valid),
+    .dout_index (fl_index),
+    .busy       (fl_busy),
+    .done       (fl_done)
+);
 
 localparam S_START   = 3'd0;
 localparam S_COPY    = 3'd1;   // waiting for a byte from flash
@@ -147,37 +159,6 @@ localparam S_FETCHED = 3'd6;
 localparam S_VERIFY  = 3'd7;   // read address 0 back out of SDRAM
 
 reg [2:0] state;
-
-flash_reader reader (
-    .clk        (clk),
-    .rstn       (rstn),
-    .sclk       (mspi_sclk),
-    .cs_n       (mspi_cs),
-    .mosi       (mspi_mosi),
-    .miso       (mspi_miso),
-    .start      (fl_start),
-    .base_addr  (FLASH_BASE),
-    .length     (ROM_BYTES),
-    // **BACK-PRESSURE. The one thing added to the 26-Aug loader.**
-    //
-    // Both original cores flow-control the ROM download -- source/mist/sdram.v
-    // and source/mister/ddram.sv use a we_req/we_ack toggle and the producer
-    // waits for the acknowledge. This reader had none: it pulsed dout_valid for
-    // ONE cycle and started the next transfer immediately, so any byte arriving
-    // while this loader was in S_WRITE or S_WRDONE was silently dropped.
-    //
-    // Measured in simulation, byte-write configuration, 8 KB: 153 wrong bytes
-    // without it, 0 with it. One byte in 54. That is what build_rom.tcl has
-    // been loading on every boot, and the likeliest explanation for why it
-    // boots only about half the time and fails garbled-but-recognisable.
-    .hold       (state != S_COPY),
-    .dout       (fl_dout),
-    .dout_valid (fl_valid),
-    .dout_index (fl_index),
-    .busy       (fl_busy),
-    .done       (fl_done)
-);
-
 reg [7:0] hold_byte;
 reg [22:0] hold_addr;
 reg       verified;
