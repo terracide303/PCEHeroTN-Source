@@ -256,6 +256,39 @@ module memory_ctrl (
         end
     end
 
+    //-- PCEHeroTN: LATCH THE VDP REQUEST ONCE PER TRANSACTION. **MEASURED.**
+    //--
+    //-- memory_ctrl kept no copy of the VDP request: it re-read the live
+    //-- vram_addr / vram_din / vram_write at THREE points of its own sequence --
+    //-- row at ff_sdr_seq 0, column at 2, SdrDat at 3 -- and assumed the master
+    //-- held them still. The CPU port is immune because rom_loader holds
+    //-- ram_addr until ram_busy clears. **The VDP port has no handshake at all.**
+    //--
+    //-- sim/tb_romload_ref.v, VDP port driven for the first time:
+    //--
+    //--     VDP writes: 525981, of which vram_addr SKEWED: 30
+    //--     VDP IN-CHIP: 30 of 256 words wrong
+    //--
+    //-- 1:1. Every skew puts one word at the wrong address, and nothing else
+    //-- does. Address 5's location ended up holding address 6's data.
+    //--
+    //-- **Hardware is far worse than 30 in half a million.** The bench holds each
+    //-- address 64 clk_sys cycles; the real VDC drives VRAM0_A and VRAM0_WE
+    //-- combinationally from its current slot and moves them every dot.
+    //--
+    //-- Latched at seq 0, the same edge the row address is taken on, so the row,
+    //-- the column, the DQM lanes and the data all come from one request.
+    reg [16:0] vram_addr_q;
+    reg [15:0] vram_din_q;
+    reg        vram_write_q;
+    always @ ( posedge clk_108m ) begin
+        if ( ff_sdr_seq == 3'b000 ) begin
+            vram_addr_q  <= vram_addr;
+            vram_din_q   <= vram_din;
+            vram_write_q <= vram_write;
+        end
+    end
+
     reg [2:0] ff_sdr_seq;
     reg [4:0]  RstSeq = 0;
     assign mem_ready = ( RstSeq[4:3] == 2'b11 );
@@ -371,7 +404,7 @@ module memory_ctrl (
                 SdrSta[0] <= sdram_write;         //-- for cpu
             end
             else begin
-                SdrSta[0] <= vram_write;       //-- for vdp
+                SdrSta[0] <= vram_write_q;       //-- for vdp
             end
         end
     end
@@ -490,7 +523,7 @@ module memory_ctrl (
                         SdrBa  <= sdram_addr[22:21];                         //-- bank A+B+C+D
                     end
                     else begin
-                        SdrAdr <= vram_addr[10:0];                   //-- vdp read/write
+                        SdrAdr <= vram_addr[10:0];      //-- LIVE: this is seq 0, the same edge vram_addr_q captures on                   //-- vdp read/write
                         SdrBa  <= 2'b11;                                         //-- bank D
                     end
                 end
@@ -509,7 +542,7 @@ module memory_ctrl (
                     SdrAdr[7:0] <= sdram_addr[20:13];                                         //-- cpu read/write
                 end
                 else begin
-                    SdrAdr[7:0] <= { 3'b111, vram_addr[15:11] };
+                    SdrAdr[7:0] <= { 3'b111, vram_addr_q[15:11] };
                 end
             end
             default: ; //null;
@@ -530,7 +563,7 @@ module memory_ctrl (
                         SdrDat <= { ram_din, ram_din, ram_din, ram_din };                //-- "101"(cpu write)
                     end
                     else begin
-                        SdrDat <= { vram_din, vram_din };                              //-- "111"(vdp write)
+                        SdrDat <= { vram_din_q, vram_din_q };                              //-- "111"(vdp write)
                         //-- PCEHeroTN: a 16-bit word replicated across the two
                         //-- halves, not a byte across four lanes.
                     end

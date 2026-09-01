@@ -328,10 +328,23 @@ pce_top pce (
 // valid. See pce_slots.v -- that alignment is the first thing to suspect if
 // graphics come out nearly right.
 
-pce_slots slots (
+// **RESYNC ONCE PER LINE, NOT ONCE PER DOT.** See pce_slots.v for the full
+// argument and the numbers. Short version: the working original
+// (MSXnano vdp_ssg.vhd:215-250) resyncs on the LINE boundary, and huc6260's
+// LINE_CLOCKS = 2730 is 341.25 dots at 5.37 MHz -- the dot grid does not tile
+// the line, so re-anchoring per dot truncates a memory cycle every dot.
+//
+// Line pulse from the core's own HSYNC, taken at the top rather than by adding
+// a port to the borrowed huc6260. One pulse per line is all the anchor needs.
+reg hs_d = 0;
+always @(posedge clk_sys) hs_d <= o_video_hs;
+wire line_start = ~hs_d & o_video_hs;
+
+pce_slots #(.RESYNC_PER_LINE(1)) slots (
     .clk_sys     (clk_sys),
     .reset       (~sys_rst_n),      // NOT reset_n -- see the reset comment
     .video_ce    (o_video_ce),
+    .line_start  (line_start),
     .video_dhclk (video_dhclk),
     .video_dlclk (video_dlclk)
 );
