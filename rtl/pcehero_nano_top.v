@@ -1454,7 +1454,7 @@ end
 //   LED 1  rom_rdy went high for $001FFE
 //
 // Read them left to right and the first dark lamp names the fault.
-assign led[1] = ~1'b1;            // his LED 5: ALWAYS LIT -- this build is running
+assign led[1] = ~vec_hit_a;       // his LED 5: SELF-CHECK -- $001FFE was fetched (see INSTRUMENT A)
 // **Count VRAM writes, do not just latch one.**
 //
 // `vram_written` is sticky, so it lights on a SINGLE write -- indistinguishable
@@ -1470,7 +1470,7 @@ assign led[1] = ~1'b1;            // his LED 5: ALWAYS LIT -- this build is runn
 reg [12:0] vram_wr_cnt = 0;
 always @(posedge clk_sys)
     if (!loading && o_vram0_we && !vram_wr_cnt[12]) vram_wr_cnt <= vram_wr_cnt + 1'b1;
-assign led[2] = ~ldr_done;        // his LED 4: the core was RELEASED
+assign led[2] = ~ldr_asked;       // his LED 4: rom_loader raised ram_req for the vector fetch
 // The "can the CPU address above 256 KB?" question is answered in the source,
 // not by an LED: pce_top masks it by construction --
 //
@@ -1496,8 +1496,8 @@ assign led[2] = ~ldr_done;        // his LED 4: the core was RELEASED
 // EVER happen", which is the question. They are one flop each inside the VDC
 // with fanout one; seventeen wide debug ports once broke timing on this exact
 // path, so the budget here is deliberately tiny.
-assign led[3] = ~any_fetch_seen;  // his LED 3: the CPU fetched ANYTHING
-assign led[4] = ~vec_addr_seen;   // his LED 2: it presented $001FFE
+assign led[3] = ~cst_at_vec[2];   // his LED 3: pce_sdram_ctrl cstate bit2 at the $001FFE fetch
+assign led[4] = ~cst_at_vec[1];   // his LED 2: cstate bit1
 // Self-check: both bits above are sampled inside `if DCK_CE = '1'`. If the dot
 // clock is dead they read dark for a reason that has nothing to do with the
 // guard. led[5] MUST be lit for led[3] and led[4] to mean anything.
@@ -1512,7 +1512,7 @@ assign led[4] = ~vec_addr_seen;   // his LED 2: it presented $001FFE
 // always means TRUE -- and this line, written before that rule, is exactly what
 // it was written about. Now inverted like every other lamp: **LIT = still
 // loading.**
-assign led[5] = ~vec_rdy_seen;    // his LED 1: rom_rdy went high for it
+assign led[5] = ~cst_at_vec[0];   // his LED 1: cstate bit0  (C_IDLE0 C_WR1 C_RD0 2 C_RD1 3 C_DONE4 C_RD1A5)
 // LOOPED: lit only if the loader ever restarted after the first load.
 //
 // This was reloads[0], which TOGGLES per reload -- so "loaded once" and
@@ -2023,9 +2023,42 @@ reg [7:0] vec_byte      = 0;   // the byte at that moment
 always @(posedge clk_sys) if (!dbg_loading) begin
     if (dbg_rom_rd && dbg_rom_a == 22'h001FFE)
         vec_addr_seen <= 1'b1;
+    // -- INSTRUMENT A capture is in its own block below --
     if (dbg_rom_rdy && dbg_rom_a == 22'h001FFE && !vec_rdy_seen) begin
         vec_byte     <= dbg_rom_do;
         vec_rdy_seen <= 1'b1;
+    end
+end
+
+// ---------------------------------------------------------------------------
+// INSTRUMENT A -- where does the reset-vector fetch die? (2026-09-01)
+//
+// The 10-boot reading of 8343d39: core alive every boot, but rom_rdy for
+// $001FFE is 0/10 and vec_addr_seen only 2/10. rom_loader and all reset wiring
+// are identical to pcehero_rom_top.v (where the same lamps light every boot),
+// so the fault is in how pce_sdram_ctrl serves the CPU-port fetch. This latches
+// the observable state of that handshake at the vector fetch.
+//
+//   vec_hit_a   : we ever saw o_rom_a == $001FFE after loading (SELF-CHECK)
+//   ldr_asked   : rom_loader raised ram_req during that fetch
+//   cst_at_vec  : pce_sdram_ctrl's cstate on the LAST cycle o_rom_a was $001FFE
+//                 C_IDLE=0 C_WR=1 C_RD0=2 C_RD1=3 C_DONE=4 C_RD1A=5
+//
+// Reading (his numbering, LED 1 = nearest USB-C):
+//   LED 5 dark          -> vector never presented. Fault is upstream of the
+//                          controller (reset release / CPU never fetches it).
+//   LED 5 lit, 4 dark   -> loader never raised ram_req -> S_RUN->S_FETCH missed.
+//   5+4 lit, cst=0      -> controller never accepted the request.
+//   cst = 2/3/5         -> stuck mid 2-access read -> the latency theory.
+//   cst = 4 (C_DONE)    -> read completed; rom_rdy/detector issue instead.
+reg [2:0] cst_at_vec = 3'd0;
+reg       ldr_asked  = 1'b0;
+reg       vec_hit_a  = 1'b0;
+always @(posedge clk_sys) if (!loading) begin
+    if (o_rom_rd && o_rom_a == 22'h001FFE) begin
+        vec_hit_a  <= 1'b1;
+        cst_at_vec <= mem_cstate;
+        if (ram_req) ldr_asked <= 1'b1;
     end
 end
 
