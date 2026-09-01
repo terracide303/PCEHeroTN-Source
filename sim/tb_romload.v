@@ -15,6 +15,12 @@ module tb_romload;
     // appear in the first few KB or not at all.
 `ifdef SHORT
     localparam SIZE = 8192;
+`endif
+`ifndef CLKEN_DIV
+    `define CLKEN_DIV 6
+`endif
+    localparam CLKEN_DIV = `CLKEN_DIV;
+`ifdef SHORT
 `else
     localparam SIZE = 262144;
 `endif
@@ -60,6 +66,17 @@ module tb_romload;
 
     reg  [21:0] rom_a = 0;  reg rom_rd = 0;
 
+    // **rom_clken: THE BENCH TIED THIS HIGH AND HARDWARE DOES NOT.**
+    //
+    // On the board it comes from the core's ROM_CLKEN -- the HuC6280 runs near
+    // 7 MHz off a 43.2 MHz clk_sys, so the enable is roughly one cycle in six,
+    // not a constant 1. Every previous clean run here tested a machine that does
+    // not exist. CLKEN_DIV=1 restores the old (wrong) behaviour for comparison.
+    reg [3:0] cke_cnt = 0;
+    wire rom_clken = (CLKEN_DIV == 1) ? 1'b1 : (cke_cnt == 0);
+    always @(posedge clk_sys)
+        cke_cnt <= (cke_cnt == CLKEN_DIV-1) ? 4'd0 : cke_cnt + 4'd1;
+
     // **THE CHIPSET PORT, WHICH THE FIRST VERSION OF THIS BENCH TIED OFF.**
     //
     // That omission is the difference between the bench and the board. On
@@ -90,7 +107,7 @@ module tb_romload;
         .ram_addr(ram_addr), .ram_din(ram_din), .ram_req(ram_req),
         .ram_write(ram_write), .ram_dout(ram_dout), .ram_dout_w(ram_dout_w),
         .ram_busy(ram_busy),
-        .rom_a(rom_a), .rom_rd(rom_rd), .rom_clken(1'b1),
+        .rom_a(rom_a), .rom_rd(rom_rd), .rom_clken(rom_clken),
         .rom_do(rom_do), .rom_rdy(rom_rdy), .rom_hit(rom_hit),
         .loading(loading), .rom_ok(rom_ok), .sdram_ok(sdram_ok),
         .verified_out(verified_out),
