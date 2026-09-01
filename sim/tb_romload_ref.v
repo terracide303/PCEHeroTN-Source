@@ -329,6 +329,43 @@ module tb_romload;
         end
     end
 
+    // **DOES video_dlclk HOLD STILL ACROSS ONE TRANSACTION?**
+    //
+    // memory_ctrl samples video_dlclk at THREE different points of its own
+    // sequence and assumes all three agree:
+    //
+    //   ff_sdr_seq 0 -> the ROW address   (cpu if dlclk==0, else vdp)
+    //   ff_sdr_seq 1 -> SdrSta[1], the CPU/VDP DECISION
+    //   ff_sdr_seq 2 -> the COLUMN address and the DQM byte lanes
+    //
+    // pce_slots restarts its phase counter on every VIDEO_CE. At CE_DIV=8 a
+    // four-phase cycle fits exactly and dlclk is stable across that window. At
+    // CE_DIV=6 the restart lands mid-sequence, so the three samples can
+    // disagree -- and a transaction that decides "VDP" but latches a CPU row,
+    // or vice versa, reads the wrong place.
+    //
+    // Counted, not asserted.
+    integer n_txn = 0, n_split = 0;
+    reg dl0, dl1, dl2;
+    always @(posedge clk_ram) begin
+        case (ctrl.ff_sdr_seq)
+            3'd0: dl0 <= dl;
+            3'd1: dl1 <= dl;
+            3'd2: begin
+                dl2 <= dl;
+                n_txn = n_txn + 1;
+                if (!(dl0 === dl1 && dl1 === dl)) n_split = n_split + 1;
+            end
+        endcase
+    end
+
+    task report_split;
+        begin
+            $display("  dlclk across a transaction: %0d of %0d SPLIT  [CE_DIV=%0d]",
+                     n_split, n_txn, CE_DIV);
+        end
+    endtask
+
     task report_phase;
         integer q;
         begin
@@ -517,6 +554,7 @@ module tb_romload;
         $display("  at the pins   : cs_low=%0d activate=%0d read=%0d write=%0d",
                  n_cs, n_act, n_rd_cmd, n_wr_cmd);
         report_phase;
+        report_split;
         $display("  %s", bad ? "FAIL" : "PASS -- every byte read back");
         $display("----------------------------------------------------------");
         $finish;
