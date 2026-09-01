@@ -532,8 +532,7 @@ port map(
 	RAM_WE	=> VRAM0_WRITE,
 	
 	BG_EN		=> BG_EN,
-	SPR_EN	=> SPR_EN,
-
+	SPR_EN	=> SPR_EN
 );
 
 CLR_A  <= CLR_A + 1  when rising_edge(CLK);
