@@ -572,8 +572,38 @@ module memory_ctrl (
 //        end
 //    end
 
+    //-- PCEHeroTN: LATCH ONLY WHILE THE CHIP IS DRIVING. **MEASURED.**
+    //--
+    //-- This was `ff_sdr_seq_5 == 1 || ff_sdr_seq_6 == 1` -- upstream's window,
+    //-- byte-identical -- so the read result was captured on TWO consecutive
+    //-- clk_108m cycles. The mode register sets CL=2 and BL=1 (see the mode
+    //-- register write above, identical to upstream), so the SDRAM drives the
+    //-- data bus for exactly ONE cycle.
+    //--
+    //-- Icarus, sim/tb_romload_ref.v with the read latches pointed at the pad:
+    //--
+    //--     read latch fired 32796 times, bus live on 16398 of them
+    //--       ff_sdr_seq=5   chip driving: 40987   we latch: 16398
+    //--       ff_sdr_seq=6   chip driving: 0       we latch: 16398
+    //--
+    //-- The second capture always lands after the chip has stopped driving, and
+    //-- it OVERWRITES the good one. Half of every read is taken from an idle
+    //-- bus.
+    //--
+    //-- Upstream survives this because a real SDRAM bus is not pulled anywhere
+    //-- when it stops being driven -- it floats, holding its last value on the
+    //-- line capacitance, so the second grab usually reads the same bits. That
+    //-- is charge on a floating node: it depends on trace capacitance, which
+    //-- differs per byte lane, and on leakage, which changes with temperature.
+    //--
+    //-- Which is this fault's exact shape. Twenty power-ups of build 40: the
+    //-- reset vector high byte (lane 3) wrong 3 of 10 cold and 1 of 10 warm, the
+    //-- low byte (lane 2) never wrong in twenty. Writes are unaffected and
+    //-- measure perfect -- 262144/262144, all four lanes.
+    //--
+    //-- FALSIFIER: if this is the fault, LED 3 goes to 0 of 10 cold.
     always @ ( posedge clk_108m ) begin
-        if( ff_sdr_seq_5 == 1 || ff_sdr_seq_6 == 1 ) begin
+        if( ff_sdr_seq_5 == 1 ) begin
             if( SdrSta_4 == 1 ) begin                        //-- read cpu
                 RamDbiW <= SdrDat;                           //-- keep all four bytes
                 if( sdram_addr[1:0] == 2'b00 )
@@ -590,8 +620,18 @@ module memory_ctrl (
 
 
     //-- Data read latch for VDP
+    //--
+    //-- PCEHeroTN: same one-cycle narrowing as the CPU latch above, for the same
+    //-- measured reason. Changed in the same build deliberately: it is one
+    //-- defect in two places, and the two are SEPARATELY OBSERVABLE -- the CPU
+    //-- latch shows up in LED 3 (reset vector), the VDP latch shows up as
+    //-- whether tile content ever appears. So attributability survives.
+    //--
+    //-- If the VDP latch was also reading a floating bus, the VDC has been
+    //-- fetching garbage out of VRAM the whole time, which is what "writes VRAM,
+    //-- shows no tiles" looks like.
     always @ ( posedge clk_108m ) begin
-            if( ff_sdr_seq_5 == 1 || ff_sdr_seq_6 == 1 ) begin
+            if( ff_sdr_seq_5 == 1 ) begin
                 if( SdrSta == 3'b110 ) begin                        //-- read vdp
                     vram_dout <= { SdrDat[15:8], SdrDat[7:0] };
                 end

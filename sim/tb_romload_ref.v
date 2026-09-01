@@ -241,6 +241,41 @@ module tb_romload;
         endcase
     end
 
+    // **WHEN DOES DATA ARRIVE, AND WHEN DO WE GRAB IT?**
+    //
+    // With the read latches rewritten to the pad, the controller still captures
+    // high-Z. So the capture is firing while the chip is not driving. Histogram
+    // both events against ff_sdr_seq and the answer is a number, not a theory.
+    integer drive_at [0:7];     // ff_sdr_seq when the model is driving data
+    integer latch_at [0:7];     // ff_sdr_seq when the CPU read latch fires
+    integer n_drive = 0, n_latch = 0, n_latch_live = 0, kk;
+    initial for (kk = 0; kk < 8; kk = kk + 1) begin
+        drive_at[kk] = 0; latch_at[kk] = 0;
+    end
+    always @(posedge clk_ram) begin
+        if (mem.d1) begin
+            drive_at[ctrl.ff_sdr_seq] = drive_at[ctrl.ff_sdr_seq] + 1;
+            n_drive = n_drive + 1;
+        end
+        if ((ctrl.ff_sdr_seq_5 || ctrl.ff_sdr_seq_6) && ctrl.SdrSta_4) begin
+            latch_at[ctrl.ff_sdr_seq] = latch_at[ctrl.ff_sdr_seq] + 1;
+            n_latch = n_latch + 1;
+            if (sdram_dq !== 32'bz) n_latch_live = n_latch_live + 1;
+        end
+    end
+
+    task report_phase;
+        integer q;
+        begin
+            $display("  read latch fired %0d times, bus live on %0d of them",
+                     n_latch, n_latch_live);
+            for (q = 0; q < 8; q = q + 1)
+                if (drive_at[q] || latch_at[q])
+                    $display("    ff_sdr_seq=%0d   chip driving: %0d   we latch: %0d",
+                             q, drive_at[q], latch_at[q]);
+        end
+    endtask
+
     integer ms;
     initial begin
         ms = 0;
@@ -358,6 +393,7 @@ module tb_romload;
         $display("  sdram writes  : %0d   reads: %0d", mem.n_wr, mem.n_rd);
         $display("  at the pins   : cs_low=%0d activate=%0d read=%0d write=%0d",
                  n_cs, n_act, n_rd_cmd, n_wr_cmd);
+        report_phase;
         $display("  %s", bad ? "FAIL" : "PASS -- every byte read back");
         $display("----------------------------------------------------------");
         $finish;
