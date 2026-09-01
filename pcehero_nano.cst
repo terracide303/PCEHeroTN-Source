@@ -2,7 +2,7 @@
 //
 // Forked from pcehero_rom.cst 2026-09-01 so the reference build's constraints
 // are not disturbed. Differences from pcehero_rom.cst:
-//   * led[0..5] get DRIVE=4 SLEW=SLOW -- these lamps change at ~1 Hz, the
+//   * led[0..5] get DRIVE=4 -- these lamps change at ~1 Hz, the
 //     default 8 mA / fast slew only injects edge noise (docs/DIAGNOSTICS.md).
 //   * ws2812 (on-board RGB LED data pin) is constrained and pulled DOWN --
 //     never left floating. See docs/PARTS_CATALOGUE.md "Board debugging
@@ -26,22 +26,22 @@ IO_PORT "tmds_clk_p" PULL_MODE=NONE DRIVE=4;
 // LEDs, active low. Position 0 is FURTHEST from the USB-C connector; led[5]
 // (pin 15) is NEAREST it. All LVCMOS33 to match the bank rail.
 IO_LOC  "led[0]" 20;
-IO_PORT "led[0]" IO_TYPE=LVCMOS33 DRIVE=4 SLEW=SLOW;
+IO_PORT "led[0]" IO_TYPE=LVCMOS33 DRIVE=4;
 IO_LOC  "led[1]" 19;
-IO_PORT "led[1]" IO_TYPE=LVCMOS33 DRIVE=4 SLEW=SLOW;
+IO_PORT "led[1]" IO_TYPE=LVCMOS33 DRIVE=4;
 IO_LOC  "led[2]" 18;
-IO_PORT "led[2]" IO_TYPE=LVCMOS33 DRIVE=4 SLEW=SLOW;
+IO_PORT "led[2]" IO_TYPE=LVCMOS33 DRIVE=4;
 IO_LOC  "led[3]" 17;
-IO_PORT "led[3]" IO_TYPE=LVCMOS33 DRIVE=4 SLEW=SLOW;
+IO_PORT "led[3]" IO_TYPE=LVCMOS33 DRIVE=4;
 IO_LOC  "led[4]" 16;
-IO_PORT "led[4]" IO_TYPE=LVCMOS33 DRIVE=4 SLEW=SLOW;
+IO_PORT "led[4]" IO_TYPE=LVCMOS33 DRIVE=4;
 IO_LOC  "led[5]" 15;
-IO_PORT "led[5]" IO_TYPE=LVCMOS33 DRIVE=4 SLEW=SLOW;
+IO_PORT "led[5]" IO_TYPE=LVCMOS33 DRIVE=4;
 
 // On-board WS2812 RGB LED data pin. Held low by the top level; pulled down
 // here as well so it is defined even before configuration completes.
 IO_LOC  "ws2812" 79;
-IO_PORT "ws2812" IO_TYPE=LVCMOS33 DRIVE=4 SLEW=SLOW PULL_MODE=DOWN;
+IO_PORT "ws2812" IO_TYPE=LVCMOS33 DRIVE=4 PULL_MODE=DOWN;
 
 // Boot flash, where the HuCard lives. -use_mspi_as_gpio 1 in the build script
 // is what makes these reachable. Pins from CoreSwitch's coreswitch.cst.
