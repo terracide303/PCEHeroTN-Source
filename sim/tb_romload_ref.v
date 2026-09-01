@@ -191,11 +191,33 @@ module tb_romload;
 
 
 
+    // **ETRON'S OWN MODEL OF THE EXACT PART ON THE BOARD.**
+    //
+    // The Tang Nano 20K's SDRAM is an Etron EM638325GD (part named in
+    // calint/tang-nano-20k--riscv--cache-sdram). sim/sdr2mx32.v is the
+    // manufacturer's model, and docs/datasheets/EM638325_Rev-3.2.pdf is its
+    // datasheet -- the rung-1 source this project did not have.
+    //
+    // **It matters because of tOH = 2500 ps.** The real part HOLDS data on the
+    // bus for 2.5 ns after it is released. sim/sdram_model.v drops to high-Z
+    // instantly at the clock edge, so a capture one cycle late reads `zz` there
+    // and might read valid data on silicon. That difference is the entire
+    // premise of build 41, so it gets checked against the manufacturer, not
+    // against our own model.
+`ifdef ETRON
+    sdr2mx32 mem_e (
+        .Dq(sdram_dq), .Addr(sdram_addr), .Ba(sdram_ba), .Clk(clk_ram),
+        .Cke(sdram_cke), .Cs_n(sdram_cs_n), .Ras_n(sdram_ras_n),
+        .Cas_n(sdram_cas_n), .We_n(sdram_wen_n), .Dqm(sdram_dqm)
+    );
+`else
     sdram_model mem (
         .clk(clk_ram), .dq(sdram_dq), .addr(sdram_addr), .dqm(sdram_dqm),
         .ba(sdram_ba), .cs_n(sdram_cs_n), .ras_n(sdram_ras_n),
         .cas_n(sdram_cas_n), .we_n(sdram_wen_n)
     );
+
+`endif
 
     flash_model flash (
         .sclk(mspi_sclk), .cs_n(mspi_cs), .mosi(mspi_mosi), .miso(mspi_miso)
@@ -253,10 +275,12 @@ module tb_romload;
         drive_at[kk] = 0; latch_at[kk] = 0;
     end
     always @(posedge clk_ram) begin
+`ifndef ETRON
         if (mem.d1) begin
             drive_at[ctrl.ff_sdr_seq] = drive_at[ctrl.ff_sdr_seq] + 1;
             n_drive = n_drive + 1;
         end
+`endif
         if ((ctrl.ff_sdr_seq_5 || ctrl.ff_sdr_seq_6) && ctrl.SdrSta_4) begin
             latch_at[ctrl.ff_sdr_seq] = latch_at[ctrl.ff_sdr_seq] + 1;
             n_latch = n_latch + 1;
@@ -337,6 +361,7 @@ module tb_romload;
         // mismatches BY BYTE LANE, because hardware says lane 3 is the
         // suspect: reset vector $1FFE is lane 2 (never wrong in 10 boots) and
         // $1FFF is lane 3 (wrong in 3 of 10).
+`ifndef ETRON
         begin : DIRECT
             integer d_bad, d_shown, k; reg [31:0] w; reg [7:0] b;
             integer lane_bad [0:3];
@@ -367,6 +392,7 @@ module tb_romload;
             $display("  reset vector: $1FFE (lane 2) and $1FFF (lane 3)");
             $display("==========================================================");
         end
+`endif
 
         // read every byte back through the CPU port
         bad = 0; shown = 0;
@@ -390,7 +416,9 @@ module tb_romload;
         $display("----------------------------------------------------------");
         $display("  bytes checked : %0d", SIZE);
         $display("  mismatches    : %0d", bad);
+`ifndef ETRON
         $display("  sdram writes  : %0d   reads: %0d", mem.n_wr, mem.n_rd);
+`endif
         $display("  at the pins   : cs_low=%0d activate=%0d read=%0d write=%0d",
                  n_cs, n_act, n_rd_cmd, n_wr_cmd);
         report_phase;
