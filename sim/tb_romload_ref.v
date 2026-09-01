@@ -119,10 +119,20 @@ module tb_romload;
     always @(posedge clk_sys)
         ce_cnt <= (ce_cnt == CE_DIV-1) ? 4'd0 : ce_cnt + 4'd1;
 
+    // One pulse per scanline, modelling source/mist/huc6260.vhd's
+    // LINE_CLOCKS = 2730 at clk_sys.
+    reg [11:0] line_cnt = 0;
+    wire line_start = (line_cnt == 0);
+    always @(posedge clk_sys)
+        line_cnt <= (line_cnt == 12'd2729) ? 12'd0 : line_cnt + 12'd1;
+
+`ifndef RESYNC_LINE
+  `define RESYNC_LINE 0
+`endif
     wire dh, dl;
-    pce_slots slots (
+    pce_slots #(.RESYNC_PER_LINE(`RESYNC_LINE)) slots (
         .clk_sys(clk_sys), .reset(~rstn), .video_ce(video_ce),
-        .video_dhclk(dh), .video_dlclk(dl)
+        .line_start(line_start), .video_dhclk(dh), .video_dlclk(dl)
     );
 
     wire        mspi_sclk, mspi_cs, mspi_mosi, mspi_miso;
@@ -536,21 +546,29 @@ module tb_romload;
         begin : VDP
             integer v, vbad; reg [15:0] want;
             vbad = 0;
+            // **HOLD FOR A FIXED NUMBER OF CLOCKS, NOT FOR A dlclk EDGE.**
+            //
+            // The first version of this test stepped on the falling edge of
+            // dlclk. That cadence CHANGES with CE_DIV -- which is the very
+            // variable under test -- so a mis-timed test and a broken path
+            // looked identical, and the CE_DIV=6 result had to be withdrawn.
+            //
+            // 64 clk_sys cycles is longer than any four-phase memory cycle at
+            // any dot clock (8 cycles at PHASE_DIV=2), so the hold is
+            // cadence-independent by construction.
             for (v = 0; v < 256; v = v + 1) begin
                 @(posedge clk_sys);
                 vdp_addr <= v[14:0];
                 vdp_din  <= {v[7:0], ~v[7:0]};
                 vdp_we   <= 1'b1;
-                @(posedge dl_fell);          // hold for a whole memory cycle
-                @(posedge clk_sys);
+                repeat (64) @(posedge clk_sys);
             end
             vdp_we <= 1'b0;
-            @(posedge clk_sys);
+            repeat (64) @(posedge clk_sys);
             for (v = 0; v < 256; v = v + 1) begin
                 @(posedge clk_sys);
                 vdp_addr <= v[14:0];
-                @(posedge dl_fell);
-                @(posedge dl_fell);          // a cycle to fetch, a cycle to land
+                repeat (64) @(posedge clk_sys);
                 want = {v[7:0], ~v[7:0]};
                 if (vdp_dout !== want) begin
                     if (vbad < 6)

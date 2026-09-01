@@ -41,6 +41,35 @@
 // UNTESTED. No Gowin build has been run.
 //
 
+// RESYNC: PER DOT (ours, original) vs PER LINE (the working core's)
+// ------------------------------------------------------------------
+// **The working original resyncs ONCE PER SCANLINE, not once per dot.**
+// MSXnano-MiSTle/fpga/tn_vdp_v3_v9958/src/vdp/vdp_ssg.vhd:215-250:
+//
+//     IF( W_H_CNT = CLOCKS_PER_LINE-1 )THEN     -- once per LINE
+//         FF_DOTSTATE <= "00"; ...
+//     ELSE
+//         CASE FF_DOTSTATE IS                    -- free-running 00->01->11->10
+//
+// Restarting per dot cannot be right, and our own VCE says why:
+// source/mist/huc6260.vhd has LINE_CLOCKS = 2730, which is NOT a whole number
+// of dots -- 341.25 at the 5.37 MHz dot clock. The dot grid does not tile the
+// line, so the last dot of every line is short and is absorbed at the line
+// boundary (`H_CNT < LINE_CLOCKS-2-1`, then forced at `H_CNT = LINE_CLOCKS-1`).
+// Re-anchoring on a grid that does not divide the line truncates a memory cycle
+// every dot.
+//
+// MEASURED, sim/tb_romload_ref.v with a cadence-independent VDP test:
+//
+//     CE_DIV=8 (5.37 MHz)   32 of 256 VDP words wrong -- EXACTLY 1 in 8, one
+//                           per dot period, and each returns the NEXT address's
+//                           data: a truncated transaction
+//     CE_DIV=6 (7.16 MHz)   256 of 256 wrong, never returns data
+//     CE_DIV=4 (10.74 MHz)  the ROM copy itself stalls
+//
+// **RESYNC_PER_LINE = 1 restarts on line_start instead.** Note that
+// memory_ctrl.v records FREE-RUNNING WITH NO RESYNC as a tried regression --
+// that is a third behaviour, and not what the original does.
 module pce_slots #(
     // clk_sys cycles per phase. **Not 1, and that was the bug.**
     //
@@ -62,7 +91,10 @@ module pce_slots #(
     //
     // If the read-back still fails, try 3 -- six SDRAM clocks per phase, at
     // the cost of a 278 ns cycle which is slower than the VDC wants.
-    parameter PHASE_DIV = 2
+    parameter PHASE_DIV = 2,
+    // 0 = resync on every dot (as built through build 43)
+    // 1 = resync once per scanline, the way the working original does
+    parameter RESYNC_PER_LINE = 0
 ) (
     input  wire clk_sys,
     input  wire reset,
@@ -70,9 +102,14 @@ module pce_slots #(
     // one pulse per PC Engine dot, from pce_top's VIDEO_CE
     input  wire video_ce,
 
+    // one pulse per scanline. Used instead of video_ce when RESYNC_PER_LINE.
+    input  wire line_start,
+
     output reg  video_dhclk,
     output reg  video_dlclk
 );
+
+wire resync = RESYNC_PER_LINE ? line_start : video_ce;
 
 // The four-state counter, restarted by each dot so the memory cycle keeps a
 // fixed relationship to the VDC's address.
@@ -83,7 +120,7 @@ reg [7:0] tick  = 0;
 // vdp_ssg's registered outputs do.
 reg [1:0] nxt;
 always @* begin
-    if (video_ce)                  nxt = 2'd0;
+    if (resync)                    nxt = 2'd0;
     else if (tick == PHASE_DIV-1)  nxt = phase + 2'd1;
     else                           nxt = phase;
 end
@@ -95,7 +132,7 @@ always @(posedge clk_sys) begin
         video_dhclk <= 1'b0;
         video_dlclk <= 1'b1;
     end else begin
-        if (video_ce) begin
+        if (resync) begin
             phase <= 2'd0;
             tick  <= 0;
         end else if (tick == PHASE_DIV-1) begin
