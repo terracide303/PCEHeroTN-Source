@@ -300,6 +300,23 @@ module tb_romload;
         end
     endtask
 
+    // **FASTINIT: compress the 73 ms SDRAM init without skipping a command.**
+    //
+    // Etron's timing-checked model runs ~50x slower than sim/sdram_model.v, and
+    // 73 ms of RstSeq init dominates every run. RstSeq steps when FreeCounter
+    // wraps, so nudging FreeCounter forward shortens each step while leaving the
+    // command SEQUENCE -- precharge, refresh, mode register set -- untouched and
+    // in order.
+    //
+    // 255 ticks left per step, 4 clk_108m each, is ~11.8 us per step against
+    // tRFC = 60 ns, so no interval is compressed below the part's spec.
+    // Off by default: the faithful run is the default.
+`ifdef FASTINIT
+    always @(posedge clk_ram)
+        if (ctrl.RstSeq < 5'd24 && ctrl.FreeCounter < 16'hFF00)
+            ctrl.FreeCounter = 16'hFF00;
+`endif
+
     integer ms;
     initial begin
         ms = 0;
