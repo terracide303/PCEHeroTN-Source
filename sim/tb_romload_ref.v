@@ -577,6 +577,24 @@ module tb_romload;
                     vbad = vbad + 1;
                 end
             end
+            // **READ SIDE OR WRITE SIDE?** Look in the chip directly.
+            // VDP mapping (memory_ctrl.v:493,512): row = vram_addr[10:0],
+            // bank = 2'b11, col = {3'b111, vram_addr[15:11]}.
+            begin : VDPCHIP
+                integer q, cbad; reg [31:0] w2; reg [15:0] got;
+                cbad = 0;
+                for (q = 0; q < 256; q = q + 1) begin
+                    w2  = mem.mem[{2'b11, q[10:0], 3'b111, 5'd0}];
+                    got = w2[15:0];
+                    if (got !== {q[7:0], ~q[7:0]}) begin
+                        if (cbad < 4)
+                            $display("VDP IN-CHIP  addr %04h  got %04h  want %04h",
+                                     q, got, {q[7:0], ~q[7:0]});
+                        cbad = cbad + 1;
+                    end
+                end
+                $display("  VDP IN-CHIP: %0d of 256 words wrong", cbad);
+            end
             $display("==========================================================");
             $display("  VDP PATH: %0d of 256 words wrong", vbad);
             $display("==========================================================");
