@@ -1443,7 +1443,7 @@ end
 // $FF -> all lit  -> floating bus.
 // anything else names its own failure mode.
 // LED 5 dark -> the read never completed; LEDs 4-1 mean nothing.
-assign led[1] = ~vec_seen;        // his LED 5: a fetch of $001FFE was SEEN
+assign led[1] = ~vec_addr_seen;   // his LED 5: $001FFE was PRESENTED
 // **Count VRAM writes, do not just latch one.**
 //
 // `vram_written` is sticky, so it lights on a SINGLE write -- indistinguishable
@@ -1459,7 +1459,7 @@ assign led[1] = ~vec_seen;        // his LED 5: a fetch of $001FFE was SEEN
 reg [12:0] vram_wr_cnt = 0;
 always @(posedge clk_sys)
     if (!loading && o_vram0_we && !vram_wr_cnt[12]) vram_wr_cnt <= vram_wr_cnt + 1'b1;
-assign led[2] = ~vec_byte[7];     // his LED 4: the byte it returned, bit 7
+assign led[2] = ~vec_rdy_seen;    // his LED 4: ...and rom_rdy went high for it
 // The "can the CPU address above 256 KB?" question is answered in the source,
 // not by an LED: pce_top masks it by construction --
 //
@@ -1485,8 +1485,8 @@ assign led[2] = ~vec_byte[7];     // his LED 4: the byte it returned, bit 7
 // EVER happen", which is the question. They are one flop each inside the VDC
 // with fanout one; seventeen wide debug ports once broke timing on this exact
 // path, so the budget here is deliberately tiny.
-assign led[3] = ~vec_byte[6];     // his LED 3: bit 6
-assign led[4] = ~vec_byte[5];     // his LED 2: bit 5
+assign led[3] = ~vec_byte[7];     // his LED 3: the byte, bit 7
+assign led[4] = ~vec_byte[6];     // his LED 2: bit 6
 // Self-check: both bits above are sampled inside `if DCK_CE = '1'`. If the dot
 // clock is dead they read dark for a reason that has nothing to do with the
 // guard. led[5] MUST be lit for led[3] and led[4] to mean anything.
@@ -1501,7 +1501,7 @@ assign led[4] = ~vec_byte[5];     // his LED 2: bit 5
 // always means TRUE -- and this line, written before that rule, is exactly what
 // it was written about. Now inverted like every other lamp: **LIT = still
 // loading.**
-assign led[5] = ~vec_byte[4];     // his LED 1: bit 4
+assign led[5] = ~vec_byte[5];     // his LED 1: bit 5
 // LOOPED: lit only if the loader ever restarted after the first load.
 //
 // This was reloads[0], which TOGGLES per reload -- so "loaded once" and
@@ -1990,13 +1990,26 @@ always @(posedge clk_sys)
 // turnaround artefact. Capture the byte AND a bit saying the fetch was seen, so
 // "wrong byte" and "never fetched" stay different readings -- which is also the
 // thing reset_vec_ok could never tell us, having never read true in any build.
-reg [7:0] vec_byte  = 0;
-reg       vec_seen  = 0;
-always @(posedge clk_sys)
-    if (!dbg_loading && dbg_rom_rdy && dbg_rom_a == 22'h001FFE && !vec_seen) begin
-        vec_byte <= dbg_rom_do;
-        vec_seen <= 1'b1;
+// **Build 35 splits build 34's single dark lamp into its three causes.**
+//
+// vec_seen required address AND rom_rdy in the same cycle and never fired. But
+// rom_rdy means "the byte on rom_do belongs to the address you are asking for",
+// which on a cache MISS is low for several cycles while the line is fetched --
+// so one bit could not tell "never addressed" from "addressed, never ready".
+// Earlier builds did see fetches in page 31; that is why max_page had to
+// exclude it. So the address is being presented and the strict pairing is the
+// suspect, not the CPU.
+reg       vec_addr_seen = 0;   // $001FFE was PRESENTED at all
+reg       vec_rdy_seen  = 0;   // ...and rom_rdy was high for it
+reg [7:0] vec_byte      = 0;   // the byte at that moment
+always @(posedge clk_sys) if (!dbg_loading) begin
+    if (dbg_rom_rd && dbg_rom_a == 22'h001FFE)
+        vec_addr_seen <= 1'b1;
+    if (dbg_rom_rdy && dbg_rom_a == 22'h001FFE && !vec_rdy_seen) begin
+        vec_byte     <= dbg_rom_do;
+        vec_rdy_seen <= 1'b1;
     end
+end
 
 reg [21:0] fetches = 0;
 reg        vram_written = 0;
