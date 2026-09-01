@@ -184,7 +184,7 @@ module sdr2mx32 (Dq, Addr, Ba, Clk, Cke, Cs_n, Ras_n, Cas_n, We_n, Dqm);
     // Write Burst Mode
     wire      Write_burst_mode = Mode_reg[9];
 
-    wire      Debug     = 1'b1;                      // Debug messages : 1 = On
+    wire      Debug     = 1'b0;   // PCEHeroTN: OFF. At 1 this prints every command and dominates runtime.
     //wire      Debug     = 1'b0;                      // Debug messages : 0 = Off
     wire      Dq_chk    = Sys_clk & Data_in_en;      // Check setup/hold time for DQ
 

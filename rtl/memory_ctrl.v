@@ -621,17 +621,34 @@ module memory_ctrl (
 
     //-- Data read latch for VDP
     //--
-    //-- PCEHeroTN: same one-cycle narrowing as the CPU latch above, for the same
-    //-- measured reason. Changed in the same build deliberately: it is one
-    //-- defect in two places, and the two are SEPARATELY OBSERVABLE -- the CPU
-    //-- latch shows up in LED 3 (reset vector), the VDP latch shows up as
-    //-- whether tile content ever appears. So attributability survives.
+    //-- **BUILD 42: REVERTED TO THE TWO-CYCLE WINDOW. THE CPU LATCH ABOVE STAYS
+    //-- NARROW.** This is the experiment, not an undo.
     //--
-    //-- If the VDP latch was also reading a floating bus, the VDC has been
-    //-- fetching garbage out of VRAM the whole time, which is what "writes VRAM,
-    //-- shows no tiles" looks like.
+    //-- Build 41 narrowed BOTH latches in one change, deliberately, because the
+    //-- two are separately observable: the CPU latch shows in LED 3, the VDP
+    //-- latch shows in whether anything is drawn. On hardware they separated.
+    //--
+    //--     lamp 3, reset vector high byte wrong :  3/10 -> 0/10   FIXED
+    //--     red fill on screen                   :  3/10 -> 0/10   GONE
+    //--
+    //-- So the CPU side wanted the narrow window and the display got worse at the
+    //-- same moment. Two candidates, and this build separates them in one
+    //-- reading:
+    //--
+    //--   red fill RETURNS -> the VDP path genuinely needs the wider window. Its
+    //--                       timing differs from the CPU path, and the reason
+    //--                       is worth finding: the VDP port is selected on
+    //--                       video_dlclk and may sit a phase away from the CPU
+    //--                       port's slot.
+    //--   red fill STAYS 0  -> the VDP latch is exonerated. The red fill was a
+    //--                       symptom of the corrupt ROM, and correct code takes
+    //--                       the CPU somewhere else -- the shape already
+    //--                       recorded from the back-pressure bisect.
+    //--
+    //-- Either answer is worth the build. Do not change both latches again in one
+    //-- step until this is settled.
     always @ ( posedge clk_108m ) begin
-            if( ff_sdr_seq_5 == 1 ) begin
+            if( ff_sdr_seq_5 == 1 || ff_sdr_seq_6 == 1 ) begin
                 if( SdrSta == 3'b110 ) begin                        //-- read vdp
                     vram_dout <= { SdrDat[15:8], SdrDat[7:0] };
                 end
