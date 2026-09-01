@@ -94,9 +94,30 @@ module tb_romload;
     // pce_slots resets its 4-phase sequence on video_ce and advances every
     // PHASE_DIV=2 clocks otherwise, so a full cycle is 8 clk_sys ticks. At
     // 43.2 MHz that is 5.4 MHz -- the documented dot clock. Hence 1-in-8.
-    reg [2:0] ce_cnt = 0;
+    // **CE_DIV: clk_sys cycles per VIDEO_CE. THE BENCH HAS ALWAYS FAKED THIS.**
+    //
+    // huc6260 divides clk_sys by 8, 6 or 4 for the 5.37, 7.16 and 10.74 MHz dot
+    // clocks (VCE manual: CR divides 6fsc by 4 or 3). pce_slots RESTARTS its
+    // four-phase counter on every VIDEO_CE, so with PHASE_DIV=2:
+    //
+    //     CE_DIV=8 -> all four phases occur
+    //     CE_DIV=6 -> only phases 0,1,2  -- phase 3 never happens
+    //     CE_DIV=4 -> only phases 0,1
+    //
+    // memory_ctrl needs phase 0 (0,1) to START an access and phase 2 (0,0) to
+    // COMPLETE it. Both exist at 8 and 6, so the copy should still work at 6 --
+    // but the SLOT RATE changes, and that is measurable here.
+    //
+    // Why it matters: hardware takes 2-5 SECONDS from borders to red fill, and
+    // this bench copies the whole ROM in 182 ms. 10-25x, and it varies.
+`ifndef CE_DIV
+  `define CE_DIV 8
+`endif
+    localparam CE_DIV = `CE_DIV;
+    reg [3:0] ce_cnt = 0;
     wire video_ce = (ce_cnt == 0);
-    always @(posedge clk_sys) ce_cnt <= ce_cnt + 3'd1;
+    always @(posedge clk_sys)
+        ce_cnt <= (ce_cnt == CE_DIV-1) ? 4'd0 : ce_cnt + 4'd1;
 
     wire dh, dl;
     pce_slots slots (
@@ -158,6 +179,26 @@ module tb_romload;
         .loading(loading), .rom_ok(rom_ok), .sdram_ok(sdram_ok)
     );
 
+    // **THE VDP PORT, WHICH THIS BENCH HAS TIED OFF SINCE IT WAS WRITTEN.**
+    //
+    // docs/PHASE1.md component C. memory_ctrl serves the VDP port on
+    // video_dlclk == 1 slots and the CPU port on dlclk == 0 (`SdrSta[1] <=
+    // video_dlclk`), so the two never contend for the same slot -- but the VDP
+    // READ LATCH is the one build 42 is arguing about and it has never been
+    // simulated at all.
+    //
+    // Driven the way rtl/pcehero_rom_top.v drives it: registered address, data
+    // and write enable, one word per four-phase memory cycle, stepped on the
+    // falling edge of dlclk exactly as the top's VRAM clear does.
+    reg  [15:0] vdp_din  = 0;
+    reg  [14:0] vdp_addr = 0;
+    reg         vdp_we   = 0;
+    wire [15:0] vdp_dout;
+
+    reg dl_d = 0;
+    always @(posedge clk_sys) dl_d <= dl;
+    wire dl_fell = dl_d && !dl;      // once per four-phase memory cycle
+
     // the refresh strobe memory_ctrl needs
     reg [7:0] rfsh_cnt = 0; reg rfsh_n = 1;
     always @(posedge clk_sys) begin
@@ -180,8 +221,8 @@ module tb_romload;
         .ram_din(ram_din), .ram_req(ram_req), .ram_write(ram_write),
         .ram_addr(ram_addr), .ram_dout(ram_dout), .ram_dout_w(ram_dout_w),
         .ram_busy(ram_busy),
-        .vram_din(16'd0), .vram_write(1'b0), .vram_addr(17'd0),
-        .vram_dout(), .bus_rfsh_n(rfsh_n), .mem_ready(mem_ready),
+        .vram_din(vdp_din), .vram_write(vdp_we), .vram_addr({2'b00, vdp_addr}),
+        .vram_dout(vdp_dout), .bus_rfsh_n(rfsh_n), .mem_ready(mem_ready),
         .O_sdram_clk(sdram_clk), .O_sdram_cke(sdram_cke),
         .O_sdram_cs_n(sdram_cs_n), .O_sdram_cas_n(sdram_cas_n),
         .O_sdram_ras_n(sdram_ras_n), .O_sdram_wen_n(sdram_wen_n),
@@ -359,7 +400,8 @@ module tb_romload;
             $display("FAIL  loader never finished");
             $finish;
         end
-        $display("PASS  copy finished after %0d cycles", i);
+        $display("PASS  copy finished after %0d cycles = %0d ms  [CE_DIV=%0d]",
+                 i, i/43200, CE_DIV);
 
         // **DIRECT CHECK OF THE CHIP, BYPASSING THE CONTROLLER'S READ PATH.**
         //
@@ -429,6 +471,42 @@ module tb_romload;
             end
         end
         rom_rd <= 1'b0;
+
+        // ---------------------------------------------------------------
+        // **THE VDP PATH. Write a pattern through the VDP port, read it back.**
+        //
+        // This is what build 42 is asking about and no simulation has ever
+        // covered it. Narrow latch vs wide latch, same test, same pattern.
+        begin : VDP
+            integer v, vbad; reg [15:0] want;
+            vbad = 0;
+            for (v = 0; v < 256; v = v + 1) begin
+                @(posedge clk_sys);
+                vdp_addr <= v[14:0];
+                vdp_din  <= {v[7:0], ~v[7:0]};
+                vdp_we   <= 1'b1;
+                @(posedge dl_fell);          // hold for a whole memory cycle
+                @(posedge clk_sys);
+            end
+            vdp_we <= 1'b0;
+            @(posedge clk_sys);
+            for (v = 0; v < 256; v = v + 1) begin
+                @(posedge clk_sys);
+                vdp_addr <= v[14:0];
+                @(posedge dl_fell);
+                @(posedge dl_fell);          // a cycle to fetch, a cycle to land
+                want = {v[7:0], ~v[7:0]};
+                if (vdp_dout !== want) begin
+                    if (vbad < 6)
+                        $display("VDP MISMATCH  addr %04h  got %04h  want %04h",
+                                 v, vdp_dout, want);
+                    vbad = vbad + 1;
+                end
+            end
+            $display("==========================================================");
+            $display("  VDP PATH: %0d of 256 words wrong", vbad);
+            $display("==========================================================");
+        end
 
         $display("----------------------------------------------------------");
         $display("  bytes checked : %0d", SIZE);

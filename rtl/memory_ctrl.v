@@ -621,8 +621,26 @@ module memory_ctrl (
 
     //-- Data read latch for VDP
     //--
-    //-- **BUILD 42: REVERTED TO THE TWO-CYCLE WINDOW. THE CPU LATCH ABOVE STAYS
-    //-- NARROW.** This is the experiment, not an undo.
+    //-- **BUILD 43: NARROW AGAIN. THE BUILD 42 EXPERIMENT IS SETTLED, BY
+    //-- SIMULATION, AND THE WIDE WINDOW LOSES.**
+    //--
+    //-- sim/tb_romload_ref.v now drives the VDP port -- 256 words written
+    //-- through it and read back, which no simulation had ever done:
+    //--
+    //--     VDP latch WIDE   : 256 of 256 words WRONG, every one zzzz
+    //--     VDP latch NARROW :   1 of 256 wrong (address 0, the bench reading
+    //--                          before the first value lands -- a fault in the
+    //--                          test, not the design)
+    //--
+    //-- Same defect as the CPU side: the chip drives for one cycle (CL=2, BL=1)
+    //-- and the second capture lands on an idle bus and overwrites the good one.
+    //--
+    //-- **The hardware hint that prompted build 42 was not evidence about this.**
+    //-- The red fill returned on build 42 (0/10 -> 2/10), but the fill is the
+    //-- VCE's background colour and needs no VRAM read at all. That count was
+    //-- also taken before anyone knew the fill appears 2-5 s after power-up.
+    //--
+    //-- Below is the note from build 42, kept because it records the experiment.
     //--
     //-- Build 41 narrowed BOTH latches in one change, deliberately, because the
     //-- two are separately observable: the CPU latch shows in LED 3, the VDP
@@ -648,7 +666,7 @@ module memory_ctrl (
     //-- Either answer is worth the build. Do not change both latches again in one
     //-- step until this is settled.
     always @ ( posedge clk_108m ) begin
-            if( ff_sdr_seq_5 == 1 || ff_sdr_seq_6 == 1 ) begin
+            if( ff_sdr_seq_5 == 1 ) begin
                 if( SdrSta == 3'b110 ) begin                        //-- read vdp
                     vram_dout <= { SdrDat[15:8], SdrDat[7:0] };
                 end
