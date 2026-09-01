@@ -281,11 +281,6 @@ wire o_video_vbl;
 // VDC vblank-interrupt diagnostic. Declared here because the instantiation
 // below references them; the LED mapping and the truth table they decide are
 // documented at the led[] assignments.
-wire o_guard_hit;
-wire o_vdisp_fell;
-wire o_dck_seen;
-wire o_any_reg_wr, o_cr_written, o_ie_vc_set;
-wire [4:0] o_max_ar;
 wire o_vdc_irq_n;
 wire o_vce_wr, o_vdc_wr;
 wire o_vram_write_raw, o_vram_a15;
@@ -395,14 +390,7 @@ pce_top pce (
     .VIDEO_VS         (o_video_vs),
     .VIDEO_HS         (o_video_hs),
     .VIDEO_HBL        (o_video_hbl),
-    .VIDEO_VBL        (o_video_vbl),
-    .GUARD_HIT        (o_guard_hit),
-    .VDISP_FELL       (o_vdisp_fell),
-    .DCK_SEEN         (o_dck_seen),
-    .ANY_REG_WR       (o_any_reg_wr),
-    .CR_WRITTEN       (o_cr_written),
-    .IE_VC_SET        (o_ie_vc_set),
-    .MAX_AR           (o_max_ar)
+    .VIDEO_VBL        (o_video_vbl)
 );
 
 // ---------------------------------------------------------------------------
@@ -1038,7 +1026,7 @@ end
 
 // Full VDC init on THIS boot -- correlates the diagnosis with the outcome on
 // the same power-up instead of across different ones.
-wire full_init = (o_max_ar == 5'h13);
+// full_init removed with the VDC diagnostics, 2026-09-01.
 
 // **LOADER CHAIN, take two. I should have built this last round.**
 //

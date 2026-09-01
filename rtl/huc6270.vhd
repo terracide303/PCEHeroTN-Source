@@ -1,30 +1,39 @@
 --
--- huc6270.vhd - PCEHeroTN's copy, from source/mist/huc6270.vhd
+-- huc6270.vhd - PCEHeroTN's copy of source/mist/huc6270.vhd
 --
--- **This is the MiST fork's VDC, not MiSTer's.** The reason is one port:
--- `RAM_RD`. MiSTer's VDC has no read strobe because its VRAM is block RAM and
--- always ready; the MiST branch added one so VRAM can live in external memory.
--- pce_top_extram requires it, and this project needs VRAM out of block RAM --
--- see ../README.md, BSRAM was 46/46 with VRAM on chip.
+-- **REBUILT FROM THE ORIGINAL 2026-09-01.** Our previous copy differed by 228
+-- real lines and was 212 lines longer, almost all of it diagnostic ports and
+-- processes added during one debugging session on 26 Aug -- MAX_AR,
+-- GUARD_HIT, VDISP_FELL, DCK_SEEN, ANY_REG_WR, CR_WRITTEN, IE_VC_SET.
 --
--- What that costs is recorded in docs/PLAN.md, phase 2: MiSTer's VDC is the
--- same design a version or two later and carries scroll-register write-timing
--- refinements this one lacks (`BXR_SET`, `IO_BYRL_WR`). Games doing mid-screen
--- scroll tricks may tear. Both trees are vendored, so porting those across
--- later is a diff on one file.
+-- Those taps sat on the VDC register-write path, which is the exact family
+-- named in every timing failure of builds 28, 30, 36 and 37
+-- (ALUCtrl_0_s17/DO -> VDC0/REGS). We were adding observation logic to the one
+-- path that kept failing.
 --
--- TWO changes, both forced by GowinSynthesis, both already proven on MiSTer's
--- copy of this same file earlier today (docs/BUILD_NOTES.md):
+-- A forced-vblank experiment also lived here for a while ("Force the vblank
+-- flag inside the VDC, not the CPU's IRQ line"). It was removed, but it should
+-- never have been in a borrowed functional module: an experiment left in the
+-- tree stops being an experiment and becomes the design.
 --
---   1. `case unsigned(TILE_CNT(0 downto 0)&FDOT_CNT(2 downto 2))` -- legal
+-- **This is MiST's VDC, not MiSTer's**, for one port: RAM_RD. MiSTer's VDC has
+-- no read strobe because its VRAM is block RAM and always ready; the MiST
+-- branch added one so VRAM can live in external memory. pce_top_extram needs
+-- it, and this project needs VRAM out of block RAM (BSRAM was 46/46 with VRAM
+-- on chip). Diff against source/mist/, never source/mister/.
+--
+-- TWO deliberate changes remain, both forced by GowinSynthesis and both
+-- functionally identical to the original:
+--
+--   1. `case unsigned(TILE_CNT(0 downto 0)&FDOT_CNT(2 downto 2))` is legal
 --      VHDL, but Gowin rejects an inline concatenation plus type conversion as
 --      a case expression (EX4456). Rewritten as a nested `if` on the two bits.
---      Identical mapping: TILE_CNT(0) is the high bit, FDOT_CNT(2) the low.
+--      TILE_CNT(0) is the high bit, FDOT_CNT(2) the low.
 --
---   2. The SPR_CACHE reset aggregate gave `PAL` two bits where `Sprite_r.PAL`
---      is four (EX4923). A plain typo -- the reset value is all-zero either
---      way, only the width was wrong.
+--   2. The SPR_CACHE reset aggregate gave PAL two bits where Sprite_r.PAL is
+--      four (EX4923). A typo; the reset value is all-zero either way.
 --
+
 library IEEE;
 use IEEE.std_logic_1164.all;
 use ieee.numeric_std.all;
@@ -68,45 +77,6 @@ entity HUC6270 is
 		BG_EN		: in std_logic;
 		SPR_EN	: in std_logic;
 		
-		-- PCEHeroTN diagnostics. RAM_WE never asserts on hardware, and it can
-		-- only do so when SLOT = CPU and CPUWR_EXEC = '1'. These three expose
-		-- the chain that leads there:
-		--                   IRQ_VBL is gated on CR_IE_VC, the game's interrupt
-		--                   ENABLE bit --
-		--                       if VDISP = '0' and VDISP_OLD = '1' then
-		--                           if CR_IE_VC = '1' then IRQ_VBL <= '1';
-		--                   -- so a dark IRQ_VBL proves nothing; the game may
-		--                   simply poll the status register instead. VDISP
-		--                   falls every frame no matter what the game sets, so
-		--                   it answers "is the VDC's vertical timing running"
-		--                   on its own.
-
-		-- The vblank wait, which is where a boot sequence stalls between
-		-- configuring the VDC and loading VRAM.
-		--                 this, IRQ_VBL can never set and the status bit a game
-		--                 polls never appears.
-		--                 status register the CPU reads.
-		-- Which interrupt does the game enable, and does anything fire?
-		-- The boot code waits on an interrupt (LDA $40 / CMP $40 / BEQ) with
-		-- the timer off, so it must be IRQ1 -- the VDC. Only IRQ_VBL was ever
-		-- checked, and that reading predates the working-RAM fix so it is void.
-		-- A game using the RCR scanline interrupt looks identical from outside.
-		-- **TEST: force the vblank interrupt from outside.**
-		--
-		-- Pulling the CPU's IRQ1_N directly is not enough: a service routine
-		-- reads the VDC status register to learn WHICH interrupt fired, and
-		-- with no flag set it would return without doing anything. Setting
-		-- IRQ_VBL here means the status register reports it and a read clears
-		-- it, exactly as a real vblank interrupt behaves.
-   -- scanline interrupt enabled   -- scanline interrupt fired   -- any VDC source asserted IRQ_N
-
-		-- The register pointer. The CPU selects a VDC register by writing $00,
-		-- then reads or writes it through $02/$03. Knowing WHICH register it
-		-- selects says how far the game's VDC setup actually gets.
-		--   AR = 0  MAWR, the VRAM write address
-		--   AR = 2  VWR,  the VRAM data port   <- never written, per hardware
-		--   AR = 5  CR,   control, incl. the vblank interrupt enable
-
 		IW_DBG 				: out std_logic_vector(1 downto 0);
 		VM_DBG 				: out std_logic_vector(1 downto 0);
 		CM_DBG 				: out std_logic;
@@ -132,89 +102,7 @@ entity HUC6270 is
 		HDE_DBG 				: out std_logic_vector(6 downto 0);
 		VDS_END_POS_DBG 	: out unsigned(9 downto 0);
 		VDISP_END_POS_DBG : out unsigned(9 downto 0);
-		VDE_END_POS_DBG 	: out unsigned(9 downto 0);
-
-		-- PCEHeroTN vblank-interrupt diagnostic. Two sticky bits, one flop
-		-- each, fanout one. Deliberately minimal: seventeen debug ports once
-		-- broke timing on this exact path (docs/BUILD_NOTES.md).
-		--
-		-- The core never fires a VDC interrupt, so the CPU spins forever at
-		-- $0235 waiting for an ISR. IRQ_VBL can only set inside
-		--     if TILE_CNT = HDS_END_POS - 2 and DOT_CNT = 7 then
-		--         if VDISP = '0' and VDISP_OLD = '1' then
-		--             if CR_IE_VC = '1' then
-		-- and three different faults produce the same dark screen. These two
-		-- bits separate them:
-		--
-		--   GUARD_HIT   VDISP_FELL   meaning
-		--   ---------   ----------   ----------------------------------------
-		--       0            -       TILE_CNT never reaches HDS_END_POS - 2.
-		--                            HSYNC_F resets TILE_CNT unconditionally
-		--                            (line 411), so if HSYNC truncates the
-		--                            line first, or the 7-bit register sum
-		--                            wraps, this compare never matches on any
-		--                            line of any frame. Horizontal timing.
-		--       1            0       Guard reachable, vertical timing dead.
-		--       1            1       Both fine -- CR_IE_VC was never set, so
-		--                            the game never enabled the interrupt.
-		--                            Points back at the boot-path/VRAM theory.
-		--
-		-- DCK_SEEN_DBG makes the instrument self-checking. Both bits above are
-		-- sampled inside `if DCK_CE = '1'`, so a dead dot clock would leave
-		-- them dark and I would read that as a horizontal-timing fault. That
-		-- is the same error as gating IRQ_VBL on CR_IE_VC: an instrument whose
-		-- silence has two causes. This bit separates them, and it must be lit
-		-- for the other two to mean anything at all.
-		GUARD_HIT_DBG		: out std_logic;
-		VDISP_FELL_DBG		: out std_logic;
-		DCK_SEEN_DBG		: out std_logic;
-
-		-- Round two. GUARD_HIT and VDISP_FELL read lit on 10 boots out of 10,
-		-- so both halves of the guard work unconditionally and the fault is
-		-- upstream of the VDC: the game never sets CR_IE_VC. These three ask
-		-- why, and split the two cases that need different fixes.
-		--
-		--   ANY_REG_WR  the VDC saw ANY CPU register write. THE SELF-CHECK --
-		--               without it, CR_WRITTEN dark has two causes and means
-		--               nothing. Must be lit for the other two to count.
-		--   CR_WRITTEN  register $05 (CR) was written at least once.
-		--   IE_VC_SET   register $05 was written with bit 3 SET at least once.
-		--
-		--   ANY  CR   IE_VC   meaning
-		--   ---  ---  -----   ------------------------------------------------
-		--    0    -     -     VDC sees no CPU writes. Instrument void; the
-		--                     fault is in the CPU-to-VDC path, not the game.
-		--    1    0     -     Boot never reaches VDC control setup. It diverges
-		--                     earlier and arrives at the $0235 loop by a wrong
-		--                     path.
-		--    1    1     0     Boot reaches CR and deliberately leaves vblank
-		--                     disabled -- it is waiting for something else
-		--                     first, and that something never arrives.
-		--    1    1     1     IE_VC was set at some point and then cleared, or
-		--                     the write does not stick. Different fault again.
-		ANY_REG_WR_DBG		: out std_logic;
-		CR_WRITTEN_DBG		: out std_logic;
-		IE_VC_SET_DBG		: out std_logic;
-
-		-- Round three. Clearing VRAM changed nothing, so the garbage theory is
-		-- dead and the failure is deterministic: the boot never writes register
-		-- $05, the same way every boot.
-		--
-		-- So how far does VDC init actually get? MAX_AR is the highest register
-		-- number ever written with real data (A(1) = '1'), which is one number
-		-- that characterises the whole boot:
-		--
-		--   0      only AR itself is written -- no register ever takes data.
-		--   0-2    only MAWR/MARR/VWR: VRAM access, no configuration at all.
-		--   3-4    reaches CR's neighbours but stops short.
-		--   5+     reaches CR ($05) -- contradicts CR_WRITTEN, so a bug in one
-		--          of the two instruments.
-		--   $08-13 scroll and DMA registers: init got a long way.
-		--
-		-- Self-checking by construction: ANY_REG_WR already measured lit, so
-		-- writes happen. All five bits dark therefore means MAX_AR = 0, which
-		-- is a result, not silence.
-		MAX_AR_DBG			: out std_logic_vector(4 downto 0)
+		VDE_END_POS_DBG 	: out unsigned(9 downto 0)
 	);
 end HUC6270;
 
@@ -324,23 +212,6 @@ architecture rtl of HUC6270 is
 	signal VDISP_END_POS : unsigned(9 downto 0);
 	signal VDE_END_POS 	: unsigned(9 downto 0);
 	signal VSW_END_POS 	: unsigned(9 downto 0);
-
-	-- Diagnostic state for GUARD_HIT_DBG / VDISP_FELL_DBG. Initialised at
-	-- declaration rather than in the reset branch so the measurement cannot be
-	-- disturbed by a reset-path edit -- guard a change, never the measurement.
-	--
-	-- DBG_VDISP_PREV is a SEPARATE history bit, not VDISP_OLD. VDISP_OLD only
-	-- updates inside the guard, so if the guard never fires VDISP_OLD is
-	-- frozen and cannot tell us whether VDISP moves. That is the whole
-	-- question, so it needs its own unconditional sampler.
-	signal DBG_VDISP_PREV : std_logic := '0';
-	signal DBG_GUARD_HIT  : std_logic := '0';
-	signal DBG_VDISP_FELL : std_logic := '0';
-	signal DBG_DCK_SEEN   : std_logic := '0';
-	signal DBG_ANY_REG_WR : std_logic := '0';
-	signal DBG_CR_WRITTEN : std_logic := '0';
-	signal DBG_IE_VC_SET  : std_logic := '0';
-	signal DBG_MAX_AR     : std_logic_vector(4 downto 0) := (others => '0');
 	signal HSW				: std_logic_vector(4 downto 0);
 	signal HDS				: std_logic_vector(6 downto 0);
 	signal HDW				: std_logic_vector(6 downto 0);
@@ -793,8 +664,7 @@ begin
 					when others =>
 						case FDOT_CNT(1 downto 0) is
 							when "11" => 
-								-- was: case unsigned(TILE_CNT(0 downto 0)&FDOT_CNT(2 downto 2))
-								-- Gowin rejects that as not locally static; see the header.
+								-- Gowin EX4456: see the header. Identical mapping.
 								if TILE_CNT(0) = '0' then
 									if FDOT_CNT(2) = '0' then SLOT <= SG0;
 									else                      SLOT <= SG1;
@@ -979,8 +849,6 @@ begin
 			SPR_EVAL_FULL <= '0';
 			SPR_EVAL_CNT <= (others=>'0');
 			SPR_FIND <= '0';
-			-- PAL is the 5th field and is 4 bits wide (Sprite_r, above); it was
-			-- given "00". Gowin checks aggregate element widths strictly.
 			SPR_CACHE <= (others=>((others=>'0'),(others=>'0'),(others=>'0'),'0',"0000",'0','0',"00",'0','0','0','0','0'));
 			SPR_Y <= (others=>'0');
 			SPR_X <= (others=>'0');
@@ -1384,12 +1252,6 @@ begin
 			VDISP_OLD <= '0';
 		elsif rising_edge(CLK) then
 			if CS_N = '0' and WR_N = '0' and CPU_CE = '1' then
-				DBG_ANY_REG_WR <= '1';
-				-- Highest register written with data. A(1) = '1' is the data
-				-- port; A = "00" writes AR itself and carries no register.
-				if A(1) = '1' and unsigned(AR) > unsigned(DBG_MAX_AR) then
-					DBG_MAX_AR <= AR;
-				end if;
 				case A is
 					when "00" =>
 						AR <= DI(4 downto 0);
@@ -1413,18 +1275,7 @@ begin
 						if AR >= "00011" then
 							REGS(to_integer(unsigned(AR)))(7 downto 0) <= DI;
 						end if;
-
-						-- PCEHeroTN diagnostic, on the write itself rather than
-						-- on REGS(5) afterwards. CR_IE_VC is REGS(5)(3) and the
-						-- low byte carries it, so this is the exact instant the
-						-- game would enable vblank.
-						if AR = "00101" then
-							DBG_CR_WRITTEN <= '1';
-							if DI(3) = '1' then
-								DBG_IE_VC_SET <= '1';
-							end if;
-						end if;
-
+						
 					when "11" =>
 						case AR is
 							when "00000" =>
@@ -1480,8 +1331,6 @@ begin
 				end case;
 			end if; 
 			
-			-- TEST: external force. Sets the same flag the hardware would, so
-			-- the status register reports it and a read clears it normally.
 			if DCK_CE = '1' then
 				if DOT_CNT(0) = '1' then
 					if CPUWR_PEND = '1' then
@@ -1572,18 +1421,6 @@ begin
 					CPU_BUSY <= '0';
 				end if;
 				
-				-- PCEHeroTN diagnostic. Sampled on every DCK_CE, deliberately
-				-- OUTSIDE the guard below, so it reports whether the guard is
-				-- reachable rather than assuming it.
-				DBG_DCK_SEEN <= '1';
-				DBG_VDISP_PREV <= VDISP;
-				if VDISP = '0' and DBG_VDISP_PREV = '1' then
-					DBG_VDISP_FELL <= '1';
-				end if;
-				if TILE_CNT = HDS_END_POS - 2 and DOT_CNT = 7 then
-					DBG_GUARD_HIT <= '1';
-				end if;
-
 				if TILE_CNT = HDS_END_POS - 2 and DOT_CNT = 7 then
 					VDISP_OLD <= VDISP;
 					if VDISP = '0' and VDISP_OLD = '1' then
@@ -1688,7 +1525,6 @@ begin
 		end case;
 	end process;
 	
-
 	IW_DBG <= CR_IW;
 	VM_DBG <= VM;
 	CM_DBG <= CM;
@@ -1718,13 +1554,5 @@ begin
 	VDS_END_POS_DBG <= VDS_END_POS;
 	VDISP_END_POS_DBG <= VDISP_END_POS;
 	VDE_END_POS_DBG <= VDE_END_POS;
-
-	GUARD_HIT_DBG  <= DBG_GUARD_HIT;
-	VDISP_FELL_DBG <= DBG_VDISP_FELL;
-	DCK_SEEN_DBG   <= DBG_DCK_SEEN;
-	ANY_REG_WR_DBG <= DBG_ANY_REG_WR;
-	CR_WRITTEN_DBG <= DBG_CR_WRITTEN;
-	IE_VC_SET_DBG  <= DBG_IE_VC_SET;
-	MAX_AR_DBG     <= DBG_MAX_AR;
 	
 end rtl;

@@ -161,17 +161,14 @@ entity pce_top is
 		VIDEO_VS    : out std_logic;
 		VIDEO_HS    : out std_logic;
 		VIDEO_HBL   : out std_logic;
-		VIDEO_VBL   : out std_logic;
+		VIDEO_VBL   : out std_logic
 
-		-- VDC0's vblank-interrupt diagnostic. See huc6270.vhd's port list for
-		-- the truth table these two decide between.
-		GUARD_HIT   : out std_logic;
-		VDISP_FELL  : out std_logic;
-		DCK_SEEN    : out std_logic;
-		ANY_REG_WR  : out std_logic;
-		CR_WRITTEN  : out std_logic;
-		IE_VC_SET   : out std_logic;
-		MAX_AR      : out std_logic_vector(4 downto 0)
+		-- The VDC diagnostic ports (GUARD_HIT, VDISP_FELL, DCK_SEEN,
+		-- ANY_REG_WR, CR_WRITTEN, IE_VC_SET, MAX_AR) were removed 2026-09-01
+		-- with huc6270.vhd's rebuild from source/mist/. They sat on the VDC
+		-- register-write path -- the family named in every timing failure of
+		-- builds 28, 30, 36 and 37. The comments below them are what is left of
+		-- earlier diagnostics whose ports were already gone.
 
 		-- **The one diagnostic kept.** VDC0_IRQ_N is already an internal signal
 		-- here, driven by an output huc6270 has regardless -- so this adds one
@@ -537,13 +534,6 @@ port map(
 	BG_EN		=> BG_EN,
 	SPR_EN	=> SPR_EN,
 
-	GUARD_HIT_DBG  => GUARD_HIT,
-	VDISP_FELL_DBG => VDISP_FELL,
-	DCK_SEEN_DBG   => DCK_SEEN,
-	ANY_REG_WR_DBG => ANY_REG_WR,
-	CR_WRITTEN_DBG => CR_WRITTEN,
-	IE_VC_SET_DBG  => IE_VC_SET,
-	MAX_AR_DBG     => MAX_AR
 );
 
 CLR_A  <= CLR_A + 1  when rising_edge(CLK);
