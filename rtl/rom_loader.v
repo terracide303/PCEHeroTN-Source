@@ -39,122 +39,7 @@ module rom_loader #(
 
     // First byte of the ROM image, for the sanity check on rom_ok.
     // R-Type II (Hong Kong) starts 62 c2 80 01 62 64 ...
-    parameter [7:0]  FIRST_BYTE = 8'h62,
-
-    // **A throwaway read between the ROM copy and the verify.**
-    //
-    // Measured on hardware 2026-08-30 (docs/SDRAM_PORT.md): the FIRST read
-    // after a long burst of writes comes back wrong. Deterministic, exactly
-    // one read, reproduced on both an unshifted and a 270-degree shifted SDRAM
-    // clock. It is the data-bus turnaround -- the FPGA stops driving the lines
-    // and the chip starts.
-    //
-    // S_VERIFY's read of address 0 IS that read. So `sdram_ok`, a self-check
-    // this project has trusted since 2026-08-25, has been measured on the one
-    // unreliable access in the whole design and can report a false failure.
-    // Sixth instrument here found unsound, and the first found by accident
-    // rather than by suspecting it.
-    //
-    // With DUMMY_READ = 1 an extra read is issued first and its result thrown
-    // away, so the verify -- and the CPU's first fetch behind it -- land on
-    // reliable accesses.
-    //
-    // **Defaults to 0 so build_rom.tcl's reference design is bit-identical.**
-    // Only pcehero_nano_top.v passes 1.
-    parameter        DUMMY_READ = 0,
-
-    // **The original core does not do this at all.**
-    //
-    // `source/src/pc_engine/pce_top.vhd`, the DE0-Nano boot state machine:
-    // BOOT_READ_1 -> BOOT_READ_2 -> BOOT_WRITE_1/2 -> ... -> BOOT_REL, and
-    // BOOT_REL simply does `ROM_RESET_N <= '1'` once `CPU_CLKRST` is high.
-    // **It copies and releases. It never reads anything back.**
-    //
-    // S_VERIFY is ours -- a self-check invented for this port. It is also the
-    // FIRST READ pce_sdram_ctrl ever performs (the whole copy is writes), and
-    // the loader hangs in it on hardware.
-    //
-    // With VERIFY_READ = 0 the loader releases the core straight after the
-    // copy, exactly as the original does. Cost: `sdram_ok` never sets -- a
-    // diagnostic the original never had either.
-    //
-    // **Why we do NOT also copy the original's CPU_CLKRST wait.** Checked, and
-    // it cannot be copied -- the original's release is:
-    //
-    //     when BOOT_REL =>
-    //         if CPU_CLKRST = '1' then ROM_RESET_N <= '1';
-    //
-    // `CPU_CLKRST` comes from the ORIGINAL's `huc6280.vhd`, where `CLKDIV_HI`
-    // increments on every clock unconditionally and `CLKRST_FF` pulses when it
-    // wraps to zero. It is a FREE-RUNNING phase marker: it fires whether or not
-    // the CPU is in reset and whether or not ROM_RDY is high. Waiting on it is
-    // therefore always safe there.
-    //
-    // **Our CPU is MiSTer's HUC6280, which has no such output.** The nearest
-    // signal is `rom_clken`, from `CPU_CE` -- and HUC6280.vhd only pulses CE
-    // while `WAIT_N` is high, `WAIT_N` is `ROM_RDY`, and `rom_rdy` is low while
-    // `loading` is high. So waiting for it before releasing would wait forever
-    // on a pulse our own not-ready signal suppresses. **That is the exact
-    // deadlock this project hit twice** -- see the ROM_CLKEN and ROM_RDY
-    // comments below.
-    //
-    // So: release immediately after the copy. Same behaviour as the original
-    // minus a phase alignment our CPU cannot provide, and the alternative is a
-    // guaranteed hang rather than a possible one.
-    //
-    // Defaults to 1 so build_rom.tcl's reference design is unchanged.
-    parameter        VERIFY_READ = 1,
-
-    // **A 16-BIT CACHE LINE INSTEAD OF 32.**
-    //
-    // The 32-bit line requires the controller to stitch two 16-bit accesses
-    // together by hand, and that hand-rolled assembly is the prime suspect for
-    // the CPU executing wrongly: memory demonstrably moves data (>=256 accesses
-    // complete) but the game never finishes its VDC init, which is what wrong
-    // BYTES look like rather than absent ones.
-    //
-    // The byte mapping has been traced twice and looks correct, which is
-    // precisely when to delete the mechanism rather than keep debugging it.
-    // 16 bits is the port's native width: one access, no assembly, nothing to
-    // get backwards.
-    //
-    // Cost: the line covers 2 bytes instead of 4, so a sequential fetch misses
-    // every other byte instead of every fourth. The CPU is stallable and the
-    // controller has bandwidth to spare, so this buys correctness with speed we
-    // are not short of. If it proves to be the fix, the RIGHT answer afterwards
-    // is not to reinstate this assembly but to set `CHIP48_BURST = 1` and take
-    // `p2_dout48` -- 64 bits in ONE access, which is what Torlus's core does and
-    // is a parameter on the controller we already use.
-    //
-    // Defaults to 0 (32-bit line) so build_rom.tcl is unchanged.
-    parameter        LINE16 = 0,
-
-    // **FULL-IMAGE VERIFY.** Checksum every byte coming out of flash, read all
-    // of SDRAM back, checksum that, and compare -- per 32 KB block, so a
-    // failure says which eighth of the ROM is wrong instead of just "wrong".
-    //
-    // Two bytes of a 256 KB ROM have ever been verified. Everything else is
-    // assumed, and the CPU demonstrably executes real code across the reset
-    // bank while never reaching the hardware, which is what wrong bytes in an
-    // unverified region would look like.
-    //
-    // Costs ~50 ms once, at boot. Defaults off so build_rom.tcl is unchanged.
-    parameter        FULL_VERIFY = 0,
-
-    // **WORD_WRITE MUST DEFAULT TO 0. `build_rom.tcl` DEPENDS ON IT.**
-    //
-    // pcehero_rom_top.v instantiates this module with NO parameter overrides,
-    // and pairs with memory_ctrl, which takes byte writes on `ram_din`. When the
-    // pairing below was unconditional, that build wrote only the ODD byte of
-    // each pair at the EVEN address and never wrote odd addresses at all --
-    // silently breaking the one configuration that has ever put a picture on
-    // screen. Its 26-Aug bitstream still worked because it predates the change;
-    // a rebuild would not have.
-    //
-    // .protected lists memory_ctrl.v, pce_slots.v, build_rom.tcl,
-    // pcehero_rom_top.v and clocks.v -- but NOT this file, which that build
-    // depends on. A shared module is part of every build that includes it.
-    parameter        WORD_WRITE = 0
+    parameter [7:0]  FIRST_BYTE = 8'h62
 ) (
     input  wire        clk,
     input  wire        rstn,
@@ -239,74 +124,7 @@ module rom_loader #(
     // So after the copy, address 0 is read straight back and compared. This is
     // the same bisection that found the flash path was fine: prove the next
     // link rather than guess at the one after it.
-    output reg         sdram_ok,
-
-    // Reached the verify at all -- the flash read and the whole 256 KB copy
-    // completed. Distinct from sdram_ok, which additionally requires the byte
-    // to have matched. Diagnostic only; nothing depends on it, and the old top
-    // simply does not connect it.
-    output reg         verified_out,
-
-    // --- FULL_VERIFY results. Meaningless unless FULL_VERIFY = 1. ------------
-    //
-    // rom_match and any_bad are deliberately separate signals rather than one
-    // bit and its inverse: both lit or both dark means the instrument itself
-    // did not run, and that reading is otherwise indistinguishable from a pass.
-    // Pass 2 is the verdict. Pass 1 runs immediately after a 262144-byte write
-    // burst, so its first read is the documented unreliable turnaround read --
-    // which lands in block 0 and cannot be told apart from block 0 being
-    // genuinely corrupt. Pass 2 follows a read, not a write, so it is clean of
-    // that artefact. If pass 2 disagrees with pass 1, the MEASUREMENT was wrong,
-    // not the memory.
-    // **One byte, read back through the whole chain, compared to a value we
-    // already know is right.** rom_ok proves flash delivers $62; this proves
-    // SDRAM gives it back. It is the smallest possible check on the memory
-    // path, and it is deliberately independent of the block checksums -- which
-    // are now the prime suspect, because memory_ctrl does masked single-byte
-    // writes for every ROM byte in the build that puts a picture on screen.
-    // **WORD WRITES FOR THE ROM LOAD -- what the original core does.**
-    //
-    // source/mist/sdram.v has TWO write paths, separated by one flag:
-    //
-    //     if (we_ack != we_req || we) begin
-    //         data <= din;      // 16-bit
-    //         b    <= we;       // <-- the BYTE flag
-    //     end
-    //     ...
-    //     SDRAM_A <= {~a[0]&wr&b, a[0]&wr&b, ...};   // DQM = 00 when b = 0
-    //
-    // `we` is the RUNNING CPU writing work RAM -- b = 1, one byte, DQM masks
-    // the other. The ROM download uses the we_req/we_ack handshake with `we`
-    // low, so b = 0 and **DQM is 00: a full 16-bit word.**
-    //
-    // Neither original core byte-masks the ROM load. We did, 262144 times.
-    // memory_ctrl tolerated it at ~50%; sdram.sv does not. And the standalone
-    // 8 MB test that passed 865 million reads used p2_ds = 2'b00 -- it was
-    // accidentally testing the ORIGINAL's path, not ours.
-    output reg  [15:0] ram_din16,
-    output reg         ram_wword,
-
-    // Unambiguous "the scan finished". Build 26 read all-dark and could not be
-    // told apart from "the core never ran", because LED 5 carried two meanings.
-    output reg         scan_done,
-
-    output reg         first_ok,
-    output reg  [7:0]  first_byte_rd,   // what address 0 ACTUALLY returned
-
-    // **The self-check that build 26 lacked.** Set when the verify read has
-    // COMPLETED, so "the byte was 0x00" and "the read never happened" are
-    // different readings instead of the same one.
-    output reg         verify_ran,
-
-    output reg         rom_match,   // pass 2: every block matched
-    output reg  [3:0]  bad_cnt,     // pass 2: HOW MANY blocks did not (0-8)
-    output reg         any_bad,     // pass 1: at least one block did not
-    output reg  [2:0]  bad_blk,     // pass 1: the first one that did not
-
-    // **The state itself.** Four bits, and it ends the guessing: it says which
-    // step the loader is sitting in rather than letting it be inferred from
-    // downstream flags. Diagnostic only, purely observational.
-    output wire [3:0]  state_out
+    output reg         sdram_ok
 );
 
 wire [7:0]  fl_dout;
@@ -315,9 +133,9 @@ wire [23:0] fl_index;
 reg         fl_start;
 
 // **Declared before the flash_reader instantiation on purpose.** Its `hold`
-// input is driven from `state != S_COPY`, and Verilog localparams must exist
-// before they are referenced -- Gowin rejects the forward reference outright
-// (ERROR EX3884), it is not a warning.
+// input is driven from `state != S_COPY`, and Gowin rejects a localparam
+// forward reference outright (ERROR EX3884) -- it is not a warning. This
+// cost build 28 a full round-trip to the build machine.
 
 localparam S_START   = 3'd0;
 localparam S_COPY    = 3'd1;   // waiting for a byte from flash
@@ -327,13 +145,8 @@ localparam S_RUN     = 3'd4;   // serving the CPU
 localparam S_FETCH   = 3'd5;
 localparam S_FETCHED = 3'd6;
 localparam S_VERIFY  = 3'd7;   // read address 0 back out of SDRAM
-// Reuses S_START's encoding is NOT safe -- give the dummy read its own.
-localparam S_DUMMY   = 4'd8;
-localparam S_DUMMYW  = 4'd9;
-localparam S_VSCAN   = 4'd10;  // read the whole image back
-localparam S_VSCANW  = 4'd11;  // settle, then release
 
-reg [3:0] state;
+reg [2:0] state;
 
 flash_reader reader (
     .clk        (clk),
@@ -345,8 +158,18 @@ flash_reader reader (
     .start      (fl_start),
     .base_addr  (FLASH_BASE),
     .length     (ROM_BYTES),
-    // Only S_COPY can accept a byte. Everywhere else the reader must wait --
-    // the originals' we_req/we_ack handshake, in the shape this reader has.
+    // **BACK-PRESSURE. The one thing added to the 26-Aug loader.**
+    //
+    // Both original cores flow-control the ROM download -- source/mist/sdram.v
+    // and source/mister/ddram.sv use a we_req/we_ack toggle and the producer
+    // waits for the acknowledge. This reader had none: it pulsed dout_valid for
+    // ONE cycle and started the next transfer immediately, so any byte arriving
+    // while this loader was in S_WRITE or S_WRDONE was silently dropped.
+    //
+    // Measured in simulation, byte-write configuration, 8 KB: 153 wrong bytes
+    // without it, 0 with it. One byte in 54. That is what build_rom.tcl has
+    // been loading on every boot, and the likeliest explanation for why it
+    // boots only about half the time and fails garbled-but-recognisable.
     .hold       (state != S_COPY),
     .dout       (fl_dout),
     .dout_valid (fl_valid),
@@ -355,27 +178,7 @@ flash_reader reader (
     .done       (fl_done)
 );
 
-assign state_out = state;
-reg [7:0]  hold_byte;
-reg [7:0]  hold_lo;      // even byte, waiting for its partner
-reg [15:0] hold_word;
-
-// Order-sensitive checksum: rotate left, then XOR the byte in. A plain sum
-// would not notice a transposition or a block repeated in the wrong place,
-// and a repeated block is exactly what a stuck address bit produces.
-reg [15:0] wr_sum;         // running, over bytes coming out of flash
-reg [15:0] rd_sum;         // running, over bytes read back
-reg [15:0] wr_blk [0:7];   // per-32 KB totals from the write pass
-reg [17:0] scan_addr;
-reg        pass;           // 0 = first read-back, 1 = the verdict pass
-
-wire [15:0] wr_acc = (fl_index[14:0] == 15'd0)
-                   ? {8'd0, fl_dout}
-                   : ({wr_sum[14:0], wr_sum[15]} ^ {8'd0, fl_dout});
-
-wire [15:0] rd_acc = (scan_addr[14:0] == 15'd0)
-                   ? {8'd0, ram_dout}
-                   : ({rd_sum[14:0], rd_sum[15]} ^ {8'd0, ram_dout});
+reg [7:0] hold_byte;
 reg [22:0] hold_addr;
 reg       verified;
 
@@ -418,10 +221,7 @@ reg [31:0] line_data;
 reg [19:0] line_tag;
 reg        line_valid;
 
-// With LINE16 the tag covers a 2-byte line, so only rom_a[21:1] identifies it.
-wire line_hit = line_valid &&
-                (LINE16 ? (rom_a[21:1] == line_tag[19:1])
-                        : (rom_a[21:2] == line_tag));
+wire line_hit = line_valid && (rom_a[21:2] == line_tag);
 
 
 always @(posedge clk or negedge rstn) begin
@@ -438,22 +238,7 @@ always @(posedge clk or negedge rstn) begin
         line_data  <= 32'd0;
         fetching   <= 1'b0;
         rom_ok    <= 1'b0;
-        wr_sum    <= 16'd0;
-        rd_sum    <= 16'd0;
-        scan_addr <= 18'd0;
-        rom_match <= 1'b0;
-        any_bad   <= 1'b0;
-        bad_blk   <= 3'd0;
-        bad_cnt   <= 4'd0;
-        pass      <= 1'b0;
-        first_ok  <= 1'b0;
-        scan_done <= 1'b0;
-        first_byte_rd <= 8'd0;
-        verify_ran    <= 1'b0;
-        ram_din16 <= 16'd0;
-        ram_wword <= 1'b0;
         sdram_ok  <= 1'b0;
-        verified_out <= 1'b0;
         verified  <= 1'b0;
     end else begin
         case (state)
@@ -475,69 +260,24 @@ always @(posedge clk or negedge rstn) begin
         S_COPY: begin
             if (fl_valid) begin
                 hold_byte <= fl_dout;
-                // Even byte: hold it and take another. Odd byte: form the word
-                // and write both at once, DQM 00, exactly as the original does.
-                // ROM_BYTES is even, so there is never a dangling byte.
-                if (WORD_WRITE) begin
-                    if (!fl_index[0]) begin
-                        hold_lo <= fl_dout;
-                    end else begin
-                        hold_addr <= SDRAM_BASE + {fl_index[22:1], 1'b0};
-                        hold_word <= {fl_dout, hold_lo};
-                        state     <= S_WRITE;
-                    end
-                end else begin
-                    // memory_ctrl's path: one byte per write, unchanged.
-                    hold_addr <= SDRAM_BASE + fl_index[22:0];
-                    state     <= S_WRITE;
-                end
+                hold_addr <= SDRAM_BASE + fl_index[22:0];
+                state     <= S_WRITE;
                 // Prove the flash is really being read, not just clocked.
                 if (fl_index == 24'd0 && fl_dout == FIRST_BYTE)
                     rom_ok <= 1'b1;
-                // Accumulate, and keep the running total in the block's slot.
-                // The last byte of a block leaves that block's total behind.
-                //
-                // **Gated so it truly vanishes when FULL_VERIFY is off.** These
-                // were unconditional; with the scan gone nothing reads wr_blk,
-                // but relying on the synthesiser to notice an unread 8x16 array
-                // is a guess, and this build is 0.073 MHz under the floor.
-                if (FULL_VERIFY) begin
-                    wr_sum                  <= wr_acc;
-                    wr_blk[fl_index[17:15]] <= wr_acc;
-                end
             end else if (fl_done) begin
                 // Read address 0 back before releasing the core, so a corrupt
                 // SDRAM write cannot masquerade as a broken CPU.
-                //
-                // With DUMMY_READ, burn one read first -- the turnaround read
-                // is unreliable and this is exactly where it lands.
-                if (VERIFY_READ) begin
-                    ram_addr  <= SDRAM_BASE;
-                    ram_write <= 1'b0;
-                    ram_req   <= 1'b1;
-                    state     <= DUMMY_READ ? S_DUMMY : S_VERIFY;
-                end else if (FULL_VERIFY) begin
-                    scan_addr <= 18'd0;
-                    ram_addr  <= SDRAM_BASE;
-                    ram_write <= 1'b0;
-                    ram_wword <= 1'b0;   // reads stay byte-wide
-                    ram_req   <= 1'b1;
-                    state     <= S_VSCAN;
-                end else begin
-                    // The original's BOOT_REL: copy done, release the core.
-                    verified     <= 1'b1;
-                    verified_out <= 1'b1;
-                    loading      <= 1'b0;
-                    state        <= S_RUN;
-                end
+                ram_addr  <= SDRAM_BASE;
+                ram_write <= 1'b0;
+                ram_req   <= 1'b1;
+                state     <= S_VERIFY;
             end
         end
 
         S_WRITE: begin
-            ram_addr  <= hold_addr;      // even byte address -> word address
-            ram_din   <= hold_byte;      // unused while ram_wword is set
-            ram_din16 <= hold_word;      // {odd byte, even byte}
-            ram_wword <= WORD_WRITE[0];  // DQM 00 only when word-writing
+            ram_addr  <= hold_addr;
+            ram_din   <= hold_byte;
             ram_write <= 1'b1;
             ram_req   <= 1'b1;
             if (ram_busy) state <= S_WRDONE;
@@ -550,91 +290,11 @@ always @(posedge clk or negedge rstn) begin
             if (!ram_busy) state <= S_COPY;
         end
 
-        // The throwaway. Same shape as S_VERIFY but the result is discarded
-        // and nothing is latched from it.
-        S_DUMMY: begin
-            if (ram_busy) ram_req <= 1'b0;
-            else if (!ram_req) begin
-                ram_addr  <= SDRAM_BASE;
-                ram_write <= 1'b0;
-                ram_req   <= 1'b1;
-                state     <= S_DUMMYW;
-            end
-        end
-
-        // One cycle of separation so ram_req is seen high before S_VERIFY
-        // starts testing ram_busy -- without it the verify could observe the
-        // dummy read's own busy and finish immediately on stale data.
-        S_DUMMYW: state <= S_VERIFY;
-
-        // Read every byte back. Same handshake as S_VERIFY, which is the one
-        // that has worked: assert req, drop it when busy rises, take the data
-        // when both are low. Re-asserting req in the same state is safe --
-        // ram_req is high on the next cycle, so the take-branch cannot fire on
-        // stale data. That is what S_DUMMYW existed to prevent across states.
-        S_VSCAN: begin
-            if (ram_busy) ram_req <= 1'b0;
-            else if (!ram_req) begin
-                rd_sum <= rd_acc;
-                // Pass 2 only: pass 1's first read is the turnaround read.
-                if (pass && scan_addr == 18'd0) begin
-                    first_byte_rd <= ram_dout;
-                    if (ram_dout == FIRST_BYTE) first_ok <= 1'b1;
-                end
-                if (scan_addr[14:0] == 15'h7FFF
-                    && rd_acc != wr_blk[scan_addr[17:15]]) begin
-                    if (!pass) begin
-                        if (!any_bad) begin
-                            any_bad <= 1'b1;
-                            bad_blk <= scan_addr[17:15];
-                        end
-                    end else begin
-                        // Pass 2 counts rather than locates: one bad block is a
-                        // local fault, eight is the whole copy, and those want
-                        // completely different next moves.
-                        bad_cnt <= bad_cnt + 4'd1;
-                    end
-                end
-                if (scan_addr == (ROM_BYTES[17:0] - 18'd1)) begin
-                    if (!pass) begin
-                        // Straight into pass 2. No write in between, so its
-                        // first read is not a turnaround read.
-                        pass      <= 1'b1;
-                        scan_addr <= 18'd0;
-                        ram_addr  <= SDRAM_BASE;
-                        ram_req   <= 1'b1;
-                    end else begin
-                        state <= S_VSCANW;
-                    end
-                end else begin
-                    scan_addr <= scan_addr + 18'd1;
-                    ram_addr  <= SDRAM_BASE + {5'd0, scan_addr} + 23'd1;
-                    ram_req   <= 1'b1;
-                end
-            end
-        end
-
-        // One cycle later, so the final block's verdict has landed in any_bad.
-        S_VSCANW: begin
-            scan_done <= 1'b1;
-            if (bad_cnt == 4'd0) rom_match <= 1'b1;
-            verified     <= 1'b1;
-            verified_out <= 1'b1;
-            loading      <= 1'b0;      // release the core either way
-            state        <= S_RUN;
-        end
-
         S_VERIFY: begin
             if (ram_busy) ram_req <= 1'b0;
             else if (!ram_req) begin
-                // **REPORT THE VALUE, NOT THE VERDICT.** sdram_ok alone is one
-                // bit that has never read true; first_byte_rd says WHICH byte
-                // came back, and the byte names its own failure mode.
-                first_byte_rd <= ram_dout;
-                verify_ran    <= 1'b1;
                 if (ram_dout == FIRST_BYTE) sdram_ok <= 1'b1;
                 verified <= 1'b1;
-                verified_out <= 1'b1;
                 loading  <= 1'b0;       // release the core either way
                 state    <= S_RUN;
             end
@@ -687,8 +347,7 @@ always @(posedge clk or negedge rstn) begin
             // level held for many clk_sys cycles cannot retrigger.
             if (rom_rd && !line_hit) begin
                 // Fetch the ALIGNED word containing this byte.
-                ram_addr <= LINE16 ? (SDRAM_BASE + {2'b0, rom_a[21:1], 1'b0})
-                                   : (SDRAM_BASE + {1'b0, rom_a[21:2], 2'b00});
+                ram_addr <= SDRAM_BASE + {1'b0, rom_a[21:2], 2'b00};
                 ram_req  <= 1'b1;
                 fetching <= 1'b1;
                 state    <= S_FETCH;
@@ -701,8 +360,7 @@ always @(posedge clk or negedge rstn) begin
             ram_req <= 1'b0;
             if (!ram_busy) begin
                 line_data  <= ram_dout_w;
-                line_tag   <= LINE16 ? {(ram_addr[21:1] - SDRAM_BASE[21:1]), 1'b0}
-                                     : (ram_addr[21:2] - SDRAM_BASE[21:2]);
+                line_tag   <= ram_addr[21:2] - SDRAM_BASE[21:2];
                 line_valid <= 1'b1;
                 fetching   <= 1'b0;
                 state     <= S_RUN;
@@ -754,12 +412,9 @@ assign rom_hit = line_hit;
 
 // The requested byte, selected out of the cached word. memory_ctrl stores the
 // byte for address A in lane A[1:0], so the same select applies here.
-// With a 16-bit line only rom_a[0] selects, and the controller returns the
-// word in the low half -- no stitching, so no lane ordering to get wrong.
-assign rom_do = LINE16 ? (rom_a[0] ? line_data[15:8] : line_data[7:0])
-                       : ((rom_a[1:0] == 2'd0) ? line_data[7:0]   :
-                          (rom_a[1:0] == 2'd1) ? line_data[15:8]  :
-                          (rom_a[1:0] == 2'd2) ? line_data[23:16] :
-                                                 line_data[31:24]);
+assign rom_do = (rom_a[1:0] == 2'd0) ? line_data[7:0]   :
+                (rom_a[1:0] == 2'd1) ? line_data[15:8]  :
+                (rom_a[1:0] == 2'd2) ? line_data[23:16] :
+                                       line_data[31:24];
 
 endmodule

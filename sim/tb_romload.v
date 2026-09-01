@@ -62,7 +62,6 @@ module tb_romload;
     wire [7:0]  ram_dout;  wire [31:0] ram_dout_w;  wire ram_busy;
     wire        loading, rom_ok, sdram_ok, verified_out, mem_ready;
     wire [7:0]  rom_do;    wire rom_rdy, rom_hit;
-    wire [3:0]  ldr_state;
 
     reg  [21:0] rom_a = 0;  reg rom_rd = 0;
 
@@ -99,8 +98,7 @@ module tb_romload;
     wire [10:0] sdram_addr; wire [1:0] sdram_ba; wire [3:0] sdram_dqm;
     wire [31:0] sdram_dq;
 
-    rom_loader #(.DUMMY_READ(0), .VERIFY_READ(0), .LINE16(1), .FULL_VERIFY(0),
-             .WORD_WRITE(1), .ROM_BYTES(SIZE[23:0])) dut (
+    rom_loader #(.ROM_BYTES(SIZE[23:0])) dut (
         .clk(clk_sys), .rstn(rstn), .mem_ready(mem_ready),
         .mspi_sclk(mspi_sclk), .mspi_cs(mspi_cs),
         .mspi_mosi(mspi_mosi), .mspi_miso(mspi_miso),
@@ -109,18 +107,13 @@ module tb_romload;
         .ram_busy(ram_busy),
         .rom_a(rom_a), .rom_rd(rom_rd), .rom_clken(rom_clken),
         .rom_do(rom_do), .rom_rdy(rom_rdy), .rom_hit(rom_hit),
-        .loading(loading), .rom_ok(rom_ok), .sdram_ok(sdram_ok),
-        .verified_out(verified_out),
-        .ram_din16(ram_din16), .ram_wword(ram_wword),
-        .scan_done(), .first_ok(), .first_byte_rd(),
-        .rom_match(), .bad_cnt(), .any_bad(), .bad_blk(),
-        .state_out(ldr_state)
+        .loading(loading), .rom_ok(rom_ok), .sdram_ok(sdram_ok)
     );
 
     pce_sdram_ctrl ctrl (
         .clk_27m(clk_sys), .clk_108m(clk_ram), .clk_sdram(clk_ram),
         .bus_reset_n(rstn),
-        .ram_din16(ram_din16), .ram_wword(ram_wword),
+        .ram_din16(16'd0), .ram_wword(1'b0),
         .video_dhclk(dh), .video_dlclk(dl),
         .ram_din(ram_din), .ram_req(ram_req), .ram_write(ram_write),
         .ram_addr(ram_addr), .ram_dout(ram_dout), .ram_dout_w(ram_dout_w),
@@ -170,7 +163,7 @@ module tb_romload;
             #500000;
             if (loading)
                 $display("CENSUS t=%0dus ldr=%0d cstate=%0d acks=%0d p2_cs=%b busy=%b",
-                         k*500, ldr_state, ctrl.cstate, n_p2ack, ctrl.p2_cs, ram_busy);
+                         k*500, 4'd0, ctrl.cstate, n_p2ack, ctrl.p2_cs, ram_busy);
         end
     end
 
@@ -199,10 +192,10 @@ module tb_romload;
         while (loading && i < 40_000_000) begin @(posedge clk_sys); i = i + 1; end
 
         if (loading) begin
-            $display("FAIL  loader never finished; parked in state %0d", ldr_state);
+            $display("FAIL  loader never finished");
             $finish;
         end
-        $display("PASS  copy finished after %0d cycles, state %0d", i, ldr_state);
+        $display("PASS  copy finished after %0d cycles", i);
 
         // read every byte back through the CPU port
         bad = 0; shown = 0;

@@ -604,8 +604,14 @@ wire [3:0] bad_cnt;
 //
 // With it off the loader takes the original's BOOT_REL path: copy done, release
 // the core.
-rom_loader #(.DUMMY_READ(0), .VERIFY_READ(1), .LINE16(1), .FULL_VERIFY(0),
-             .WORD_WRITE(1)) loader (
+// **The lean loader.** rom_loader.v was restored to its 26-Aug form -- the last
+// version the reference build synthesised clean -- plus back-pressure, which is
+// the only change that is a fix rather than an instrument. It has no parameters.
+//
+// The nano build is PARKED: it has never booted the game in eighteen builds, its
+// timing is marginal, and the reference build is the one with a boot rate to
+// improve. This instantiation exists so the repo still elaborates.
+rom_loader loader (
     .clk        (clk_sys),
     .rstn       (rst_cnt[17]),
     .mem_ready  (mem_ready),
@@ -628,19 +634,7 @@ rom_loader #(.DUMMY_READ(0), .VERIFY_READ(1), .LINE16(1), .FULL_VERIFY(0),
     .rom_rdy    (rom_rdy),
     .loading    (loading),
     .rom_ok     (rom_ok),
-    .sdram_ok   (sdram_ok),
-    .verified_out (verified_out),
-    .state_out    (ldr_state),
-    .rom_match    (rom_match),
-    .any_bad      (any_bad),
-    .bad_blk      (bad_blk),
-    .bad_cnt      (bad_cnt),
-    .first_ok      (first_ok),
-    .first_byte_rd (first_byte_rd),
-    .verify_ran    (verify_ran),
-    .scan_done     (scan_done),
-    .ram_din16     (ram_din16),
-    .ram_wword     (ram_wword)
+    .sdram_ok   (sdram_ok)
 );
 
 // ---------------------------------------------------------------------------
@@ -702,8 +696,8 @@ pce_sdram_ctrl memory (
 
     // CPU/ROM port, driven by rom_loader
     .ram_din      (ram_din),
-    .ram_din16    (ram_din16),
-    .ram_wword    (ram_wword),
+    .ram_din16    (16'd0),      // lean loader: byte writes only
+    .ram_wword    (1'b0),
     .ram_req      (ram_req),
     .ram_write    (ram_write),
     .ram_addr     (ram_addr),
