@@ -359,10 +359,29 @@ module tb_romload;
         endcase
     end
 
+    // **HOW MANY TRANSACTIONS ARE VDP ONES AT ALL?**
+    //
+    // dlclk does NOT split across a transaction -- 0 of 837145 at CE_DIV=8 and
+    // 0 of 555793 at CE_DIV=6 -- so the "three samples disagree" theory is dead.
+    //
+    // The next candidate is simpler: at CE_DIV=6 only phases 0,1,2 occur and
+    // pce_slots emits dl = 1,0,0 for them, so dlclk is high in ONE phase of
+    // three instead of two of four. If a VDP access is never issued, vram_dout
+    // simply never updates and every read looks wrong.
+    integer n_vdp = 0, n_cpu = 0, n_dl_hi = 0;
+    always @(posedge clk_ram) begin
+        if (ctrl.ff_sdr_seq == 3'd2) begin
+            if (ctrl.SdrSta[1]) n_vdp = n_vdp + 1; else n_cpu = n_cpu + 1;
+        end
+        if (dl) n_dl_hi = n_dl_hi + 1;
+    end
+
     task report_split;
         begin
             $display("  dlclk across a transaction: %0d of %0d SPLIT  [CE_DIV=%0d]",
                      n_split, n_txn, CE_DIV);
+            $display("  transactions: VDP=%0d  CPU=%0d   dlclk high for %0d clk_ram cycles",
+                     n_vdp, n_cpu, n_dl_hi);
         end
     endtask
 
