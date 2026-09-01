@@ -418,18 +418,28 @@ always @(posedge clk_108m or negedge bus_reset_n) begin
                     p2_cs   <= 1'b1;
                     cstate  <= C_WR;
                 end else begin
-                    // **ONE access, at the word the CPU actually asked for.**
-                    // The two-access assembly is gone: it was hand-written, it
-                    // is the prime suspect for the CPU getting wrong bytes, and
-                    // deleting it is cheaper than proving it correct. The word
-                    // address is simply ram_addr[22:1] -- the same expression
-                    // the write path has used for a quarter of a million
-                    // successful writes.
-                    p2_addr <= {1'b0, ram_addr[22:1]};
+                    // **TWO accesses, assembling the full 32-bit cache line.**
+                    //
+                    // `rom_loader.v` (lean, post-3ac5307) has a 32-bit / 4-byte
+                    // line: `line_data[31:0]`, tag on `rom_a[21:2]`, and `rom_do`
+                    // selects the byte out of all 32 bits. It expects a full
+                    // 32-bit word on `ram_dout_w`.
+                    //
+                    // The single-16-bit-read version here (`ram_dout_w <=
+                    // {16'd0, p2_dout}`) was written against a "LINE16 = 1"
+                    // loader that never existed -- rom_loader was reverted to
+                    // the 32-bit line and the two edits never met. Result:
+                    // `rom_do` for `rom_a[1:0]` in {2,3} read the zero upper
+                    // half. sim/tb_romload.v: 3921 of 8192 bytes wrong, every
+                    // one at addr%4 in {2,3}. Fixed 2026-09-01, sim clean.
+                    //
+                    // First half at addr_0 = 0; C_RD0 fetches the second at
+                    // addr_0 = 1 and C_RD1 stitches them.
+                    p2_addr <= {1'b0, ram_addr[22:2], 1'b0};
                     p2_ds   <= 2'b00;
                     p2_we   <= 1'b0;
                     p2_cs   <= 1'b1;
-                    cstate  <= C_RD1;
+                    cstate  <= C_RD0;
                 end
             end
 
@@ -470,11 +480,17 @@ always @(posedge clk_108m or negedge bus_reset_n) begin
         C_RD1:
             if (p2_done) begin
                 p2_cs      <= 1'b0;
-                // The whole 16-bit word goes up in the low half; rom_loader
-                // with LINE16 = 1 selects the byte with rom_a[0]. No lanes to
-                // stitch and nothing to order wrongly.
-                ram_dout_w <= {16'd0, p2_dout};
-                ram_dout   <= ram_addr[0] ? p2_dout[15:8] : p2_dout[7:0];
+                // word0 = the addr_0=0 half (SDRAM DQ[31:16]); p2_dout = the
+                // addr_0=1 half (DQ[15:0]). The byte written for ROM address A
+                // lands per sdram.sv's WIDTH32 DQM: bytes 0,1 -> upper half,
+                // bytes 2,3 -> lower half. So the line is {second, first} and
+                // rom_loader's `rom_do` byte select (rom_a[1:0] out of 32)
+                // then lands each byte where memory_ctrl put it.
+                ram_dout_w <= {p2_dout, word0};
+                ram_dout   <= (ram_addr[1:0] == 2'd0) ? word0[7:0]   :
+                              (ram_addr[1:0] == 2'd1) ? word0[15:8]  :
+                              (ram_addr[1:0] == 2'd2) ? p2_dout[7:0]  :
+                                                        p2_dout[15:8];
                 cstate     <= C_DONE;
             end
 
