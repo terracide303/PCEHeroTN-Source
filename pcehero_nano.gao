@@ -4,18 +4,37 @@
     <Mode>Standard</Mode>
     <AoCore index="0" sample_clock="clk_sys" trig_type="0" storage_depth="1024" window_num="1" capture_amount="1024" implementation="0" trigger_pos="50" module_name="pcehero_nano_top" force_trigger_by_falling_edge="false" capture_init_data_enabled="false">
         <SignalList>
-            <Signal capture_enable="true">g_rom_a[3]</Signal>
-            <Signal capture_enable="true">g_rom_a[2]</Signal>
-            <Signal capture_enable="true">g_rom_a[1]</Signal>
-            <Signal capture_enable="true">g_rom_a[0]</Signal>
-            <Signal capture_enable="true">g_rom_do[7]</Signal>
-            <Signal capture_enable="true">g_rom_do[6]</Signal>
-            <Signal capture_enable="true">g_rom_do[5]</Signal>
-            <Signal capture_enable="true">g_rom_do[4]</Signal>
-            <Signal capture_enable="true">g_rom_do[3]</Signal>
-            <Signal capture_enable="true">g_rom_do[2]</Signal>
-            <Signal capture_enable="true">g_rom_do[1]</Signal>
-            <Signal capture_enable="true">g_rom_do[0]</Signal>
+            <Signal capture_enable="true">g_ram_dw[7]</Signal>
+            <Signal capture_enable="true">g_ram_dw[6]</Signal>
+            <Signal capture_enable="true">g_ram_dw[5]</Signal>
+            <Signal capture_enable="true">g_ram_dw[4]</Signal>
+            <Signal capture_enable="true">g_ram_dw[3]</Signal>
+            <Signal capture_enable="true">g_ram_dw[2]</Signal>
+            <Signal capture_enable="true">g_ram_dw[1]</Signal>
+            <Signal capture_enable="true">g_ram_dw[0]</Signal>
+            <Signal capture_enable="true">g_linedat[7]</Signal>
+            <Signal capture_enable="true">g_linedat[6]</Signal>
+            <Signal capture_enable="true">g_linedat[5]</Signal>
+            <Signal capture_enable="true">g_linedat[4]</Signal>
+            <Signal capture_enable="true">g_linedat[3]</Signal>
+            <Signal capture_enable="true">g_linedat[2]</Signal>
+            <Signal capture_enable="true">g_linedat[1]</Signal>
+            <Signal capture_enable="true">g_linedat[0]</Signal>
+            <Signal capture_enable="true">g_linetag[7]</Signal>
+            <Signal capture_enable="true">g_linetag[6]</Signal>
+            <Signal capture_enable="true">g_linetag[5]</Signal>
+            <Signal capture_enable="true">g_linetag[4]</Signal>
+            <Signal capture_enable="true">g_linetag[3]</Signal>
+            <Signal capture_enable="true">g_linetag[2]</Signal>
+            <Signal capture_enable="true">g_linetag[1]</Signal>
+            <Signal capture_enable="true">g_linetag[0]</Signal>
+            <Signal capture_enable="true">g_roma[3]</Signal>
+            <Signal capture_enable="true">g_roma[2]</Signal>
+            <Signal capture_enable="true">g_roma[1]</Signal>
+            <Signal capture_enable="true">g_roma[0]</Signal>
+            <Signal capture_enable="true">g_lvalid</Signal>
+            <Signal capture_enable="true">g_fetching</Signal>
+            <Signal capture_enable="true">g_lhit</Signal>
             <Signal capture_enable="true">g_cstate[2]</Signal>
             <Signal capture_enable="true">g_cstate[1]</Signal>
             <Signal capture_enable="true">g_cstate[0]</Signal>
@@ -26,16 +45,10 @@
             <Signal capture_enable="true">g_ldst[2]</Signal>
             <Signal capture_enable="true">g_ldst[1]</Signal>
             <Signal capture_enable="true">g_ldst[0]</Signal>
-            <Signal capture_enable="true">g_sync</Signal>
             <Signal capture_enable="true">g_p2ack</Signal>
-            <Signal capture_enable="true">g_rom_rd</Signal>
             <Signal capture_enable="true">g_rom_rdy</Signal>
-            <Signal capture_enable="true">g_rom_hit</Signal>
             <Signal capture_enable="true">g_ram_req</Signal>
             <Signal capture_enable="true">g_ram_busy</Signal>
-            <Signal capture_enable="true">g_dlclk</Signal>
-            <Signal capture_enable="true">g_dhclk</Signal>
-            <Signal capture_enable="true">g_reset_n</Signal>
         </SignalList>
         <Triggers>
             <Trigger index="0">
@@ -81,5 +94,5 @@
             <Expression>M0</Expression>
         </Expressions>
     </AoCore>
-    <GAO_ID>0000111101100111</GAO_ID>
+    <GAO_ID>0000111101101000</GAO_ID>
 </GAO_CONFIG>

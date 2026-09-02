@@ -1518,7 +1518,7 @@ assign led[4] = ~1'b0;            // his LED 2: OFF
 // always means TRUE -- and this line, written before that rule, is exactly what
 // it was written about. Now inverted like every other lamp: **LIT = still
 // loading.**
-assign led[5] = ~gao_keep;        // his LED 1: GAO-keep parity -- IGNORE, read the GAO waveform. Forces g_* to survive synth.
+assign led[5] = ~1'b0;            // his LED 1: OFF. Taps kept by /* synthesis syn_keep=1 */; only the heartbeat switches.
 // LOOPED: lit only if the loader ever restarted after the first load.
 //
 // This was reloads[0], which TOGGLES per reload -- so "loaded once" and
@@ -2060,45 +2060,41 @@ end
 
 
 // ---------------------------------------------------------------------------
-// GAO TAPS round 2 -- pin which link in C_RD1 -> sdram.sv -> p2_ack is dead.
-// (round 1 showed: CPU frozen on first read $0000, rom_rdy/rom_hit dead, cstate
-//  cycling IDLE<->C_RD1, ram_busy toggling but the read never completes.)
-reg [3:0]  g_rom_a   = 0;   // low addr bits
-reg [7:0]  g_rom_do  = 0;
-reg [2:0]  g_cstate  = 0;   // pce_sdram_ctrl FSM  (C_IDLE0 C_WR1 C_RD0 2 C_RD1 3 C_DONE4 C_RD1A5)
-reg [3:0]  g_sdst    = 0;   // sdram.sv FSM (INIT0 RAS1 RAS_WAIT2 CAS3 CAS_WAIT0 4 CAS_WAIT1 5 READ0 6..READ3 9)
-reg [2:0]  g_ldst    = 0;   // rom_loader FSM (START0 COPY1 WRITE2 WRDONE3 RUN4 FETCH5 FETCHED6 VERIFY7)
-reg        g_sync    = 0;
-reg        g_p2ack   = 0;
-reg        g_rom_rd  = 0;
-reg        g_rom_rdy = 0;
-reg        g_rom_hit = 0;
-reg        g_ram_req = 0;
-reg        g_ram_busy= 0;
-reg        g_dlclk   = 0;
-reg        g_dhclk   = 0;
-reg        g_reset_n = 0;
+// GAO TAPS round 3 -- the loader cache-hit + the data.
+// Round 2: SDRAM read COMPLETES (p2_ack toggles, sdst runs full cycles), but
+// rom_do = $0a constant (should be $62) and rom_hit/rom_rdy dead forever ->
+// loader re-fetches endlessly. Is it wrong DATA, or the hit logic?
+// syn_keep COMMENT form (nand2mario) -- gowinsynthesis honours it; no XOR-LED
+// hack, so nothing but the heartbeat switches.
+reg [7:0]  g_ram_dw   /* synthesis syn_keep=1 */;   // pce_sdram_ctrl ram_dout_w[7:0]
+reg [7:0]  g_linedat  /* synthesis syn_keep=1 */;   // loader.line_data[7:0]
+reg [7:0]  g_linetag  /* synthesis syn_keep=1 */;   // loader.line_tag[7:0]
+reg [3:0]  g_roma     /* synthesis syn_keep=1 */;   // o_rom_a[5:2] (the tag bits)
+reg        g_lvalid   /* synthesis syn_keep=1 */;   // loader.line_valid
+reg        g_fetching /* synthesis syn_keep=1 */;   // loader.fetching
+reg        g_lhit     /* synthesis syn_keep=1 */;   // loader.line_hit
+reg [2:0]  g_cstate   /* synthesis syn_keep=1 */;
+reg [3:0]  g_sdst     /* synthesis syn_keep=1 */;
+reg [2:0]  g_ldst     /* synthesis syn_keep=1 */;
+reg        g_p2ack    /* synthesis syn_keep=1 */;
+reg        g_rom_rdy  /* synthesis syn_keep=1 */;
+reg        g_ram_req  /* synthesis syn_keep=1 */;
+reg        g_ram_busy /* synthesis syn_keep=1 */;
 always @(posedge clk_sys) begin
-    g_rom_a   <= o_rom_a[3:0];
-    g_rom_do  <= rom_do;
-    g_cstate  <= mem_cstate;
-    g_sdst    <= mem_sdst;
-    g_ldst    <= loader.state;
-    g_sync    <= mem_sync;
-    g_p2ack   <= mem_p2ack;
-    g_rom_rd  <= o_rom_rd;
-    g_rom_rdy <= rom_rdy;
-    g_rom_hit <= rom_hit;
-    g_ram_req <= ram_req;
-    g_ram_busy<= ram_busy;
-    g_dlclk   <= video_dlclk;
-    g_dhclk   <= video_dhclk;
-    g_reset_n <= reset_n;
+    g_ram_dw   <= ram_dout_w[7:0];
+    g_linedat  <= loader.line_data[7:0];
+    g_linetag  <= loader.line_tag[7:0];
+    g_roma     <= o_rom_a[5:2];
+    g_lvalid   <= loader.line_valid;
+    g_fetching <= loader.fetching;
+    g_lhit     <= loader.line_hit;
+    g_cstate   <= mem_cstate;
+    g_sdst     <= mem_sdst;
+    g_ldst     <= loader.state;
+    g_p2ack    <= mem_p2ack;
+    g_rom_rdy  <= rom_rdy;
+    g_ram_req  <= ram_req;
+    g_ram_busy <= ram_busy;
 end
-reg gao_keep = 0;
-always @(posedge clk_sys)
-    gao_keep <= ^{ g_rom_a, g_rom_do, g_cstate, g_sdst, g_ldst, g_sync, g_p2ack,
-                   g_rom_rd, g_rom_rdy, g_rom_hit, g_ram_req, g_ram_busy,
-                   g_dlclk, g_dhclk, g_reset_n };
 
 endmodule
