@@ -49,11 +49,25 @@ module tb_romload;
     always #5.787  clk_ram = ~clk_ram;   // 86.4 MHz
 
     // the dot phases the controller recovers `sync` from
+    //
+    // **DOT PERIOD IS PART OF THE VARIABLE UNDER TEST (Workshop BENCH.md #1).**
+    // clk_ram is 86.4 MHz, so clk_ram cycles per dot = 86.4 / dot_MHz:
+    //     5.37 MHz -> 16   (the old hard-coded value: the SLOWEST, most forgiving)
+    //     7.16 MHz -> 12   (what R-Type II actually selects after boot)
+    //     10.74 MHz -> 8   (does not fit the controller's fixed 9-clk cycle)
+    // pce_sdram_ctrl's chipset access is ~9 clk_ram; at 16 it finishes with 7
+    // cycles of slack before the next sync and the CPU-yield window exists, at
+    // 12 it spans most of the dot and `ch_cs` stays high across syncs -- the
+    // exact mechanism the fairness comments describe. Default to 12.
+`ifndef DOT_CLKRAM
+    `define DOT_CLKRAM 12
+`endif
+    localparam integer DOT_CLKRAM = `DOT_CLKRAM;
     reg dh = 0, dl = 0; integer dot = 0;
     always @(posedge clk_ram) begin
         dot <= dot + 1;
-        if (dot % 16 == 0)      begin dl <= 1; dh <= 0; end
-        else if (dot % 16 == 8) begin dl <= 0; dh <= 1; end
+        if (dot % DOT_CLKRAM == 0)              begin dl <= 1; dh <= 0; end
+        else if (dot % DOT_CLKRAM == DOT_CLKRAM/2) begin dl <= 0; dh <= 1; end
     end
 
     wire        mspi_sclk, mspi_cs, mspi_mosi, mspi_miso;
