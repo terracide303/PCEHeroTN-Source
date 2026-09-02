@@ -2057,17 +2057,17 @@ end
 // GAO TAPS -- registered copies of the ROM read path, captured through JTAG
 // (no pin route, no Fmax cost -- the build instance confirmed GAO is free on
 // timing). Trigger the AoCore on g_rom_a == 16'h1FFE.
-reg  [15:0] g_rom_a    = 0;
-reg  [7:0]  g_rom_do   = 0;
-reg  [2:0]  g_cstate   = 0;
-reg         g_rom_rd   = 0;
-reg         g_rom_rdy  = 0;
-reg         g_rom_hit  = 0;
-reg         g_ram_req  = 0;
-reg         g_ram_busy = 0;
-reg         g_loading  = 0;
-reg         g_reset_n  = 0;
-reg         g_core_ran = 0;
+(* syn_keep="true" *) reg  [15:0] g_rom_a    = 0;
+(* syn_keep="true" *) reg  [7:0]  g_rom_do   = 0;
+(* syn_keep="true" *) reg  [2:0]  g_cstate   = 0;
+(* syn_keep="true" *) reg         g_rom_rd   = 0;
+(* syn_keep="true" *) reg         g_rom_rdy  = 0;
+(* syn_keep="true" *) reg         g_rom_hit  = 0;
+(* syn_keep="true" *) reg         g_ram_req  = 0;
+(* syn_keep="true" *) reg         g_ram_busy = 0;
+(* syn_keep="true" *) reg         g_loading  = 0;
+(* syn_keep="true" *) reg         g_reset_n  = 0;
+(* syn_keep="true" *) reg         g_core_ran = 0;
 always @(posedge clk_sys) begin
     g_rom_a    <= o_rom_a[15:0];
     g_rom_do   <= rom_do;
