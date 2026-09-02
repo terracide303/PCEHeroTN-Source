@@ -2098,6 +2098,48 @@ always @(posedge clk_sys) begin
     g_ram_busy <= ram_busy;
 end
 
+// ---------------------------------------------------------------------------
+// GAO TAPS round 4 -- re-prove the boot path on the clean instrument.
+// Round 3 (clean: LEDs off, keep-sink in the heartbeat, no fast pin) showed the
+// CPU fetching and executing, but only had o_rom_a[5:2] -- no high address
+// bits, no data-vs-ROM check, no VDC taps. Round 4 carries the clean re-proof
+// forward, in bisect order, with two .gao capture configs on ONE bitstream:
+//
+//   4a  trigger = first o_rom_rd rising after reset_n. Re-proves the reset-
+//       vector fetch ($001FFE -> $27,$E1) and the reset routine at $E127.
+//       Read: g_roma16, g_romdo, g_rom_rdy, g_lhit, g_ldst, g_cstate.
+//   4b  trigger = reset_n high + long delay, OR falling edge of g_vdcirqn.
+//       Says whether the tail loop is the documented vsync_wait or a hang, and
+//       whether the CPU writes any VDC register.
+//       Read: g_roma16, g_vdcirqn, g_irqvbl, g_ivec, g_vdcwr, g_vdcwra, g_romdo.
+//
+// CONFOUND for 4b, noted not fixed: pce_top_extram.vhd / huc6270.vhd carry a
+// boot-time forced IRQ1 ("TEST HARNESS: force IRQ1"). If the CPU only leaves the
+// loop because of that force, the real CLI + VDC-vsync path is NOT proven.
+// g_vdcirqn is the CPU's actual IRQ1 input, so a capture that shows it asserting
+// on its own (no force window) is the real proof. Removing the force is a
+// separate one-change build.
+reg [15:0] g_roma16 ;   // o_rom_a[15:0] -- FULL, round 3's gap
+reg [7:0]  g_romdo  ;   // rom_do -- the byte delivered to the CPU
+reg        g_vdcirqn;   // o_vdc_irq_n -- CPU IRQ1 input (active low)
+reg        g_irqvbl ;   // o_irq_vbl  -- the vblank interrupt source flag
+reg        g_vdcwr  ;   // o_vdc_wr   -- CPU wrote a VDC register
+reg [1:0]  g_vdcwra ;   // o_vdc_wr_a -- which VDC port ($00 AR / $02 data / ...)
+reg        g_ivec   ;   // CPU fetched the IRQ1 vector ($001FF8/9) -- IRQ taken
+reg        g_resetn ;
+reg        g_loading;
+always @(posedge clk_sys) begin
+    g_roma16  <= o_rom_a[15:0];
+    g_romdo   <= rom_do;
+    g_vdcirqn <= o_vdc_irq_n;
+    g_irqvbl  <= o_irq_vbl;
+    g_vdcwr   <= o_vdc_wr;
+    g_vdcwra  <= o_vdc_wr_a;
+    g_ivec    <= o_rom_rd && (o_rom_a == 22'h001FF8 || o_rom_a == 22'h001FF9);
+    g_resetn  <= reset_n;
+    g_loading <= loading;
+end
+
 // **GAO KEEP without a fast LED.** gowinsynthesis honours neither syn_keep form
 // here; the only thing that keeps a tap alive is real fanout. So XOR every g_*
 // into `gao_keep` and fold it into the heartbeat increment -- the heartbeat pin
@@ -2106,6 +2148,8 @@ end
 always @(posedge clk_sys)
     gao_keep <= ^{ g_ram_dw, g_linedat, g_linetag, g_roma, g_lvalid, g_fetching,
                    g_lhit, g_cstate, g_sdst, g_ldst, g_p2ack, g_rom_rdy,
-                   g_ram_req, g_ram_busy };
+                   g_ram_req, g_ram_busy,
+                   g_roma16, g_romdo, g_vdcirqn, g_irqvbl, g_vdcwr, g_vdcwra,
+                   g_ivec, g_resetn, g_loading };
 
 endmodule
