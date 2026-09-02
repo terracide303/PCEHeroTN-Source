@@ -1,0 +1,47 @@
+<?xml version="1" encoding="UTF-8"?>
+<!DOCTYPE gowin-fpga-project>
+<Project>
+    <Template>FPGA</Template>
+    <Version>5</Version>
+    <Device name="GW2AR-18C" pn="GW2AR-LV18QN88C8/I7">gw2ar18c-000</Device>
+    <FileList>
+        <File path="rtl/pcehero_nano_top.v" type="file.verilog" enable="1"/>
+        <File path="rtl/rom_loader.v" type="file.verilog" enable="1"/>
+        <File path="rtl/flash_reader.v" type="file.verilog" enable="1"/>
+        <File path="rtl/pce_video.v" type="file.verilog" enable="1"/>
+        <File path="rtl/pce_slots.v" type="file.verilog" enable="1"/>
+        <File path="rtl/pce_sdram_ctrl.v" type="file.verilog" enable="1"/>
+        <File path="source/nanomig/sdram.sv" type="file.verilog" enable="1"/>
+        <File path="rtl/clocks.v" type="file.verilog" enable="1"/>
+        <File path="rtl/init_pkg.vhd" type="file.vhdl" enable="1"/>
+        <File path="rtl/dpram.vhd" type="file.vhdl" enable="1"/>
+        <File path="rtl/dprom.vhd" type="file.vhdl" enable="1"/>
+        <File path="rtl/pce_top_extram.vhd" type="file.vhdl" enable="1"/>
+        <File path="rtl/huc6270.vhd" type="file.vhdl" enable="1"/>
+        <File path="rtl/psg.vhd" type="file.vhdl" enable="1"/>
+        <File path="rtl/cd_stub_mist.vhd" type="file.vhdl" enable="1"/>
+        <File path="source/mist/huc6260.vhd" type="file.vhdl" enable="1"/>
+        <File path="source/mist/huc6202.vhd" type="file.vhdl" enable="1"/>
+        <File path="source/mister/CEGen.vhd" type="file.vhdl" enable="1"/>
+        <File path="source/mister/HUC6280/HUC6280.vhd" type="file.vhdl" enable="1"/>
+        <File path="source/mister/HUC6280/HUC6280_PKG.vhd" type="file.vhdl" enable="1"/>
+        <File path="source/mister/HUC6280/HUC6280_CPU.vhd" type="file.vhdl" enable="1"/>
+        <File path="source/mister/HUC6280/HUC6280_ALU.vhd" type="file.vhdl" enable="1"/>
+        <File path="source/mister/HUC6280/HUC6280_AG.vhd" type="file.vhdl" enable="1"/>
+        <File path="source/mister/HUC6280/AddSubBCD.vhd" type="file.vhdl" enable="1"/>
+        <File path="source/mister/HUC6280/HUC6280_MC.vhd" type="file.vhdl" enable="1"/>
+        <File path="source/hdmi/hdmi.sv" type="file.verilog" enable="1"/>
+        <File path="source/hdmi/serializer.sv" type="file.verilog" enable="1"/>
+        <File path="source/hdmi/tmds_channel.sv" type="file.verilog" enable="1"/>
+        <File path="source/hdmi/packet_assembler.sv" type="file.verilog" enable="1"/>
+        <File path="source/hdmi/packet_picker.sv" type="file.verilog" enable="1"/>
+        <File path="source/hdmi/audio_clock_regeneration_packet.sv" type="file.verilog" enable="1"/>
+        <File path="source/hdmi/audio_info_frame.sv" type="file.verilog" enable="1"/>
+        <File path="source/hdmi/audio_sample_packet.sv" type="file.verilog" enable="1"/>
+        <File path="source/hdmi/auxiliary_video_information_info_frame.sv" type="file.verilog" enable="1"/>
+        <File path="source/hdmi/source_product_description_info_frame.sv" type="file.verilog" enable="1"/>
+        <File path="pcehero_nano.cst" type="file.cst" enable="1"/>
+        <File path="pcehero.sdc" type="file.sdc" enable="1"/>
+        <File path="pcehero_nano.gao" type="file.gao" enable="1"/>
+    </FileList>
+</Project>
