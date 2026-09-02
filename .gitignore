@@ -16,3 +16,6 @@ sim/*.log
 sim/game.hex
 sim/*.vvp
 sim/*.vcd
+
+# Gowin IDE per-user UI state -- pure window-layout blob, changes every session
+*.gprj.user
