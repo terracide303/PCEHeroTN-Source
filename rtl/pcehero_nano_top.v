@@ -934,7 +934,8 @@ end
 // continuously and the fault is in the logic. Stuttering or irregular = the
 // FPGA is restarting**, and nothing in the RTL can fix that.
 reg [24:0] heartbeat = 0;
-always @(posedge clk_sys) heartbeat <= heartbeat + 1'b1;
+reg        gao_keep  = 0;   // GAO-tap keep sink; XOR driven far below
+always @(posedge clk_sys) heartbeat <= heartbeat + 1'b1 + {24'd0, gao_keep};  // +gao_keep keeps the GAO taps alive (real fanout)
 
 // **MINIMAL BUILD. Almost no instrumentation.**
 //
@@ -1518,7 +1519,7 @@ assign led[4] = ~1'b0;            // his LED 2: OFF
 // always means TRUE -- and this line, written before that rule, is exactly what
 // it was written about. Now inverted like every other lamp: **LIT = still
 // loading.**
-assign led[5] = ~1'b0;            // his LED 1: OFF. Taps kept by /* synthesis syn_keep=1 */; only the heartbeat switches.
+assign led[5] = ~1'b0;            // his LED 1: OFF. Taps kept by; only the heartbeat switches.
 // LOOPED: lit only if the loader ever restarted after the first load.
 //
 // This was reloads[0], which TOGGLES per reload -- so "loaded once" and
@@ -2066,20 +2067,20 @@ end
 // loader re-fetches endlessly. Is it wrong DATA, or the hit logic?
 // syn_keep COMMENT form (nand2mario) -- gowinsynthesis honours it; no XOR-LED
 // hack, so nothing but the heartbeat switches.
-reg [7:0]  g_ram_dw   /* synthesis syn_keep=1 */;   // pce_sdram_ctrl ram_dout_w[7:0]
-reg [7:0]  g_linedat  /* synthesis syn_keep=1 */;   // loader.line_data[7:0]
-reg [7:0]  g_linetag  /* synthesis syn_keep=1 */;   // loader.line_tag[7:0]
-reg [3:0]  g_roma     /* synthesis syn_keep=1 */;   // o_rom_a[5:2] (the tag bits)
-reg        g_lvalid   /* synthesis syn_keep=1 */;   // loader.line_valid
-reg        g_fetching /* synthesis syn_keep=1 */;   // loader.fetching
-reg        g_lhit     /* synthesis syn_keep=1 */;   // loader.line_hit
-reg [2:0]  g_cstate   /* synthesis syn_keep=1 */;
-reg [3:0]  g_sdst     /* synthesis syn_keep=1 */;
-reg [2:0]  g_ldst     /* synthesis syn_keep=1 */;
-reg        g_p2ack    /* synthesis syn_keep=1 */;
-reg        g_rom_rdy  /* synthesis syn_keep=1 */;
-reg        g_ram_req  /* synthesis syn_keep=1 */;
-reg        g_ram_busy /* synthesis syn_keep=1 */;
+reg [7:0]  g_ram_dw  ;   // pce_sdram_ctrl ram_dout_w[7:0]
+reg [7:0]  g_linedat ;   // loader.line_data[7:0]
+reg [7:0]  g_linetag ;   // loader.line_tag[7:0]
+reg [3:0]  g_roma    ;   // o_rom_a[5:2] (the tag bits)
+reg        g_lvalid  ;   // loader.line_valid
+reg        g_fetching;   // loader.fetching
+reg        g_lhit    ;   // loader.line_hit
+reg [2:0]  g_cstate  ;
+reg [3:0]  g_sdst    ;
+reg [2:0]  g_ldst    ;
+reg        g_p2ack   ;
+reg        g_rom_rdy ;
+reg        g_ram_req ;
+reg        g_ram_busy;
 always @(posedge clk_sys) begin
     g_ram_dw   <= ram_dout_w[7:0];
     g_linedat  <= loader.line_data[7:0];
@@ -2096,5 +2097,15 @@ always @(posedge clk_sys) begin
     g_ram_req  <= ram_req;
     g_ram_busy <= ram_busy;
 end
+
+// **GAO KEEP without a fast LED.** gowinsynthesis honours neither syn_keep form
+// here; the only thing that keeps a tap alive is real fanout. So XOR every g_*
+// into `gao_keep` and fold it into the heartbeat increment -- the heartbeat pin
+// still toggles at ~1.3 Hz (it just occasionally counts by 2), nothing new
+// switches fast, and every tap now feeds a real register.
+always @(posedge clk_sys)
+    gao_keep <= ^{ g_ram_dw, g_linedat, g_linetag, g_roma, g_lvalid, g_fetching,
+                   g_lhit, g_cstate, g_sdst, g_ldst, g_p2ack, g_rom_rdy,
+                   g_ram_req, g_ram_busy };
 
 endmodule
