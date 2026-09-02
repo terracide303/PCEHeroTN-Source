@@ -1512,7 +1512,7 @@ assign led[4] = ~1'b0;            // his LED 2: OFF
 // always means TRUE -- and this line, written before that rule, is exactly what
 // it was written about. Now inverted like every other lamp: **LIT = still
 // loading.**
-assign led[5] = ~above8k_seen;    // his LED 1: CPU fetched ROM >= 8 KB -- ran the TAM bank-mapping = executing real code. Self-checked positive. ONLY diag lamp.
+assign led[5] = ~core_ran;        // his LED 1: reset_n released at least once. Trivial self-check; real signal is via GAO.
 // LOOPED: lit only if the loader ever restarted after the first load.
 //
 // This was reloads[0], which TOGGLES per reload -- so "loaded once" and
@@ -2052,5 +2052,34 @@ end
 
 
 
+
+// ---------------------------------------------------------------------------
+// GAO TAPS -- registered copies of the ROM read path, captured through JTAG
+// (no pin route, no Fmax cost -- the build instance confirmed GAO is free on
+// timing). Trigger the AoCore on g_rom_a == 16'h1FFE.
+reg  [15:0] g_rom_a    = 0;
+reg  [7:0]  g_rom_do   = 0;
+reg  [2:0]  g_cstate   = 0;
+reg         g_rom_rd   = 0;
+reg         g_rom_rdy  = 0;
+reg         g_rom_hit  = 0;
+reg         g_ram_req  = 0;
+reg         g_ram_busy = 0;
+reg         g_loading  = 0;
+reg         g_reset_n  = 0;
+reg         g_core_ran = 0;
+always @(posedge clk_sys) begin
+    g_rom_a    <= o_rom_a[15:0];
+    g_rom_do   <= rom_do;
+    g_cstate   <= mem_cstate;
+    g_rom_rd   <= o_rom_rd;
+    g_rom_rdy  <= rom_rdy;
+    g_rom_hit  <= rom_hit;
+    g_ram_req  <= ram_req;
+    g_ram_busy <= ram_busy;
+    g_loading  <= loading;
+    g_reset_n  <= reset_n;
+    g_core_ran <= core_ran;
+end
 
 endmodule

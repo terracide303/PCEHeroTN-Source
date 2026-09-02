@@ -1,0 +1,122 @@
+# PCEHeroTN - THE REAL BUILD. The PC Engine on NanoMig's SDRAM controller.
+#
+# build_rom.tcl is the reference and is NOT touched by this. That build boots
+# the game on about half of power-ups and is the only configuration that has
+# ever put a picture on screen; it stays the baseline until this one beats it.
+#
+# Differences from build_rom.tcl: pcehero_nano_top.v instead of
+# pcehero_rom_top.v, and pce_sdram_ctrl.v + source/nanomig/sdram.sv instead of
+# memory_ctrl.v. pce_slots.v is still built -- its phases now only recover the
+# dot edge, and nothing is keyed to a phase corner.
+#
+# The ROM must be in flash first, same as build_rom:
+#   openFPGALoader -b tangnano20k --external-flash -o 0x400000 game.pce
+#
+# WHAT TO EXPECT. The two halves fail independently.
+#
+#   The CPU half is forgiving -- ROM_RDY stalls the HuC6280 -- so expect MAX_AR
+#   to reach $13 (full VDC init), and expect it on EVERY boot rather than half.
+#   That is the result this whole exercise is for.
+#
+#   The VDC half cannot be stalled and is the fussy one. A wrong or absent
+#   picture WITH a healthy MAX_AR is a pass for the memory work and a tuning job
+#   for the video slot, not a failure of this build.
+#
+# Report Fmax before flashing, as always. Baseline: build_rom.tcl at clk_sys
+# 45.307 MHz, clk_ram 173.693 MHz. The sdtest builds put NanoMig's controller
+# alone at clk_ram 152-181 MHz, so there is room, but this is the first build
+# where it shares the chip with the whole core.
+#
+#
+# The 1.2 build with VRAM actually connected, through MSXHeroTN's SDRAM
+# controller (rtl/memory_ctrl.v, 16-bit writes) and rtl/pce_slots.v generating
+# the four-phase memory cycle it keys off.
+#
+# The SDRAM needs no pin constraints: the GW2AR has it in-package and Gowin
+# infers the connection from the O_sdram_*/IO_sdram_dq port names. Same as
+# MSXHeroTN, whose .cst has no SDRAM entries either.
+#
+# The ROM must be written to flash first:
+#   openFPGALoader -b tangnano20k --external-flash -o 0x400000 game.pce
+#
+# This is the build where a blank screen stops being expected. The CPU finally
+# has real code, so it should program the VDC and draw something.
+#
+# Phase 0's build.tcl keeps VRAM in block RAM and is the baseline: it proves
+# the core fits and closes timing. Keep it working. This one moves VRAM out,
+# which is what makes room for video, the OSD, the SD path and the ROM loader.
+#
+# Tree: MiST's VDC and top (they have RAM_RD and external-RAM support) with
+# MiSTer's CPU and PSG, already ported and fixed. See rtl/pce_top_extram.vhd.
+#
+# There will be a second, separate CD-ROM core -- see docs/PLAN.md. The two
+# cannot be combined: CD needs 64 KB of ADPCM RAM and this build already uses
+# 93% of the chip's block RAM.
+#
+# Featureless on purpose: no video, no sound, no ROM. It exists to answer
+# whether the PC Engine core fits the GW2AR-18 and closes timing at 43.2 MHz.
+#
+# The CD files, mb128, arcade, cheats and the Altera dpram/sdram are all
+# deliberately absent -- see docs/PORTING.md. rtl/ overrides source/mister/
+# where both have a file: dpram.vhd and pce_top.vhd are ours.
+
+set_device GW2AR-LV18QN88C8/I7 -device_version C
+
+# --- ours -------------------------------------------------------------------
+add_file rtl/pcehero_nano_top.v
+add_file rtl/rom_loader.v
+add_file rtl/flash_reader.v
+add_file rtl/pce_video.v
+add_file rtl/pce_slots.v
+add_file rtl/pce_sdram_ctrl.v
+add_file source/nanomig/sdram.sv   ;# GPLv3, unmodified -- see source/nanomig/README.md
+add_file rtl/clocks.v
+add_file rtl/init_pkg.vhd  ;# generated -- tools/hex2vhdl.py
+add_file rtl/dpram.vhd
+add_file rtl/dprom.vhd     ;# read-only, for the 24-bit volume table
+add_file rtl/pce_top_extram.vhd
+add_file rtl/huc6270.vhd   ;# overrides source/mister -- Gowin case-expression fix
+add_file rtl/psg.vhd       ;# overrides source/mister -- LFO xor width
+add_file rtl/cd_stub_mist.vhd ;# MiST interface -- NOT rtl/cd_stub.vhd, see its header
+
+# --- the PC Engine, vendor-neutral VHDL from MiSTer -------------------------
+add_file source/mist/huc6260.vhd
+add_file source/mist/huc6202.vhd
+add_file source/mister/CEGen.vhd
+add_file source/mister/HUC6280/HUC6280.vhd
+add_file source/mister/HUC6280/HUC6280_PKG.vhd
+add_file source/mister/HUC6280/HUC6280_CPU.vhd
+add_file source/mister/HUC6280/HUC6280_ALU.vhd
+add_file source/mister/HUC6280/HUC6280_AG.vhd
+add_file source/mister/HUC6280/AddSubBCD.vhd
+add_file source/mister/HUC6280/HUC6280_MC.vhd
+
+add_file pcehero_nano.cst
+add_file pcehero.sdc
+
+# hdl-util/hdmi, and the -verilog_std these .sv files need. Both learned from
+# build_hdmi_test.tcl -- without the std they parse as Verilog-2001 and every
+# `logic` is a syntax error.
+add_file source/hdmi/hdmi.sv
+add_file source/hdmi/serializer.sv
+add_file source/hdmi/tmds_channel.sv
+add_file source/hdmi/packet_assembler.sv
+add_file source/hdmi/packet_picker.sv
+add_file source/hdmi/audio_clock_regeneration_packet.sv
+add_file source/hdmi/audio_info_frame.sv
+add_file source/hdmi/audio_sample_packet.sv
+add_file source/hdmi/auxiliary_video_information_info_frame.sv
+add_file source/hdmi/source_product_description_info_frame.sv
+
+set_option -verilog_std sysv2017
+set_option -synthesis_tool gowinsynthesis
+add_file pcehero_nano.gao
+set_option -output_base_name pcehero_nano_gao
+set_option -top_module pcehero_nano_top
+set_option -use_mspi_as_gpio 1
+set_option -use_sspi_as_gpio 1
+set_option -use_ready_as_gpio 1
+set_option -use_done_as_gpio 1
+set_option -rw_check_on_ram 1
+
+run all

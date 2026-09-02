@@ -1,0 +1,103 @@
+<?xml version="1" encoding="UTF-8"?>
+<GAO_CONFIG>
+    <Version>3.0</Version>
+    <Mode>Standard</Mode>
+    <AoCore index="0" sample_clock="clk_sys" trig_type="0" storage_depth="1024" window_num="1" capture_amount="1024" implementation="0" trigger_pos="50" module_name="pcehero_nano_top" force_trigger_by_falling_edge="false" capture_init_data_enabled="false">
+        <SignalList>
+            <Signal capture_enable="true">g_rom_a[15]</Signal>
+            <Signal capture_enable="true">g_rom_a[14]</Signal>
+            <Signal capture_enable="true">g_rom_a[13]</Signal>
+            <Signal capture_enable="true">g_rom_a[12]</Signal>
+            <Signal capture_enable="true">g_rom_a[11]</Signal>
+            <Signal capture_enable="true">g_rom_a[10]</Signal>
+            <Signal capture_enable="true">g_rom_a[9]</Signal>
+            <Signal capture_enable="true">g_rom_a[8]</Signal>
+            <Signal capture_enable="true">g_rom_a[7]</Signal>
+            <Signal capture_enable="true">g_rom_a[6]</Signal>
+            <Signal capture_enable="true">g_rom_a[5]</Signal>
+            <Signal capture_enable="true">g_rom_a[4]</Signal>
+            <Signal capture_enable="true">g_rom_a[3]</Signal>
+            <Signal capture_enable="true">g_rom_a[2]</Signal>
+            <Signal capture_enable="true">g_rom_a[1]</Signal>
+            <Signal capture_enable="true">g_rom_a[0]</Signal>
+            <Signal capture_enable="true">g_rom_do[7]</Signal>
+            <Signal capture_enable="true">g_rom_do[6]</Signal>
+            <Signal capture_enable="true">g_rom_do[5]</Signal>
+            <Signal capture_enable="true">g_rom_do[4]</Signal>
+            <Signal capture_enable="true">g_rom_do[3]</Signal>
+            <Signal capture_enable="true">g_rom_do[2]</Signal>
+            <Signal capture_enable="true">g_rom_do[1]</Signal>
+            <Signal capture_enable="true">g_rom_do[0]</Signal>
+            <Signal capture_enable="true">g_cstate[2]</Signal>
+            <Signal capture_enable="true">g_cstate[1]</Signal>
+            <Signal capture_enable="true">g_cstate[0]</Signal>
+            <Signal capture_enable="true">g_rom_rd</Signal>
+            <Signal capture_enable="true">g_rom_rdy</Signal>
+            <Signal capture_enable="true">g_rom_hit</Signal>
+            <Signal capture_enable="true">g_ram_req</Signal>
+            <Signal capture_enable="true">g_ram_busy</Signal>
+            <Signal capture_enable="true">g_loading</Signal>
+            <Signal capture_enable="true">g_reset_n</Signal>
+            <Signal capture_enable="true">g_core_ran</Signal>
+        </SignalList>
+        <Triggers>
+            <Trigger index="0">
+                <SignalList>
+                    <Signal>g_rom_a[15]</Signal>
+                    <Signal>g_rom_a[14]</Signal>
+                    <Signal>g_rom_a[13]</Signal>
+                    <Signal>g_rom_a[12]</Signal>
+                    <Signal>g_rom_a[11]</Signal>
+                    <Signal>g_rom_a[10]</Signal>
+                    <Signal>g_rom_a[9]</Signal>
+                    <Signal>g_rom_a[8]</Signal>
+                    <Signal>g_rom_a[7]</Signal>
+                    <Signal>g_rom_a[6]</Signal>
+                    <Signal>g_rom_a[5]</Signal>
+                    <Signal>g_rom_a[4]</Signal>
+                    <Signal>g_rom_a[3]</Signal>
+                    <Signal>g_rom_a[2]</Signal>
+                    <Signal>g_rom_a[1]</Signal>
+                    <Signal>g_rom_a[0]</Signal>
+                </SignalList>
+            </Trigger>
+            <Trigger index="1"/>
+            <Trigger index="2"/>
+            <Trigger index="3"/>
+            <Trigger index="4"/>
+            <Trigger index="5"/>
+            <Trigger index="6"/>
+            <Trigger index="7"/>
+            <Trigger index="8"/>
+            <Trigger index="9"/>
+            <Trigger index="10"/>
+            <Trigger index="11"/>
+            <Trigger index="12"/>
+            <Trigger index="13"/>
+            <Trigger index="14"/>
+            <Trigger index="15"/>
+        </Triggers>
+        <MatchUnits>
+            <MatchUnit index="0" enabled="1" match_type="0" counter_enable="0" counter_width="2" counter="2" countinuous="0" func="0" value0="0001111111111110" value1="" trigger="0"/>
+            <MatchUnit index="1" enabled="0" match_type="0" counter_enable="0" counter_width="2" counter="2" countinuous="0" func="0" value0="" value1=""/>
+            <MatchUnit index="2" enabled="0" match_type="0" counter_enable="0" counter_width="2" counter="2" countinuous="0" func="0" value0="" value1=""/>
+            <MatchUnit index="3" enabled="0" match_type="0" counter_enable="0" counter_width="2" counter="2" countinuous="0" func="0" value0="" value1=""/>
+            <MatchUnit index="4" enabled="0" match_type="0" counter_enable="0" counter_width="2" counter="2" countinuous="0" func="0" value0="" value1=""/>
+            <MatchUnit index="5" enabled="0" match_type="0" counter_enable="0" counter_width="2" counter="2" countinuous="0" func="0" value0="" value1=""/>
+            <MatchUnit index="6" enabled="0" match_type="0" counter_enable="0" counter_width="2" counter="2" countinuous="0" func="0" value0="" value1=""/>
+            <MatchUnit index="7" enabled="0" match_type="0" counter_enable="0" counter_width="2" counter="2" countinuous="0" func="0" value0="" value1=""/>
+            <MatchUnit index="8" enabled="0" match_type="0" counter_enable="0" counter_width="2" counter="2" countinuous="0" func="0" value0="" value1=""/>
+            <MatchUnit index="9" enabled="0" match_type="0" counter_enable="0" counter_width="2" counter="2" countinuous="0" func="0" value0="" value1=""/>
+            <MatchUnit index="10" enabled="0" match_type="0" counter_enable="0" counter_width="2" counter="2" countinuous="0" func="0" value0="" value1=""/>
+            <MatchUnit index="11" enabled="0" match_type="0" counter_enable="0" counter_width="2" counter="2" countinuous="0" func="0" value0="" value1=""/>
+            <MatchUnit index="12" enabled="0" match_type="0" counter_enable="0" counter_width="2" counter="2" countinuous="0" func="0" value0="" value1=""/>
+            <MatchUnit index="13" enabled="0" match_type="0" counter_enable="0" counter_width="2" counter="2" countinuous="0" func="0" value0="" value1=""/>
+            <MatchUnit index="14" enabled="0" match_type="0" counter_enable="0" counter_width="2" counter="2" countinuous="0" func="0" value0="" value1=""/>
+            <MatchUnit index="15" enabled="0" match_type="0" counter_enable="0" counter_width="2" counter="2" countinuous="0" func="0" value0="" value1=""/>
+        </MatchUnits>
+        <Expressions type="Static">
+            <Expression>M0</Expression>
+        </Expressions>
+    </AoCore>
+    <GAO_ID>0000111101100110</GAO_ID>
+</GAO_CONFIG>
