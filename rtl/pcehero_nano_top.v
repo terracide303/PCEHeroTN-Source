@@ -2109,61 +2109,77 @@ end
 //       vector fetch ($001FFE -> $27,$E1) and the reset routine at $E127.
 //       Read: {g_romahi,g_roma,g_romalo}, g_romdo, g_rom_rdy, g_lhit, g_ldst,
 //       g_cstate.
-//   4b  trigger = reset_n high + long delay, OR rising edge of g_vbl.
+//   4b  trigger = reset_n high + long delay, OR a toggle of g_vblcnt[0].
 //       Says whether the tail loop is the documented vsync_wait or a hang, and
 //       whether the CPU ever writes VRAM.
-//       Read: {g_romahi,g_roma,g_romalo}, g_vbl, g_vs, g_ivec, g_vramwe,
+//       Read: {g_romahi,g_roma,g_romalo}, g_vblcnt, g_vs, g_ivec, g_vramwecnt,
 //       g_forceirq, g_romdo.
 //
-// FIRST-ROUND-4-BUILD FINDING (build instance, PA2091): the VDC/IRQ taps I
-// first tried -- o_vdc_irq_n, o_irq_vbl, o_vdc_wr, o_vdc_wr_a -- have ZERO
-// drivers in this tree. They are declared wires (line ~293) left behind when
-// the huc6270/pce_top_extram diagnostic ports were removed 2026-09-01; the
-// sticky instruments that read them (vdc_written, irq1_low_seen, vdc_irq_seen,
-// irq_vbl_s, vce_written) have been reading a constant 0 ever since. So every
-// LED-era "the VDC never wrote a register / the IRQ was never seen" reading is
-// void for a SECOND reason, independent of the LED trap: it measured a dead
-// wire. Re-adding ports inside the borrowed VDC is the anti-pattern
-// (Workshop REALIGN "instrument at the boundary"), so round 4 taps only
-// signals that ARE wired at the pce_top boundary:
-//   g_vbl/g_vs   = o_video_vbl / o_video_vs -- the VDC's real vblank/vsync,
-//                  what a vsync_wait loop ultimately keys off via its handler
-//   g_vramwe     = o_vram0_we -- the CPU/VDC actually writing VRAM (proof the
-//                  boot reached the draw code)
-//   g_forceirq   = force_irq  -- the boot-time forced-IRQ window (line ~1842).
-//                  Splits "CPU left the loop on its own" from "left it only
-//                  because we forced IRQ1". THE confound, now visible.
-//   g_ivec       = the $001FF8/9 IRQ1-vector fetch (survived round 4a synth)
-// Gap, acknowledged: no clean boundary signal for a VDC *register* write. If
-// 4b shows the CPU escaping and g_vramwe pulsing, register writes happened by
-// construction (no MAWR, no VRAM upload). If it shows the CPU stuck, register
-// granularity is not needed yet.
+// TWO PA2091s FROM THE FIRST TWO ROUND-4 BUILDS (build instance):
 //
-// g_roma is NOT duplicated here: round 3's g_roma already captures o_rom_a[5:2]
-// from this same clock, and a second reg off the same source deduped ->
-// PA2091. So round 4 adds only the bits round 3 lacks: g_romahi = [15:6],
-// g_romalo = [1:0]. Full address = {g_romahi, g_roma, g_romalo}.
-reg [9:0]  g_romahi ;   // o_rom_a[15:6]
-reg [1:0]  g_romalo ;   // o_rom_a[1:0]
-reg [7:0]  g_romdo  ;   // rom_do -- the byte delivered to the CPU
-reg        g_vbl    ;   // o_video_vbl -- VDC vertical blank (wired, real)
-reg        g_vs     ;   // o_video_vs  -- VDC vsync pulse
-reg        g_vramwe ;   // o_vram0_we  -- VRAM write strobe
-reg        g_forceirq;  // force_irq   -- boot-time forced-IRQ1 window
-reg        g_ivec   ;   // CPU fetched the IRQ1 vector ($001FF8/9) -- IRQ taken
-reg        g_resetn ;
-reg        g_loading;
+// (a) o_vdc_irq_n, o_irq_vbl, o_vdc_wr, o_vdc_wr_a have ZERO drivers in this
+//     tree -- declared wires (line ~293) left behind when the huc6270 /
+//     pce_top_extram diagnostic ports were removed 2026-09-01. The sticky
+//     instruments reading them (vdc_written, irq1_low_seen, vdc_irq_seen,
+//     irq_vbl_s, vce_written) have been latching constant 0 since. So every
+//     LED-era "VDC never wrote / IRQ never seen" reading is void for a SECOND
+//     reason, independent of the LED trap: it measured a dead wire.
+//
+// (b) A NEW reg that does `X <= <expr>` on clk_sys deduplicates against ANY
+//     existing same-clock reg with the identical expression -- g_vbl vs
+//     svbl_d, g_vramwe vs vram_we_r -- and GAO then cannot find the merged
+//     name. Happens even when the other reg is dead code.
+//
+// So round 4 taps only signals wired at the pce_top boundary (no re-adding
+// ports inside the borrowed VDC -- Workshop REALIGN "instrument at the
+// boundary"), and does not copy any raw signal another reg copies -- it
+// COUNTS (Workshop rule 1: measure activity, not values):
+//   g_vblcnt    = += o_video_vbl each cycle. Advances in bursts if the VDC's
+//                 vblank is toggling; flat if it is dead.
+//   g_vramwecnt = += o_vram0_we. Climbing == the CPU is drawing.
+//   g_vs        = o_video_vs (vsync -- no other same-clock copy of it).
+//   g_forceirq  = force_irq (line ~1842). Splits "CPU left the loop on its
+//                 own" from "left it only because we forced IRQ1".
+//   g_ivec      = the $001FF8/9 IRQ1-vector fetch (survived round 4a synth).
+// Gap, acknowledged: no clean boundary signal for a VDC *register* write. If
+// 4b shows the CPU escaping and g_vramwecnt climbing, register writes happened
+// by construction (no MAWR, no VRAM upload).
+//
+// g_roma is NOT duplicated here either: round 3's g_roma already captures
+// o_rom_a[5:2] from this clock. Round 4 adds only the missing bits --
+// g_romahi = [15:6], g_romalo = [1:0]. Full address = {g_romahi,g_roma,g_romalo}.
+// SECOND round-4 build (PA2091 on g_vbl, g_vramwe): a NEW reg that captures
+// `X <= <expr>` on clk_sys deduplicates against ANY existing same-clock reg
+// with the identical expression -- svbl_d <= o_video_vbl (line ~889),
+// vram_we_r <= o_vram0_we (line ~532) -- even when that existing reg is itself
+// dead (all LEDs are ~1'b0), because the merge happens at netlist level. So
+// round 4 does not copy a raw signal that anything else copies: it counts.
+// A counter's value is not bit-identical to a level, and a count is the better
+// instrument anyway (Workshop rule 1: measure activity, not values):
+//   g_vblcnt    -- clk_sys cycles o_video_vbl has been high. Advances in
+//                  bursts if the VDC's vblank is toggling; flat if it is dead.
+//   g_vramwecnt -- VRAM write strobes seen. Climbing == the CPU is drawing.
+reg [9:0]  g_romahi   ;  // o_rom_a[15:6]
+reg [1:0]  g_romalo   ;  // o_rom_a[1:0]
+reg [7:0]  g_romdo    ;  // rom_do -- the byte delivered to the CPU
+reg [3:0]  g_vblcnt   ;  // += o_video_vbl each cycle -- VDC vblank activity
+reg        g_vs       ;  // o_video_vs  -- VDC vsync pulse (no other copy)
+reg [7:0]  g_vramwecnt;  // += o_vram0_we -- VRAM writes = the CPU drawing
+reg        g_forceirq  ;  // force_irq   -- boot-time forced-IRQ1 window
+reg        g_ivec     ;  // CPU fetched the IRQ1 vector ($001FF8/9) -- IRQ taken
+reg        g_resetn   ;
+reg        g_loading  ;
 always @(posedge clk_sys) begin
-    g_romahi   <= o_rom_a[15:6];
-    g_romalo   <= o_rom_a[1:0];
-    g_romdo    <= rom_do;
-    g_vbl      <= o_video_vbl;
-    g_vs       <= o_video_vs;
-    g_vramwe   <= o_vram0_we;
-    g_forceirq <= force_irq;
-    g_ivec     <= o_rom_rd && (o_rom_a == 22'h001FF8 || o_rom_a == 22'h001FF9);
-    g_resetn   <= reset_n;
-    g_loading  <= loading;
+    g_romahi    <= o_rom_a[15:6];
+    g_romalo    <= o_rom_a[1:0];
+    g_romdo     <= rom_do;
+    g_vblcnt    <= g_vblcnt    + {3'd0, o_video_vbl};
+    g_vs        <= o_video_vs;
+    g_vramwecnt <= g_vramwecnt + {7'd0, o_vram0_we};
+    g_forceirq  <= force_irq;
+    g_ivec      <= o_rom_rd && (o_rom_a == 22'h001FF8 || o_rom_a == 22'h001FF9);
+    g_resetn    <= reset_n;
+    g_loading   <= loading;
 end
 
 // **GAO KEEP without a fast LED.** gowinsynthesis honours neither syn_keep form
@@ -2175,7 +2191,7 @@ always @(posedge clk_sys)
     gao_keep <= ^{ g_ram_dw, g_linedat, g_linetag, g_roma, g_lvalid, g_fetching,
                    g_lhit, g_cstate, g_sdst, g_ldst, g_p2ack, g_rom_rdy,
                    g_ram_req, g_ram_busy,
-                   g_romahi, g_romalo, g_romdo, g_vbl, g_vs, g_vramwe,
+                   g_romahi, g_romalo, g_romdo, g_vblcnt, g_vs, g_vramwecnt,
                    g_forceirq, g_ivec, g_resetn, g_loading };
 
 endmodule

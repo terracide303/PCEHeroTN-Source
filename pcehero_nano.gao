@@ -69,9 +69,19 @@
             <Signal capture_enable="true">g_romdo[2]</Signal>
             <Signal capture_enable="true">g_romdo[1]</Signal>
             <Signal capture_enable="true">g_romdo[0]</Signal>
-            <Signal capture_enable="true">g_vbl</Signal>
+            <Signal capture_enable="true">g_vblcnt[3]</Signal>
+            <Signal capture_enable="true">g_vblcnt[2]</Signal>
+            <Signal capture_enable="true">g_vblcnt[1]</Signal>
+            <Signal capture_enable="true">g_vblcnt[0]</Signal>
             <Signal capture_enable="true">g_vs</Signal>
-            <Signal capture_enable="true">g_vramwe</Signal>
+            <Signal capture_enable="true">g_vramwecnt[7]</Signal>
+            <Signal capture_enable="true">g_vramwecnt[6]</Signal>
+            <Signal capture_enable="true">g_vramwecnt[5]</Signal>
+            <Signal capture_enable="true">g_vramwecnt[4]</Signal>
+            <Signal capture_enable="true">g_vramwecnt[3]</Signal>
+            <Signal capture_enable="true">g_vramwecnt[2]</Signal>
+            <Signal capture_enable="true">g_vramwecnt[1]</Signal>
+            <Signal capture_enable="true">g_vramwecnt[0]</Signal>
             <Signal capture_enable="true">g_forceirq</Signal>
             <Signal capture_enable="true">g_ivec</Signal>
             <Signal capture_enable="true">g_resetn</Signal>
@@ -90,7 +100,7 @@
             </Trigger>
             <Trigger index="2">
                 <SignalList>
-                    <Signal>g_vbl</Signal>
+                    <Signal>g_vblcnt[0]</Signal>
                 </SignalList>
             </Trigger>
             <Trigger index="3"/>
