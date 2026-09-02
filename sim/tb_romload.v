@@ -101,12 +101,26 @@ module tb_romload;
     // The VDC is held in reset while the ROM loads, so this stays quiet during
     // the copy and hammers during the read-back, which is exactly when
     // reset_vec_ok is evaluated on hardware.
+    //
+    // **VDC model (Workshop BENCH.md #1 -- drive the variable under test the way
+    // hardware does).**  `huc6270.vhd` asserts `RAM_RD` as the DEFAULT of its
+    // slot decoder and drives its address COMBINATIONALLY for one dot period;
+    // `pce_sdram_ctrl` captures the request at the dot (`sync`) edge. So the
+    // request is DOT-cadenced, not clk_sys-cadenced. Default here is dot-cadenced;
+    // compile with -D VDC_OLD to get the previous clk_sys-cadenced model for a
+    // side-by-side diff.
     reg         vdc_rd   = 0;
     reg  [16:0] vdc_addr = 0;
+`ifdef VDC_OLD
     always @(posedge clk_sys) if (!loading) begin
         vdc_rd   <= 1'b1;
         vdc_addr <= vdc_addr + 17'd1;
     end
+`else
+    always @(posedge clk_sys) if (!loading) vdc_rd <= 1'b1;
+    always @(posedge clk_ram) if (!loading && (dot % DOT_CLKRAM == 0))
+        vdc_addr <= vdc_addr + 17'd1;
+`endif
 
     wire sdram_clk, sdram_cke, sdram_cs_n, sdram_cas_n, sdram_ras_n, sdram_wen_n;
     wire [10:0] sdram_addr; wire [1:0] sdram_ba; wire [3:0] sdram_dqm;
@@ -211,9 +225,19 @@ module tb_romload;
         end
         $display("PASS  copy finished after %0d cycles", i);
 
-        // read every byte back through the CPU port
+        // read back through the CPU port.
+        // Default: sequential -- 3 of every 4 fetches are line-cache HITS.
+        // -D STRIDE4: read only every 4th byte, so EVERY fetch is a cache MISS
+        //   -> a back-to-back stream of ram_req into pce_sdram_ctrl's arbiter,
+        //   which is closer to the HuC6280 at reset (dummy cycle, then the
+        //   vector at $001FFE, then $E127 -- all in different lines). The GAO
+        //   capture shows the loader parked in S_FETCH on the first miss.
         bad = 0; shown = 0;
+`ifdef STRIDE4
+        for (i = 0; i < SIZE; i = i + 4) begin
+`else
         for (i = 0; i < SIZE; i = i + 1) begin
+`endif
             @(posedge clk_sys);
             rom_a  <= i[21:0];
             rom_rd <= 1'b1;
