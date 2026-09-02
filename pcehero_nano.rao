@@ -2,53 +2,59 @@
 <GAO_CONFIG>
     <Version>3.0</Version>
     <Mode>Standard</Mode>
-    <AoCore index="0" sample_clock="clk_sys" trig_type="0" storage_depth="1024" window_num="1" capture_amount="1024" implementation="0" trigger_pos="50" module_name="pcehero_nano_top" force_trigger_by_falling_edge="false" capture_init_data_enabled="false">
+    <AoCore index="0" sample_clock="clk_sys" trig_type="0" storage_depth="1024" window_num="1" capture_amount="1024" implementation="0" trigger_pos="5" module_name="pcehero_nano_top" force_trigger_by_falling_edge="false" capture_init_data_enabled="false">
         <SignalList>
-            <Signal capture_enable="true">g_ram_dw[7]</Signal>
-            <Signal capture_enable="true">g_ram_dw[6]</Signal>
-            <Signal capture_enable="true">g_ram_dw[5]</Signal>
-            <Signal capture_enable="true">g_ram_dw[4]</Signal>
-            <Signal capture_enable="true">g_ram_dw[3]</Signal>
-            <Signal capture_enable="true">g_ram_dw[2]</Signal>
-            <Signal capture_enable="true">g_ram_dw[1]</Signal>
-            <Signal capture_enable="true">g_ram_dw[0]</Signal>
-            <Signal capture_enable="true">g_linedat[7]</Signal>
-            <Signal capture_enable="true">g_linedat[6]</Signal>
-            <Signal capture_enable="true">g_linedat[5]</Signal>
-            <Signal capture_enable="true">g_linedat[4]</Signal>
-            <Signal capture_enable="true">g_linedat[3]</Signal>
-            <Signal capture_enable="true">g_linedat[2]</Signal>
-            <Signal capture_enable="true">g_linedat[1]</Signal>
-            <Signal capture_enable="true">g_linedat[0]</Signal>
-            <Signal capture_enable="true">g_linetag[7]</Signal>
-            <Signal capture_enable="true">g_linetag[6]</Signal>
-            <Signal capture_enable="true">g_linetag[5]</Signal>
-            <Signal capture_enable="true">g_linetag[4]</Signal>
-            <Signal capture_enable="true">g_linetag[3]</Signal>
-            <Signal capture_enable="true">g_linetag[2]</Signal>
-            <Signal capture_enable="true">g_linetag[1]</Signal>
-            <Signal capture_enable="true">g_linetag[0]</Signal>
-            <Signal capture_enable="true">g_roma[3]</Signal>
-            <Signal capture_enable="true">g_roma[2]</Signal>
-            <Signal capture_enable="true">g_roma[1]</Signal>
-            <Signal capture_enable="true">g_roma[0]</Signal>
-            <Signal capture_enable="true">g_lvalid</Signal>
-            <Signal capture_enable="true">g_fetching</Signal>
-            <Signal capture_enable="true">g_lhit</Signal>
-            <Signal capture_enable="true">g_cstate[2]</Signal>
-            <Signal capture_enable="true">g_cstate[1]</Signal>
-            <Signal capture_enable="true">g_cstate[0]</Signal>
-            <Signal capture_enable="true">g_sdst[3]</Signal>
-            <Signal capture_enable="true">g_sdst[2]</Signal>
-            <Signal capture_enable="true">g_sdst[1]</Signal>
-            <Signal capture_enable="true">g_sdst[0]</Signal>
+            <Signal capture_enable="true">g5_memrdycnt[7]</Signal>
+            <Signal capture_enable="true">g5_memrdycnt[6]</Signal>
+            <Signal capture_enable="true">g5_memrdycnt[5]</Signal>
+            <Signal capture_enable="true">g5_memrdycnt[4]</Signal>
+            <Signal capture_enable="true">g5_memrdycnt[3]</Signal>
+            <Signal capture_enable="true">g5_memrdycnt[2]</Signal>
+            <Signal capture_enable="true">g5_memrdycnt[1]</Signal>
+            <Signal capture_enable="true">g5_memrdycnt[0]</Signal>
+            <Signal capture_enable="true">g5_ramreqcnt[7]</Signal>
+            <Signal capture_enable="true">g5_ramreqcnt[6]</Signal>
+            <Signal capture_enable="true">g5_ramreqcnt[5]</Signal>
+            <Signal capture_enable="true">g5_ramreqcnt[4]</Signal>
+            <Signal capture_enable="true">g5_ramreqcnt[3]</Signal>
+            <Signal capture_enable="true">g5_ramreqcnt[2]</Signal>
+            <Signal capture_enable="true">g5_ramreqcnt[1]</Signal>
+            <Signal capture_enable="true">g5_ramreqcnt[0]</Signal>
+            <Signal capture_enable="true">g5_romrdcnt[7]</Signal>
+            <Signal capture_enable="true">g5_romrdcnt[6]</Signal>
+            <Signal capture_enable="true">g5_romrdcnt[5]</Signal>
+            <Signal capture_enable="true">g5_romrdcnt[4]</Signal>
+            <Signal capture_enable="true">g5_romrdcnt[3]</Signal>
+            <Signal capture_enable="true">g5_romrdcnt[2]</Signal>
+            <Signal capture_enable="true">g5_romrdcnt[1]</Signal>
+            <Signal capture_enable="true">g5_romrdcnt[0]</Signal>
+            <Signal capture_enable="true">g5_synccnt[7]</Signal>
+            <Signal capture_enable="true">g5_synccnt[6]</Signal>
+            <Signal capture_enable="true">g5_synccnt[5]</Signal>
+            <Signal capture_enable="true">g5_synccnt[4]</Signal>
+            <Signal capture_enable="true">g5_synccnt[3]</Signal>
+            <Signal capture_enable="true">g5_synccnt[2]</Signal>
+            <Signal capture_enable="true">g5_synccnt[1]</Signal>
+            <Signal capture_enable="true">g5_synccnt[0]</Signal>
+            <Signal capture_enable="true">g5_vclrcnt[7]</Signal>
+            <Signal capture_enable="true">g5_vclrcnt[6]</Signal>
+            <Signal capture_enable="true">g5_vclrcnt[5]</Signal>
+            <Signal capture_enable="true">g5_vclrcnt[4]</Signal>
+            <Signal capture_enable="true">g5_vclrcnt[3]</Signal>
+            <Signal capture_enable="true">g5_vclrcnt[2]</Signal>
+            <Signal capture_enable="true">g5_vclrcnt[1]</Signal>
+            <Signal capture_enable="true">g5_vclrcnt[0]</Signal>
+            <Signal capture_enable="true">g5_srun</Signal>
+            <Signal capture_enable="true">g5_sfetch</Signal>
+            <Signal capture_enable="true">g5_sfetchd</Signal>
+            <Signal capture_enable="true">g5_cidle</Signal>
+            <Signal capture_enable="true">g5_crd1</Signal>
+            <Signal capture_enable="true">g5_yield</Signal>
+            <Signal capture_enable="true">g5_cpupend</Signal>
+            <Signal capture_enable="true">g5_chcs</Signal>
             <Signal capture_enable="true">g_ldst[2]</Signal>
             <Signal capture_enable="true">g_ldst[1]</Signal>
             <Signal capture_enable="true">g_ldst[0]</Signal>
-            <Signal capture_enable="true">g_p2ack</Signal>
-            <Signal capture_enable="true">g_rom_rdy</Signal>
-            <Signal capture_enable="true">g_ram_req</Signal>
-            <Signal capture_enable="true">g_ram_busy</Signal>
             <Signal capture_enable="true">g_romahi[9]</Signal>
             <Signal capture_enable="true">g_romahi[8]</Signal>
             <Signal capture_enable="true">g_romahi[7]</Signal>
@@ -59,48 +65,23 @@
             <Signal capture_enable="true">g_romahi[2]</Signal>
             <Signal capture_enable="true">g_romahi[1]</Signal>
             <Signal capture_enable="true">g_romahi[0]</Signal>
-            <Signal capture_enable="true">g_romalo[1]</Signal>
-            <Signal capture_enable="true">g_romalo[0]</Signal>
-            <Signal capture_enable="true">g_romdo[7]</Signal>
-            <Signal capture_enable="true">g_romdo[6]</Signal>
-            <Signal capture_enable="true">g_romdo[5]</Signal>
-            <Signal capture_enable="true">g_romdo[4]</Signal>
-            <Signal capture_enable="true">g_romdo[3]</Signal>
-            <Signal capture_enable="true">g_romdo[2]</Signal>
-            <Signal capture_enable="true">g_romdo[1]</Signal>
-            <Signal capture_enable="true">g_romdo[0]</Signal>
-            <Signal capture_enable="true">g_vblcnt[3]</Signal>
-            <Signal capture_enable="true">g_vblcnt[2]</Signal>
-            <Signal capture_enable="true">g_vblcnt[1]</Signal>
-            <Signal capture_enable="true">g_vblcnt[0]</Signal>
-            <Signal capture_enable="true">g_vs</Signal>
-            <Signal capture_enable="true">g_vramwecnt[7]</Signal>
-            <Signal capture_enable="true">g_vramwecnt[6]</Signal>
-            <Signal capture_enable="true">g_vramwecnt[5]</Signal>
-            <Signal capture_enable="true">g_vramwecnt[4]</Signal>
-            <Signal capture_enable="true">g_vramwecnt[3]</Signal>
-            <Signal capture_enable="true">g_vramwecnt[2]</Signal>
-            <Signal capture_enable="true">g_vramwecnt[1]</Signal>
-            <Signal capture_enable="true">g_vramwecnt[0]</Signal>
-            <Signal capture_enable="true">g_forceirq</Signal>
-            <Signal capture_enable="true">g_ivec</Signal>
             <Signal capture_enable="true">g_resetn</Signal>
             <Signal capture_enable="true">g_loading</Signal>
         </SignalList>
         <Triggers>
             <Trigger index="0">
                 <SignalList>
-                    <Signal>g_ram_req</Signal>
+                    <Signal>g_resetn</Signal>
                 </SignalList>
             </Trigger>
             <Trigger index="1">
                 <SignalList>
-                    <Signal>g_ivec</Signal>
+                    <Signal>g5_ramreqcnt[0]</Signal>
                 </SignalList>
             </Trigger>
             <Trigger index="2">
                 <SignalList>
-                    <Signal>g_vblcnt[0]</Signal>
+                    <Signal>g5_synccnt[0]</Signal>
                 </SignalList>
             </Trigger>
             <Trigger index="3"/>
@@ -118,7 +99,7 @@
             <Trigger index="15"/>
         </Triggers>
         <MatchUnits>
-            <MatchUnit index="0" enabled="1" match_type="1" counter_enable="0" counter_width="2" counter="2" countinuous="0" func="1" value0="1" value1="00" trigger="0"/>
+            <MatchUnit index="0" enabled="1" match_type="1" counter_enable="0" counter_width="2" counter="2" countinuous="0" func="0" value0="1" value1="00" trigger="0"/>
             <MatchUnit index="1" enabled="0" match_type="0" counter_enable="0" counter_width="2" counter="2" countinuous="0" func="0" value0="" value1=""/>
             <MatchUnit index="2" enabled="0" match_type="0" counter_enable="0" counter_width="2" counter="2" countinuous="0" func="0" value0="" value1=""/>
             <MatchUnit index="3" enabled="0" match_type="0" counter_enable="0" counter_width="2" counter="2" countinuous="0" func="0" value0="" value1=""/>

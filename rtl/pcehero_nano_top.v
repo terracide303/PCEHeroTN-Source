@@ -2182,6 +2182,51 @@ always @(posedge clk_sys) begin
     g_loading   <= loading;
 end
 
+// ---------------------------------------------------------------------------
+// GAO TAPS round 5 -- ONE question: why does pce_sdram_ctrl.cstate never leave
+// C_IDLE, and why did a trigger on `g_ram_req == 1` never fire in the analyzer?
+//
+// C_IDLE only advances on `if (ram_req && mem_ready)`. So capture BOTH, plus
+// the loader state read a different way (round 4's g_ldst gave S_FETCH while
+// g_ram_req read 0 -- FSM-impossible, so one of those taps is unreliable), the
+// raw CPU read strobe, the sync pulse the arbiter gates on, and the arbiter's
+// own yield/pending/chipset-slot state.
+//
+// **DEDUP RULE (round 4's lesson):** a new `reg X <= sig` merges with any other
+// same-clock reg holding the identical expression, and GAO loses the name. So
+// every round-5 tap is either a COUNTER (`+= sig`, a magnitude nothing else
+// holds) or a one-hot state DECODE (`== const`, a distinct boolean). No raw
+// copies. mem_ready / ram_req / o_rom_rd / mem_sync / vram_clearing are all
+// counted; loader.state and mem_cstate are decoded.
+reg [7:0] g5_memrdycnt;   // += mem_ready       -- flat 0 = never ready
+reg [7:0] g5_ramreqcnt;   // += ram_req         -- flat 0 = loader never asks
+reg [7:0] g5_romrdcnt ;   // += o_rom_rd        -- flat 0 = CPU never fetches
+reg [7:0] g5_synccnt  ;   // += mem_sync        -- flat 0 = arbiter never gets a slot
+reg [7:0] g5_vclrcnt  ;   // += vram_clearing   -- still clearing VRAM?
+reg       g5_srun     ;   // rom_loader.state == S_RUN     (3'd4)
+reg       g5_sfetch   ;   // rom_loader.state == S_FETCH   (3'd5)
+reg       g5_sfetchd  ;   // rom_loader.state == S_FETCHED (3'd6)
+reg       g5_cidle    ;   // mem_cstate == C_IDLE (3'd0)
+reg       g5_crd1     ;   // mem_cstate == C_RD1  (3'd3)
+reg       g5_yield    ;   // pce_sdram_ctrl.yield_next
+reg       g5_cpupend  ;   // pce_sdram_ctrl.cpu_pending
+reg       g5_chcs     ;   // pce_sdram_ctrl.ch_cs  -- chipset holds the slot
+always @(posedge clk_sys) begin
+    g5_memrdycnt <= g5_memrdycnt + {7'd0, mem_ready};
+    g5_ramreqcnt <= g5_ramreqcnt + {7'd0, ram_req};
+    g5_romrdcnt  <= g5_romrdcnt  + {7'd0, o_rom_rd};
+    g5_synccnt   <= g5_synccnt   + {7'd0, mem_sync};
+    g5_vclrcnt   <= g5_vclrcnt   + {7'd0, vram_clearing};
+    g5_srun      <= (loader.state == 3'd4);
+    g5_sfetch    <= (loader.state == 3'd5);
+    g5_sfetchd   <= (loader.state == 3'd6);
+    g5_cidle     <= (mem_cstate == 3'd0);
+    g5_crd1      <= (mem_cstate == 3'd3);
+    g5_yield     <= memory.yield_next;
+    g5_cpupend   <= memory.cpu_pending;
+    g5_chcs      <= memory.ch_cs;
+end
+
 // **GAO KEEP without a fast LED.** gowinsynthesis honours neither syn_keep form
 // here; the only thing that keeps a tap alive is real fanout. So XOR every g_*
 // into `gao_keep` and fold it into the heartbeat increment -- the heartbeat pin
@@ -2192,6 +2237,9 @@ always @(posedge clk_sys)
                    g_lhit, g_cstate, g_sdst, g_ldst, g_p2ack, g_rom_rdy,
                    g_ram_req, g_ram_busy,
                    g_romahi, g_romalo, g_romdo, g_vblcnt, g_vs, g_vramwecnt,
-                   g_forceirq, g_ivec, g_resetn, g_loading };
+                   g_forceirq, g_ivec, g_resetn, g_loading,
+                   g5_memrdycnt, g5_ramreqcnt, g5_romrdcnt, g5_synccnt,
+                   g5_vclrcnt, g5_srun, g5_sfetch, g5_sfetchd, g5_cidle,
+                   g5_crd1, g5_yield, g5_cpupend, g5_chcs };
 
 endmodule
