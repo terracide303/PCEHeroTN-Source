@@ -1512,7 +1512,7 @@ assign led[4] = ~1'b0;            // his LED 2: OFF
 // always means TRUE -- and this line, written before that rule, is exactly what
 // it was written about. Now inverted like every other lamp: **LIT = still
 // loading.**
-assign led[5] = ~vec_rdy_seen;    // his LED 1: rom_rdy for the $001FFE fetch -- THE ONLY diag lamp in this build
+assign led[5] = ~vram_wr_cnt[12];  // his LED 1: VDC wrote VRAM >= 4096 times -- game running & drawing. ONLY diag lamp.
 // LOOPED: lit only if the loader ever restarted after the first load.
 //
 // This was reloads[0], which TOGGLES per reload -- so "loaded once" and
