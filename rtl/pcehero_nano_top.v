@@ -2306,6 +2306,18 @@ always @(posedge clk_ram or negedge sys_rst_n) begin
     end
 end
 
+// ---------------------------------------------------------------------------
+// GAO TAP round 7 -- is the CPU being fed the RIGHT BYTES?
+// Round 6: sync / p2ack are fine, but the loader parks in S_RUN with a cache
+// hit and o_rom_a[15:6]=0 -- the CPU is stuck in the first 64 bytes, or looping
+// there on garbage. Round 7 recaptures the FULL o_rom_a (g_romahi+g_roma+
+// g_romalo, all pre-existing) + g_romdo + the whole cache line, so the served
+// bytes can be diffed against game.pce. Only new tap: line_data's high 24 bits
+// (g_linedat already carries [7:0]). loader.line_data[31:8] -- distinct source,
+// nothing else copies it.
+reg [23:0] g7_linedat_hi;
+always @(posedge clk_sys) g7_linedat_hi <= loader.line_data[31:8];
+
 // **GAO KEEP without a fast LED.** gowinsynthesis honours neither syn_keep form
 // here; the only thing that keeps a tap alive is real fanout. So XOR every g_*
 // into `gao_keep` and fold it into the heartbeat increment -- the heartbeat pin
@@ -2321,6 +2333,6 @@ always @(posedge clk_sys)
                    g5_vclrcnt, g5_srun, g5_sfetch, g5_sfetchd, g5_cidle,
                    g5_crd1, g5_yield, g5_cpupend, g5_chcs,
                    g6_sync_seen, g6_p2ack_seen, g6_sync_beat, g6_sync_div,
-                   frp_phase };
+                   frp_phase, g7_linedat_hi };
 
 endmodule
