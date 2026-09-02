@@ -49,22 +49,18 @@
             <Signal capture_enable="true">g_rom_rdy</Signal>
             <Signal capture_enable="true">g_ram_req</Signal>
             <Signal capture_enable="true">g_ram_busy</Signal>
-            <Signal capture_enable="true">g_roma16[15]</Signal>
-            <Signal capture_enable="true">g_roma16[14]</Signal>
-            <Signal capture_enable="true">g_roma16[13]</Signal>
-            <Signal capture_enable="true">g_roma16[12]</Signal>
-            <Signal capture_enable="true">g_roma16[11]</Signal>
-            <Signal capture_enable="true">g_roma16[10]</Signal>
-            <Signal capture_enable="true">g_roma16[9]</Signal>
-            <Signal capture_enable="true">g_roma16[8]</Signal>
-            <Signal capture_enable="true">g_roma16[7]</Signal>
-            <Signal capture_enable="true">g_roma16[6]</Signal>
-            <Signal capture_enable="true">g_roma16[5]</Signal>
-            <Signal capture_enable="true">g_roma16[4]</Signal>
-            <Signal capture_enable="true">g_roma16[3]</Signal>
-            <Signal capture_enable="true">g_roma16[2]</Signal>
-            <Signal capture_enable="true">g_roma16[1]</Signal>
-            <Signal capture_enable="true">g_roma16[0]</Signal>
+            <Signal capture_enable="true">g_romahi[9]</Signal>
+            <Signal capture_enable="true">g_romahi[8]</Signal>
+            <Signal capture_enable="true">g_romahi[7]</Signal>
+            <Signal capture_enable="true">g_romahi[6]</Signal>
+            <Signal capture_enable="true">g_romahi[5]</Signal>
+            <Signal capture_enable="true">g_romahi[4]</Signal>
+            <Signal capture_enable="true">g_romahi[3]</Signal>
+            <Signal capture_enable="true">g_romahi[2]</Signal>
+            <Signal capture_enable="true">g_romahi[1]</Signal>
+            <Signal capture_enable="true">g_romahi[0]</Signal>
+            <Signal capture_enable="true">g_romalo[1]</Signal>
+            <Signal capture_enable="true">g_romalo[0]</Signal>
             <Signal capture_enable="true">g_romdo[7]</Signal>
             <Signal capture_enable="true">g_romdo[6]</Signal>
             <Signal capture_enable="true">g_romdo[5]</Signal>
@@ -73,11 +69,10 @@
             <Signal capture_enable="true">g_romdo[2]</Signal>
             <Signal capture_enable="true">g_romdo[1]</Signal>
             <Signal capture_enable="true">g_romdo[0]</Signal>
-            <Signal capture_enable="true">g_vdcirqn</Signal>
-            <Signal capture_enable="true">g_irqvbl</Signal>
-            <Signal capture_enable="true">g_vdcwr</Signal>
-            <Signal capture_enable="true">g_vdcwra[1]</Signal>
-            <Signal capture_enable="true">g_vdcwra[0]</Signal>
+            <Signal capture_enable="true">g_vbl</Signal>
+            <Signal capture_enable="true">g_vs</Signal>
+            <Signal capture_enable="true">g_vramwe</Signal>
+            <Signal capture_enable="true">g_forceirq</Signal>
             <Signal capture_enable="true">g_ivec</Signal>
             <Signal capture_enable="true">g_resetn</Signal>
             <Signal capture_enable="true">g_loading</Signal>
@@ -95,7 +90,7 @@
             </Trigger>
             <Trigger index="2">
                 <SignalList>
-                    <Signal>g_vdcirqn</Signal>
+                    <Signal>g_vbl</Signal>
                 </SignalList>
             </Trigger>
             <Trigger index="3"/>

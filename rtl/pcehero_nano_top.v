@@ -2107,37 +2107,63 @@ end
 //
 //   4a  trigger = first o_rom_rd rising after reset_n. Re-proves the reset-
 //       vector fetch ($001FFE -> $27,$E1) and the reset routine at $E127.
-//       Read: g_roma16, g_romdo, g_rom_rdy, g_lhit, g_ldst, g_cstate.
-//   4b  trigger = reset_n high + long delay, OR falling edge of g_vdcirqn.
+//       Read: {g_romahi,g_roma,g_romalo}, g_romdo, g_rom_rdy, g_lhit, g_ldst,
+//       g_cstate.
+//   4b  trigger = reset_n high + long delay, OR rising edge of g_vbl.
 //       Says whether the tail loop is the documented vsync_wait or a hang, and
-//       whether the CPU writes any VDC register.
-//       Read: g_roma16, g_vdcirqn, g_irqvbl, g_ivec, g_vdcwr, g_vdcwra, g_romdo.
+//       whether the CPU ever writes VRAM.
+//       Read: {g_romahi,g_roma,g_romalo}, g_vbl, g_vs, g_ivec, g_vramwe,
+//       g_forceirq, g_romdo.
 //
-// CONFOUND for 4b, noted not fixed: pce_top_extram.vhd / huc6270.vhd carry a
-// boot-time forced IRQ1 ("TEST HARNESS: force IRQ1"). If the CPU only leaves the
-// loop because of that force, the real CLI + VDC-vsync path is NOT proven.
-// g_vdcirqn is the CPU's actual IRQ1 input, so a capture that shows it asserting
-// on its own (no force window) is the real proof. Removing the force is a
-// separate one-change build.
-reg [15:0] g_roma16 ;   // o_rom_a[15:0] -- FULL, round 3's gap
+// FIRST-ROUND-4-BUILD FINDING (build instance, PA2091): the VDC/IRQ taps I
+// first tried -- o_vdc_irq_n, o_irq_vbl, o_vdc_wr, o_vdc_wr_a -- have ZERO
+// drivers in this tree. They are declared wires (line ~293) left behind when
+// the huc6270/pce_top_extram diagnostic ports were removed 2026-09-01; the
+// sticky instruments that read them (vdc_written, irq1_low_seen, vdc_irq_seen,
+// irq_vbl_s, vce_written) have been reading a constant 0 ever since. So every
+// LED-era "the VDC never wrote a register / the IRQ was never seen" reading is
+// void for a SECOND reason, independent of the LED trap: it measured a dead
+// wire. Re-adding ports inside the borrowed VDC is the anti-pattern
+// (Workshop REALIGN "instrument at the boundary"), so round 4 taps only
+// signals that ARE wired at the pce_top boundary:
+//   g_vbl/g_vs   = o_video_vbl / o_video_vs -- the VDC's real vblank/vsync,
+//                  what a vsync_wait loop ultimately keys off via its handler
+//   g_vramwe     = o_vram0_we -- the CPU/VDC actually writing VRAM (proof the
+//                  boot reached the draw code)
+//   g_forceirq   = force_irq  -- the boot-time forced-IRQ window (line ~1842).
+//                  Splits "CPU left the loop on its own" from "left it only
+//                  because we forced IRQ1". THE confound, now visible.
+//   g_ivec       = the $001FF8/9 IRQ1-vector fetch (survived round 4a synth)
+// Gap, acknowledged: no clean boundary signal for a VDC *register* write. If
+// 4b shows the CPU escaping and g_vramwe pulsing, register writes happened by
+// construction (no MAWR, no VRAM upload). If it shows the CPU stuck, register
+// granularity is not needed yet.
+//
+// g_roma is NOT duplicated here: round 3's g_roma already captures o_rom_a[5:2]
+// from this same clock, and a second reg off the same source deduped ->
+// PA2091. So round 4 adds only the bits round 3 lacks: g_romahi = [15:6],
+// g_romalo = [1:0]. Full address = {g_romahi, g_roma, g_romalo}.
+reg [9:0]  g_romahi ;   // o_rom_a[15:6]
+reg [1:0]  g_romalo ;   // o_rom_a[1:0]
 reg [7:0]  g_romdo  ;   // rom_do -- the byte delivered to the CPU
-reg        g_vdcirqn;   // o_vdc_irq_n -- CPU IRQ1 input (active low)
-reg        g_irqvbl ;   // o_irq_vbl  -- the vblank interrupt source flag
-reg        g_vdcwr  ;   // o_vdc_wr   -- CPU wrote a VDC register
-reg [1:0]  g_vdcwra ;   // o_vdc_wr_a -- which VDC port ($00 AR / $02 data / ...)
+reg        g_vbl    ;   // o_video_vbl -- VDC vertical blank (wired, real)
+reg        g_vs     ;   // o_video_vs  -- VDC vsync pulse
+reg        g_vramwe ;   // o_vram0_we  -- VRAM write strobe
+reg        g_forceirq;  // force_irq   -- boot-time forced-IRQ1 window
 reg        g_ivec   ;   // CPU fetched the IRQ1 vector ($001FF8/9) -- IRQ taken
 reg        g_resetn ;
 reg        g_loading;
 always @(posedge clk_sys) begin
-    g_roma16  <= o_rom_a[15:0];
-    g_romdo   <= rom_do;
-    g_vdcirqn <= o_vdc_irq_n;
-    g_irqvbl  <= o_irq_vbl;
-    g_vdcwr   <= o_vdc_wr;
-    g_vdcwra  <= o_vdc_wr_a;
-    g_ivec    <= o_rom_rd && (o_rom_a == 22'h001FF8 || o_rom_a == 22'h001FF9);
-    g_resetn  <= reset_n;
-    g_loading <= loading;
+    g_romahi   <= o_rom_a[15:6];
+    g_romalo   <= o_rom_a[1:0];
+    g_romdo    <= rom_do;
+    g_vbl      <= o_video_vbl;
+    g_vs       <= o_video_vs;
+    g_vramwe   <= o_vram0_we;
+    g_forceirq <= force_irq;
+    g_ivec     <= o_rom_rd && (o_rom_a == 22'h001FF8 || o_rom_a == 22'h001FF9);
+    g_resetn   <= reset_n;
+    g_loading  <= loading;
 end
 
 // **GAO KEEP without a fast LED.** gowinsynthesis honours neither syn_keep form
@@ -2149,7 +2175,7 @@ always @(posedge clk_sys)
     gao_keep <= ^{ g_ram_dw, g_linedat, g_linetag, g_roma, g_lvalid, g_fetching,
                    g_lhit, g_cstate, g_sdst, g_ldst, g_p2ack, g_rom_rdy,
                    g_ram_req, g_ram_busy,
-                   g_roma16, g_romdo, g_vdcirqn, g_irqvbl, g_vdcwr, g_vdcwra,
-                   g_ivec, g_resetn, g_loading };
+                   g_romahi, g_romalo, g_romdo, g_vbl, g_vs, g_vramwe,
+                   g_forceirq, g_ivec, g_resetn, g_loading };
 
 endmodule
