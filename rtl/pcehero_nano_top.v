@@ -189,7 +189,51 @@ wire [31:0] ram_dout_w;   // full SDRAM word, for the ROM cache
 // 32768 words at one word per four-phase memory cycle is about 6 ms.
 // Declared here rather than beside pce_slots because the clear counter below
 // keys off dlclk and must not forward-reference it.
-wire video_dhclk, video_dlclk;
+//
+// **FREE-RUNNING dot phases -- the fix for the sync-death deadlock (GAO round 5,
+// docs/captures/r5_1943.csv).**
+//
+// These used to come from `pce_slots`, which restarts its phase counter on
+// every VIDEO_CE. When VIDEO_CE stalls -- the VDC re-enters `core_reset` during
+// the VRAM clear and its CE generator stops -- `pce_slots` FREEZES at phase 0.
+// `pce_sdram_ctrl` then computes `sync = (dl & ~dh) rising edge`, which never
+// fires again; `sdram.sv` never starts a cycle; the CPU never gets ROM data;
+// and this clear counter, which counts `video_dlclk` edges, can never finish,
+// so `vram_clearing` stays 1 and the VDC is never released. A circular deadlock,
+// measured on hardware: `g5_synccnt` = 0 for all 1024 samples of round 5.
+//
+// NanoMig drives `sdram.sv`'s sync from `clk7_en`, a free-running chipset clock
+// enable gated by nothing (`pce_sdram_ctrl.v` header). This is that: a
+// `clk_sys`-only 4-phase counter, reset once by `sys_rst_n` and never again,
+// emitting `pce_slots`' exact (dh,dl) sequence (0,1)->(1,0)->(0,0)->(1,1) at
+// PHASE_DIV=2. The controller "derives its own schedule and begins at the next
+// dot" -- it only needs the phase-0 edge to keep ticking, not to be aligned to
+// the real VDC (that alignment matters only for VRAM, i.e. stage 3, and VRAM is
+// in block RAM here). `pce_slots` stays instantiated on `slot_dh`/`slot_dl` for
+// the stage-3 VRAM-on-chipset work; its outputs are simply unused for now.
+reg  video_dhclk = 1'b0, video_dlclk = 1'b1;
+reg  [1:0] frp_phase = 2'd0;
+reg        frp_tick  = 1'b0;
+always @(posedge clk_sys) begin
+    if (!sys_rst_n) begin
+        frp_phase   <= 2'd0;
+        frp_tick    <= 1'b0;
+        video_dhclk <= 1'b0;
+        video_dlclk <= 1'b1;
+    end else begin
+        frp_tick <= ~frp_tick;                 // PHASE_DIV = 2
+        if (frp_tick) begin
+            frp_phase <= frp_phase + 2'd1;
+            case (frp_phase + 2'd1)
+                2'd0: begin video_dhclk <= 1'b0; video_dlclk <= 1'b1; end
+                2'd1: begin video_dhclk <= 1'b1; video_dlclk <= 1'b0; end
+                2'd2: begin video_dhclk <= 1'b0; video_dlclk <= 1'b0; end
+                2'd3: begin video_dhclk <= 1'b1; video_dlclk <= 1'b1; end
+            endcase
+        end
+    end
+end
+wire slot_dh, slot_dl;   // pce_slots' outputs -- kept live for stage 3, unused now
 
 reg  [15:0] vclr_cnt = 0;         // bit 15 set = done
 reg         dlclk_d  = 0;
@@ -410,12 +454,16 @@ pce_top pce (
 // valid. See pce_slots.v -- that alignment is the first thing to suspect if
 // graphics come out nearly right.
 
+// Still built -- stage 3 (VRAM on the chipset port) needs its VIDEO_CE-aligned
+// phases. But its outputs no longer drive pce_sdram_ctrl or the VRAM clear:
+// those run off the free-running frp_* generator above, so a stalled VIDEO_CE
+// can no longer freeze `sync`. See the sync-death comment.
 pce_slots slots (
     .clk_sys     (clk_sys),
     .reset       (~sys_rst_n),      // NOT reset_n -- see the reset comment
     .video_ce    (o_video_ce),
-    .video_dhclk (video_dhclk),
-    .video_dlclk (video_dlclk)
+    .video_dhclk (slot_dh),
+    .video_dlclk (slot_dl)
 );
 
 // VRAM: BLOCK RAM OR SDRAM
