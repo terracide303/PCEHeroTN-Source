@@ -2275,6 +2275,37 @@ always @(posedge clk_sys) begin
     g5_chcs      <= memory.ch_cs;
 end
 
+// ---------------------------------------------------------------------------
+// GAO TAPS round 6 -- observe `sync` IN ITS OWN CLOCK DOMAIN.
+//
+// Round 5's g5_synccnt counted `mem_sync` on clk_sys. But `pce_sdram_ctrl`'s
+// `sync` is a 1-cycle pulse in the clk_ram / clk_108m domain (`dot_d` is
+// registered on clk_108m). At ~150 MHz clk_ram vs ~44 MHz clk_sys that pulse is
+// ~3x narrower than a clk_sys period, so g5_synccnt reads 0 whether `sync`
+// pulses or is dead. Round 5's "sync is dead" and the frp_* fix built on it are
+// therefore BOTH unconfirmed. These taps run on clk_ram and are sticky /
+// slow-beat, so the clk_sys GAO capture reads them without a domain hazard.
+reg       g6_sync_seen  = 1'b0;  // sticky: `sync` has pulsed >=1 since reset -- THE answer
+reg       g6_p2ack_seen = 1'b0;  // sticky: sdram.sv's p2_ack has toggled -- a CPU-port read completed
+reg       g6_p2ack_d    = 1'b0;
+reg [7:0] g6_sync_div   = 8'd0;  // clk_ram accumulator of `sync`
+reg       g6_sync_beat  = 1'b0;  // toggles every 256 sync pulses -> ~20 kHz if sync ~5 MHz: safe on clk_sys
+always @(posedge clk_ram or negedge sys_rst_n) begin
+    if (!sys_rst_n) begin
+        g6_sync_seen  <= 1'b0;
+        g6_p2ack_seen <= 1'b0;
+        g6_p2ack_d    <= 1'b0;
+        g6_sync_div   <= 8'd0;
+        g6_sync_beat  <= 1'b0;
+    end else begin
+        if (mem_sync)                g6_sync_seen <= 1'b1;
+        g6_sync_div <= g6_sync_div + {7'd0, mem_sync};
+        if (mem_sync && g6_sync_div == 8'hFF) g6_sync_beat <= ~g6_sync_beat;
+        g6_p2ack_d  <= mem_p2ack;
+        if (mem_p2ack != g6_p2ack_d) g6_p2ack_seen <= 1'b1;
+    end
+end
+
 // **GAO KEEP without a fast LED.** gowinsynthesis honours neither syn_keep form
 // here; the only thing that keeps a tap alive is real fanout. So XOR every g_*
 // into `gao_keep` and fold it into the heartbeat increment -- the heartbeat pin
@@ -2288,6 +2319,8 @@ always @(posedge clk_sys)
                    g_forceirq, g_ivec, g_resetn, g_loading,
                    g5_memrdycnt, g5_ramreqcnt, g5_romrdcnt, g5_synccnt,
                    g5_vclrcnt, g5_srun, g5_sfetch, g5_sfetchd, g5_cidle,
-                   g5_crd1, g5_yield, g5_cpupend, g5_chcs };
+                   g5_crd1, g5_yield, g5_cpupend, g5_chcs,
+                   g6_sync_seen, g6_p2ack_seen, g6_sync_beat, g6_sync_div,
+                   frp_phase };
 
 endmodule

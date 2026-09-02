@@ -4,6 +4,19 @@
     <Mode>Standard</Mode>
     <AoCore index="0" sample_clock="clk_sys" trig_type="0" storage_depth="1024" window_num="1" capture_amount="1024" implementation="0" trigger_pos="5" module_name="pcehero_nano_top" force_trigger_by_falling_edge="false" capture_init_data_enabled="false">
         <SignalList>
+            <Signal capture_enable="true">g6_sync_seen</Signal>
+            <Signal capture_enable="true">g6_p2ack_seen</Signal>
+            <Signal capture_enable="true">g6_sync_beat</Signal>
+            <Signal capture_enable="true">g6_sync_div[7]</Signal>
+            <Signal capture_enable="true">g6_sync_div[6]</Signal>
+            <Signal capture_enable="true">g6_sync_div[5]</Signal>
+            <Signal capture_enable="true">g6_sync_div[4]</Signal>
+            <Signal capture_enable="true">g6_sync_div[3]</Signal>
+            <Signal capture_enable="true">g6_sync_div[2]</Signal>
+            <Signal capture_enable="true">g6_sync_div[1]</Signal>
+            <Signal capture_enable="true">g6_sync_div[0]</Signal>
+            <Signal capture_enable="true">frp_phase[1]</Signal>
+            <Signal capture_enable="true">frp_phase[0]</Signal>
             <Signal capture_enable="true">g5_memrdycnt[7]</Signal>
             <Signal capture_enable="true">g5_memrdycnt[6]</Signal>
             <Signal capture_enable="true">g5_memrdycnt[5]</Signal>
@@ -28,14 +41,6 @@
             <Signal capture_enable="true">g5_romrdcnt[2]</Signal>
             <Signal capture_enable="true">g5_romrdcnt[1]</Signal>
             <Signal capture_enable="true">g5_romrdcnt[0]</Signal>
-            <Signal capture_enable="true">g5_synccnt[7]</Signal>
-            <Signal capture_enable="true">g5_synccnt[6]</Signal>
-            <Signal capture_enable="true">g5_synccnt[5]</Signal>
-            <Signal capture_enable="true">g5_synccnt[4]</Signal>
-            <Signal capture_enable="true">g5_synccnt[3]</Signal>
-            <Signal capture_enable="true">g5_synccnt[2]</Signal>
-            <Signal capture_enable="true">g5_synccnt[1]</Signal>
-            <Signal capture_enable="true">g5_synccnt[0]</Signal>
             <Signal capture_enable="true">g5_vclrcnt[7]</Signal>
             <Signal capture_enable="true">g5_vclrcnt[6]</Signal>
             <Signal capture_enable="true">g5_vclrcnt[5]</Signal>
@@ -44,6 +49,9 @@
             <Signal capture_enable="true">g5_vclrcnt[2]</Signal>
             <Signal capture_enable="true">g5_vclrcnt[1]</Signal>
             <Signal capture_enable="true">g5_vclrcnt[0]</Signal>
+            <Signal capture_enable="true">g_ldst[2]</Signal>
+            <Signal capture_enable="true">g_ldst[1]</Signal>
+            <Signal capture_enable="true">g_ldst[0]</Signal>
             <Signal capture_enable="true">g5_srun</Signal>
             <Signal capture_enable="true">g5_sfetch</Signal>
             <Signal capture_enable="true">g5_sfetchd</Signal>
@@ -52,9 +60,6 @@
             <Signal capture_enable="true">g5_yield</Signal>
             <Signal capture_enable="true">g5_cpupend</Signal>
             <Signal capture_enable="true">g5_chcs</Signal>
-            <Signal capture_enable="true">g_ldst[2]</Signal>
-            <Signal capture_enable="true">g_ldst[1]</Signal>
-            <Signal capture_enable="true">g_ldst[0]</Signal>
             <Signal capture_enable="true">g_romahi[9]</Signal>
             <Signal capture_enable="true">g_romahi[8]</Signal>
             <Signal capture_enable="true">g_romahi[7]</Signal>
@@ -76,12 +81,12 @@
             </Trigger>
             <Trigger index="1">
                 <SignalList>
-                    <Signal>g5_ramreqcnt[0]</Signal>
+                    <Signal>g6_sync_beat</Signal>
                 </SignalList>
             </Trigger>
             <Trigger index="2">
                 <SignalList>
-                    <Signal>g5_synccnt[0]</Signal>
+                    <Signal>g5_ramreqcnt[0]</Signal>
                 </SignalList>
             </Trigger>
             <Trigger index="3"/>
