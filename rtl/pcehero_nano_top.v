@@ -1454,7 +1454,7 @@ end
 //   LED 1  rom_rdy went high for $001FFE
 //
 // Read them left to right and the first dark lamp names the fault.
-assign led[1] = ~1'b1;            // his LED 5: ALWAYS LIT -- this build is running
+assign led[1] = ~1'b0;            // his LED 5: OFF -- minimise LED switching noise (Dennis's test)
 // **Count VRAM writes, do not just latch one.**
 //
 // `vram_written` is sticky, so it lights on a SINGLE write -- indistinguishable
@@ -1470,7 +1470,7 @@ assign led[1] = ~1'b1;            // his LED 5: ALWAYS LIT -- this build is runn
 reg [12:0] vram_wr_cnt = 0;
 always @(posedge clk_sys)
     if (!loading && o_vram0_we && !vram_wr_cnt[12]) vram_wr_cnt <= vram_wr_cnt + 1'b1;
-assign led[2] = ~ldr_done;        // his LED 4: the core was RELEASED (loading went low)
+assign led[2] = ~1'b0;            // his LED 4: OFF
 // The "can the CPU address above 256 KB?" question is answered in the source,
 // not by an LED: pce_top masks it by construction --
 //
@@ -1496,8 +1496,8 @@ assign led[2] = ~ldr_done;        // his LED 4: the core was RELEASED (loading w
 // EVER happen", which is the question. They are one flop each inside the VDC
 // with fanout one; seventeen wide debug ports once broke timing on this exact
 // path, so the budget here is deliberately tiny.
-assign led[3] = ~any_fetch_seen;  // his LED 3: the CPU fetched ANYTHING from ROM
-assign led[4] = ~vec_addr_seen;   // his LED 2: it presented $001FFE
+assign led[3] = ~1'b0;            // his LED 3: OFF
+assign led[4] = ~1'b0;            // his LED 2: OFF
 // Self-check: both bits above are sampled inside `if DCK_CE = '1'`. If the dot
 // clock is dead they read dark for a reason that has nothing to do with the
 // guard. led[5] MUST be lit for led[3] and led[4] to mean anything.
@@ -1512,7 +1512,7 @@ assign led[4] = ~vec_addr_seen;   // his LED 2: it presented $001FFE
 // always means TRUE -- and this line, written before that rule, is exactly what
 // it was written about. Now inverted like every other lamp: **LIT = still
 // loading.**
-assign led[5] = ~vec_rdy_seen;    // his LED 1: rom_rdy went high for the $001FFE fetch  <-- THE TEST
+assign led[5] = ~vec_rdy_seen;    // his LED 1: rom_rdy for the $001FFE fetch -- THE ONLY diag lamp in this build
 // LOOPED: lit only if the loader ever restarted after the first load.
 //
 // This was reloads[0], which TOGGLES per reload -- so "loaded once" and
