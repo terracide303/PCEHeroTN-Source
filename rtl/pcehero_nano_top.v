@@ -1454,7 +1454,7 @@ end
 //   LED 1  rom_rdy went high for $001FFE
 //
 // Read them left to right and the first dark lamp names the fault.
-assign led[1] = ~first_seen;      // his LED 5: SELF-CHECK -- CPU asserted o_rom_rd after reset (A2-min)
+assign led[1] = ~1'b1;            // his LED 5: ALWAYS LIT -- this build is running
 // **Count VRAM writes, do not just latch one.**
 //
 // `vram_written` is sticky, so it lights on a SINGLE write -- indistinguishable
@@ -1470,7 +1470,7 @@ assign led[1] = ~first_seen;      // his LED 5: SELF-CHECK -- CPU asserted o_rom
 reg [12:0] vram_wr_cnt = 0;
 always @(posedge clk_sys)
     if (!loading && o_vram0_we && !vram_wr_cnt[12]) vram_wr_cnt <= vram_wr_cnt + 1'b1;
-assign led[2] = ~stuck;           // his LED 4: CPU deadlocked waiting on a fetch (>2^14 clk, rom_rdy low)
+assign led[2] = ~ldr_done;        // his LED 4: the core was RELEASED (loading went low)
 // The "can the CPU address above 256 KB?" question is answered in the source,
 // not by an LED: pce_top masks it by construction --
 //
@@ -1496,8 +1496,8 @@ assign led[2] = ~stuck;           // his LED 4: CPU deadlocked waiting on a fetc
 // EVER happen", which is the question. They are one flop each inside the VDC
 // with fanout one; seventeen wide debug ports once broke timing on this exact
 // path, so the budget here is deliberately tiny.
-assign led[3] = ~cst_stuck[2];    // his LED 3: pce_sdram_ctrl cstate bit2 (last wait cycle)
-assign led[4] = ~cst_stuck[1];    // his LED 2: cstate bit1
+assign led[3] = ~any_fetch_seen;  // his LED 3: the CPU fetched ANYTHING from ROM
+assign led[4] = ~vec_addr_seen;   // his LED 2: it presented $001FFE
 // Self-check: both bits above are sampled inside `if DCK_CE = '1'`. If the dot
 // clock is dead they read dark for a reason that has nothing to do with the
 // guard. led[5] MUST be lit for led[3] and led[4] to mean anything.
@@ -1512,7 +1512,7 @@ assign led[4] = ~cst_stuck[1];    // his LED 2: cstate bit1
 // always means TRUE -- and this line, written before that rule, is exactly what
 // it was written about. Now inverted like every other lamp: **LIT = still
 // loading.**
-assign led[5] = ~cst_stuck[0];    // his LED 1: cstate bit0   (C_IDLE0 C_WR1 C_RD0 2 C_RD1 3 C_DONE4 C_RD1A5)
+assign led[5] = ~vec_rdy_seen;    // his LED 1: rom_rdy went high for the $001FFE fetch  <-- THE TEST
 // LOOPED: lit only if the loader ever restarted after the first load.
 //
 // This was reloads[0], which TOGGLES per reload -- so "loaded once" and
@@ -2030,46 +2030,9 @@ always @(posedge clk_sys) if (!dbg_loading) begin
     end
 end
 
-// ---------------------------------------------------------------------------
-// INSTRUMENT A2 -- the CPU's FIRST fetch, and whether it stalls there.
-//
-// A1 (watch $001FFE) read vec_hit_a 0/10: the CPU never presents $001FFE.
-// But 8343d39 had any_fetch_seen 10/10 -- the CPU DOES assert o_rom_rd every
-// boot. Reconciling those: the CPU stalls on its FIRST bus cycle, before it
-// has computed the vector address, so o_rom_a sits at the reset value and
-// never reaches $001FFE. That is the rom_rdy-low-at-reset failure class
-// (docs/DIAGNOSTICS.md), here on the pce_sdram_ctrl path -- most likely the
-// 2-access read (C_RD0->C_RD1A->C_RD1) not completing on the first, tightest
-// fetch so ram_busy never clears and rom_rdy stays low.
-//
-// **A2 (full) landed 0.11 MHz below the 43.2 floor (build f57bfdf) -- the
-// first_a[15:0] compare + the LED output muxes tipped the marginal
-// ALUCtrl->VDC0/REGS path. This is A2-min: 19 flops, no address compare, no
-// combinational logic at the LED pins (rule: flop -> inverter -> pad only).**
-//
-//   first_seen : o_rom_rd asserted at least once after reset_n   (SELF-CHECK)
-//   stuck      : o_rom_rd held with rom_rdy LOW for >2^14 clk    (a deadlock)
-//   cst_stuck  : mem_cstate on the LAST cycle the CPU was waiting (o_rom_rd &
-//                !rom_rdy). If stuck, this is the state it deadlocked in.
-//
-// LEDs (his numbering, LED 1 = nearest USB-C):
-//   LED 5  first_seen  -- dark => reset_n never released. Instrument void.
-//   LED 4  stuck       -- lit => CPU is deadlocked waiting on a fetch.
-//   LED 3/2/1  cst_stuck  -- C_IDLE0 C_WR1 C_RD0 2 C_RD1 3 C_DONE4 C_RD1A5
-reg        first_seen = 1'b0;
-reg        stuck      = 1'b0;
-reg [2:0]  cst_stuck  = 3'd0;
-reg [14:0] wcnt       = 15'd0;
-always @(posedge clk_sys) if (reset_n) begin
-    if (o_rom_rd) first_seen <= 1'b1;
-    if (o_rom_rd && !rom_rdy) begin
-        cst_stuck <= mem_cstate;
-        if (!wcnt[14]) wcnt <= wcnt + 1'b1;
-        else           stuck <= 1'b1;
-    end else begin
-        wcnt <= 15'd0;
-    end
-end
+// (Instrument A2-min removed 2026-09-02 -- the C_RD1 livelock it found is
+//  fixed by the CHIP48_BURST single wide read in pce_sdram_ctrl.v. LEDs back
+//  to the vec_* map to test whether vec_rdy_seen now lights.)
 
 reg [21:0] fetches = 0;
 reg        vram_written = 0;
