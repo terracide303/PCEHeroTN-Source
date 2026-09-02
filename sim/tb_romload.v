@@ -109,18 +109,50 @@ module tb_romload;
     // request is DOT-cadenced, not clk_sys-cadenced. Default here is dot-cadenced;
     // compile with -D VDC_OLD to get the previous clk_sys-cadenced model for a
     // side-by-side diff.
-    reg         vdc_rd   = 0;
-    reg  [16:0] vdc_addr = 0;
+    reg         vdc_rd    = 0;
+    reg  [16:0] vdc_addr  = 0;
+    reg         vclr_done = 0;   // declared here: the VDC blocks below gate on it
+    reg  [16:0] vclr_cnt  = 0;
+    reg         vclr_we   = 0;
+    reg  [16:0] vclr_addr = 0;
 `ifdef VDC_OLD
-    always @(posedge clk_sys) if (!loading) begin
+    always @(posedge clk_sys) if (!loading && vclr_done) begin
         vdc_rd   <= 1'b1;
         vdc_addr <= vdc_addr + 17'd1;
     end
 `else
-    always @(posedge clk_sys) if (!loading) vdc_rd <= 1'b1;
-    always @(posedge clk_ram) if (!loading && (dot % DOT_CLKRAM == 0))
+    always @(posedge clk_sys) if (!loading && vclr_done) vdc_rd <= 1'b1;
+    always @(posedge clk_ram) if (!loading && vclr_done && (dot % DOT_CLKRAM == 0))
         vdc_addr <= vdc_addr + 17'd1;
 `endif
+
+    // **THE VRAM-CLEAR PHASE THE TOP RUNS AND THIS BENCH NEVER MODELLED.**
+    // pcehero_nano_top: after `loading` drops, `reset_n` stays LOW for ~32768
+    // dot edges (`vclr_cnt[15]`) while `pce_sdram_ctrl.vram_write` is HELD HIGH
+    // doing the clear -- the core AND the VDC come out of reset together at the
+    // END of it. The bench used to jump straight from "copy done" to CPU
+    // fetches, so 32768 back-to-back chipset writes with zero CPU activity, then
+    // a simultaneous core+VDC release, never happened. Candidate (b) for the
+    // hardware S_FETCH hang. Scaled down under -DSHORT.
+`ifndef VCLR_DOTS
+ `ifdef SHORT
+  `define VCLR_DOTS 2048
+ `else
+  `define VCLR_DOTS 32768
+ `endif
+`endif
+    always @(posedge clk_ram) if (!loading && !vclr_done) begin
+        if (dot % DOT_CLKRAM == 0) begin
+            vclr_we   <= 1'b1;
+            vclr_addr <= vclr_cnt;
+            vclr_cnt  <= vclr_cnt + 17'd1;
+            if (vclr_cnt == `VCLR_DOTS-1) begin vclr_done <= 1'b1; vclr_we <= 1'b0; end
+        end
+    end
+    // chipset port: clear writes during vclr, then the VDC read stream
+    wire        cs_we   = vclr_done ? 1'b0     : vclr_we;
+    wire        cs_rd   = vclr_done ? vdc_rd   : 1'b0;
+    wire [16:0] cs_addr = vclr_done ? vdc_addr : vclr_addr;
 
     wire sdram_clk, sdram_cke, sdram_cs_n, sdram_cas_n, sdram_ras_n, sdram_wen_n;
     wire [10:0] sdram_addr; wire [1:0] sdram_ba; wire [3:0] sdram_dqm;
@@ -146,8 +178,8 @@ module tb_romload;
         .ram_din(ram_din), .ram_req(ram_req), .ram_write(ram_write),
         .ram_addr(ram_addr), .ram_dout(ram_dout), .ram_dout_w(ram_dout_w),
         .ram_busy(ram_busy),
-        .vram_din(16'd0), .vram_write(1'b0), .vram_rd(vdc_rd),
-        .vram_addr(vdc_addr),
+        .vram_din(16'd0), .vram_write(cs_we), .vram_rd(cs_rd),
+        .vram_addr(cs_addr),
         .vram_dout(), .bus_rfsh_n(1'b1), .mem_ready(mem_ready), .cstate_out(),
         .O_sdram_clk(sdram_clk), .O_sdram_cke(sdram_cke),
         .O_sdram_cs_n(sdram_cs_n), .O_sdram_cas_n(sdram_cas_n),
@@ -224,6 +256,14 @@ module tb_romload;
             $finish;
         end
         $display("PASS  copy finished after %0d cycles", i);
+
+        // Hold the CPU port off through the VRAM-clear window, exactly as the
+        // top holds `reset_n` low until `vclr_cnt[15]`. The core and the VDC
+        // read stream both start on the cycle this releases.
+        i = 0;
+        while (!vclr_done && i < 40_000_000) begin @(posedge clk_sys); i = i + 1; end
+        if (!vclr_done) begin $display("FAIL  vram clear never finished"); $finish; end
+        $display("PASS  vram clear finished after %0d cycles", i);
 
         // read back through the CPU port.
         // Default: sequential -- 3 of every 4 fetches are line-cache HITS.
