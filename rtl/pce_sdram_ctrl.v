@@ -159,6 +159,9 @@ module pce_sdram_ctrl (
     // chained accesses -- a path that had never executed until the loader hung
     // on it. Rule 0: what in this design has never been executed?
     output wire [2:0]  cstate_out,
+    output wire        dbg_sync,     // GAO: the sync pulse sdram.sv gates STATE_RAS on
+    output wire [3:0]  dbg_sdst,     // GAO: sdram.sv's own FSM state
+    output wire        dbg_p2ack,    // GAO: p2_ack from sdram.sv (p2_done edge-detects this)
 
     output wire        O_sdram_clk,
     output wire        O_sdram_cke,
@@ -332,6 +335,9 @@ localparam C_IDLE = 3'd0,
            C_RD1A = 3'd5;   // one cycle with p2_cs LOW between the two halves
 reg [2:0]  cstate = C_IDLE;
 assign cstate_out = cstate;
+assign dbg_sync   = sync;
+assign dbg_sdst   = ram.state;
+assign dbg_p2ack  = p2_ack;
 
 // **`p2_cs` is the wrong signal to key the yield off.** It says "a request is
 // asserted right now"; what the arbiter needs is "the CPU still wants memory".

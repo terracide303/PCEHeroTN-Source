@@ -561,6 +561,9 @@ wire        rom_rdy, loading, rom_ok, sdram_ok;
 wire        verified_out;   // reached the verify: flash read + full copy done
 wire [3:0]  ldr_state;      // rom_loader's state
 wire [2:0]  mem_cstate;     // pce_sdram_ctrl's state -- the untested read path
+wire        mem_sync;
+wire [3:0]  mem_sdst;
+wire        mem_p2ack;
 
 // The loader owns memory_ctrl's CPU port: first to copy the HuCard from flash
 // into SDRAM, then to serve the CPU's fetches from it. Serial rather than
@@ -719,6 +722,9 @@ pce_sdram_ctrl memory (
     // we are driving the writes ourselves, so no read is wanted.
     .vram_rd      (vram_clearing ? 1'b0 : vram_rd_r),
     .cstate_out   (mem_cstate),
+    .dbg_sync     (mem_sync),
+    .dbg_sdst     (mem_sdst),
+    .dbg_p2ack    (mem_p2ack),
 
     .O_sdram_clk  (O_sdram_clk),
     .O_sdram_cke  (O_sdram_cke),
@@ -2054,41 +2060,45 @@ end
 
 
 // ---------------------------------------------------------------------------
-// GAO TAPS -- registered copies of the ROM read path, captured through JTAG
-// (no pin route, no Fmax cost -- the build instance confirmed GAO is free on
-// timing). Trigger the AoCore on g_rom_a == 16'h1FFE.
-(* syn_keep="true" *) reg  [15:0] g_rom_a    = 0;
-(* syn_keep="true" *) reg  [7:0]  g_rom_do   = 0;
-(* syn_keep="true" *) reg  [2:0]  g_cstate   = 0;
-(* syn_keep="true" *) reg         g_rom_rd   = 0;
-(* syn_keep="true" *) reg         g_rom_rdy  = 0;
-(* syn_keep="true" *) reg         g_rom_hit  = 0;
-(* syn_keep="true" *) reg         g_ram_req  = 0;
-(* syn_keep="true" *) reg         g_ram_busy = 0;
-(* syn_keep="true" *) reg         g_loading  = 0;
-(* syn_keep="true" *) reg         g_reset_n  = 0;
-(* syn_keep="true" *) reg         g_core_ran = 0;
+// GAO TAPS round 2 -- pin which link in C_RD1 -> sdram.sv -> p2_ack is dead.
+// (round 1 showed: CPU frozen on first read $0000, rom_rdy/rom_hit dead, cstate
+//  cycling IDLE<->C_RD1, ram_busy toggling but the read never completes.)
+reg [3:0]  g_rom_a   = 0;   // low addr bits
+reg [7:0]  g_rom_do  = 0;
+reg [2:0]  g_cstate  = 0;   // pce_sdram_ctrl FSM  (C_IDLE0 C_WR1 C_RD0 2 C_RD1 3 C_DONE4 C_RD1A5)
+reg [3:0]  g_sdst    = 0;   // sdram.sv FSM (INIT0 RAS1 RAS_WAIT2 CAS3 CAS_WAIT0 4 CAS_WAIT1 5 READ0 6..READ3 9)
+reg [2:0]  g_ldst    = 0;   // rom_loader FSM (START0 COPY1 WRITE2 WRDONE3 RUN4 FETCH5 FETCHED6 VERIFY7)
+reg        g_sync    = 0;
+reg        g_p2ack   = 0;
+reg        g_rom_rd  = 0;
+reg        g_rom_rdy = 0;
+reg        g_rom_hit = 0;
+reg        g_ram_req = 0;
+reg        g_ram_busy= 0;
+reg        g_dlclk   = 0;
+reg        g_dhclk   = 0;
+reg        g_reset_n = 0;
 always @(posedge clk_sys) begin
-    g_rom_a    <= o_rom_a[15:0];
-    g_rom_do   <= rom_do;
-    g_cstate   <= mem_cstate;
-    g_rom_rd   <= o_rom_rd;
-    g_rom_rdy  <= rom_rdy;
-    g_rom_hit  <= rom_hit;
-    g_ram_req  <= ram_req;
-    g_ram_busy <= ram_busy;
-    g_loading  <= loading;
-    g_reset_n  <= reset_n;
-    g_core_ran <= core_ran;
+    g_rom_a   <= o_rom_a[3:0];
+    g_rom_do  <= rom_do;
+    g_cstate  <= mem_cstate;
+    g_sdst    <= mem_sdst;
+    g_ldst    <= loader.state;
+    g_sync    <= mem_sync;
+    g_p2ack   <= mem_p2ack;
+    g_rom_rd  <= o_rom_rd;
+    g_rom_rdy <= rom_rdy;
+    g_rom_hit <= rom_hit;
+    g_ram_req <= ram_req;
+    g_ram_busy<= ram_busy;
+    g_dlclk   <= video_dlclk;
+    g_dhclk   <= video_dhclk;
+    g_reset_n <= reset_n;
 end
-
-// **GAO KEEP.** gowinsynthesis ignores (* syn_keep *); a GAO signal only
-// survives if real logic reads it. This flop XORs every g_* so they all have
-// genuine fanout to the one LED. Its value is meaningless -- read the GAO
-// waveform, not this lamp. One lamp, registered, ~reg at the pad.
 reg gao_keep = 0;
 always @(posedge clk_sys)
-    gao_keep <= ^{ g_rom_a, g_rom_do, g_cstate, g_rom_rd, g_rom_rdy, g_rom_hit,
-                   g_ram_req, g_ram_busy, g_loading, g_reset_n, g_core_ran };
+    gao_keep <= ^{ g_rom_a, g_rom_do, g_cstate, g_sdst, g_ldst, g_sync, g_p2ack,
+                   g_rom_rd, g_rom_rdy, g_rom_hit, g_ram_req, g_ram_busy,
+                   g_dlclk, g_dhclk, g_reset_n };
 
 endmodule

@@ -4,18 +4,6 @@
     <Mode>Standard</Mode>
     <AoCore index="0" sample_clock="clk_sys" trig_type="0" storage_depth="1024" window_num="1" capture_amount="1024" implementation="0" trigger_pos="50" module_name="pcehero_nano_top" force_trigger_by_falling_edge="false" capture_init_data_enabled="false">
         <SignalList>
-            <Signal capture_enable="true">g_rom_a[15]</Signal>
-            <Signal capture_enable="true">g_rom_a[14]</Signal>
-            <Signal capture_enable="true">g_rom_a[13]</Signal>
-            <Signal capture_enable="true">g_rom_a[12]</Signal>
-            <Signal capture_enable="true">g_rom_a[11]</Signal>
-            <Signal capture_enable="true">g_rom_a[10]</Signal>
-            <Signal capture_enable="true">g_rom_a[9]</Signal>
-            <Signal capture_enable="true">g_rom_a[8]</Signal>
-            <Signal capture_enable="true">g_rom_a[7]</Signal>
-            <Signal capture_enable="true">g_rom_a[6]</Signal>
-            <Signal capture_enable="true">g_rom_a[5]</Signal>
-            <Signal capture_enable="true">g_rom_a[4]</Signal>
             <Signal capture_enable="true">g_rom_a[3]</Signal>
             <Signal capture_enable="true">g_rom_a[2]</Signal>
             <Signal capture_enable="true">g_rom_a[1]</Signal>
@@ -31,34 +19,28 @@
             <Signal capture_enable="true">g_cstate[2]</Signal>
             <Signal capture_enable="true">g_cstate[1]</Signal>
             <Signal capture_enable="true">g_cstate[0]</Signal>
+            <Signal capture_enable="true">g_sdst[3]</Signal>
+            <Signal capture_enable="true">g_sdst[2]</Signal>
+            <Signal capture_enable="true">g_sdst[1]</Signal>
+            <Signal capture_enable="true">g_sdst[0]</Signal>
+            <Signal capture_enable="true">g_ldst[2]</Signal>
+            <Signal capture_enable="true">g_ldst[1]</Signal>
+            <Signal capture_enable="true">g_ldst[0]</Signal>
+            <Signal capture_enable="true">g_sync</Signal>
+            <Signal capture_enable="true">g_p2ack</Signal>
             <Signal capture_enable="true">g_rom_rd</Signal>
             <Signal capture_enable="true">g_rom_rdy</Signal>
             <Signal capture_enable="true">g_rom_hit</Signal>
             <Signal capture_enable="true">g_ram_req</Signal>
             <Signal capture_enable="true">g_ram_busy</Signal>
-            <Signal capture_enable="true">g_loading</Signal>
+            <Signal capture_enable="true">g_dlclk</Signal>
+            <Signal capture_enable="true">g_dhclk</Signal>
             <Signal capture_enable="true">g_reset_n</Signal>
-            <Signal capture_enable="true">g_core_ran</Signal>
         </SignalList>
         <Triggers>
             <Trigger index="0">
                 <SignalList>
-                    <Signal>g_rom_a[15]</Signal>
-                    <Signal>g_rom_a[14]</Signal>
-                    <Signal>g_rom_a[13]</Signal>
-                    <Signal>g_rom_a[12]</Signal>
-                    <Signal>g_rom_a[11]</Signal>
-                    <Signal>g_rom_a[10]</Signal>
-                    <Signal>g_rom_a[9]</Signal>
-                    <Signal>g_rom_a[8]</Signal>
-                    <Signal>g_rom_a[7]</Signal>
-                    <Signal>g_rom_a[6]</Signal>
-                    <Signal>g_rom_a[5]</Signal>
-                    <Signal>g_rom_a[4]</Signal>
-                    <Signal>g_rom_a[3]</Signal>
-                    <Signal>g_rom_a[2]</Signal>
-                    <Signal>g_rom_a[1]</Signal>
-                    <Signal>g_rom_a[0]</Signal>
+                    <Signal>g_ram_req</Signal>
                 </SignalList>
             </Trigger>
             <Trigger index="1"/>
@@ -78,7 +60,7 @@
             <Trigger index="15"/>
         </Triggers>
         <MatchUnits>
-            <MatchUnit index="0" enabled="1" match_type="0" counter_enable="0" counter_width="2" counter="2" countinuous="0" func="0" value0="0001111111111110" value1="" trigger="0"/>
+            <MatchUnit index="0" enabled="1" match_type="1" counter_enable="0" counter_width="2" counter="2" countinuous="0" func="1" value0="1" value1="00" trigger="0"/>
             <MatchUnit index="1" enabled="0" match_type="0" counter_enable="0" counter_width="2" counter="2" countinuous="0" func="0" value0="" value1=""/>
             <MatchUnit index="2" enabled="0" match_type="0" counter_enable="0" counter_width="2" counter="2" countinuous="0" func="0" value0="" value1=""/>
             <MatchUnit index="3" enabled="0" match_type="0" counter_enable="0" counter_width="2" counter="2" countinuous="0" func="0" value0="" value1=""/>
@@ -99,5 +81,5 @@
             <Expression>M0</Expression>
         </Expressions>
     </AoCore>
-    <GAO_ID>0000111101100110</GAO_ID>
+    <GAO_ID>0000111101100111</GAO_ID>
 </GAO_CONFIG>
