@@ -87,17 +87,17 @@
 //                       p2_ds   = the byte mask -- ACTIVE HIGH, 0 = write this
 //                                 byte. Getting that backwards is silent.
 //
-//   read   TWO accesses, the aligned pair covering the 4-byte line:
-//                       word0 = {ram_addr[22:2], 1'b0}
-//                       word1 = {ram_addr[22:2], 1'b1}
-//                       ram_dout_w = {word1, word0}
+//   read   ONE wide access via CHIP48_BURST=1. For a 4-byte-aligned address
+//          (addr_0=0) sdram.sv delivers beat0's 32 bits split as
+//          p2_dout (hi 16) + p2_dout48[47:32] (lo 16); C_RD1 reassembles
+//          ram_dout_w = {p2_dout48[47:32], p2_dout} in the loader's byte order.
 //
-// Two accesses per miss is affordable: a 6502-family CPU hits the line cache
-// about three times in four, so this is ~1.8 M accesses/s against roughly
-// 4.5 M/s spare after the VDC. The alternative -- a 16-bit line -- misses twice
-// as often and needs the same bandwidth, while `CHIP48_BURST` returning 64 bits
-// would be cheaper still but needs its alignment decoding proven first. Noted
-// as the upgrade if the CPU ever starves; there is no evidence it will.
+// **The 2-access stitch (C_RD0 -> C_RD1A -> C_RD1) was removed 2026-09-02.**
+// It LIVELOCKED C_RD1 on hardware -- Instrument A2-min read cst_stuck = C_RD1
+// (state 3) on 10/10 cold power-ups, the CPU never made forward progress past
+// its first fetch, so the reset vector was never fetched. The C_RD1A cycle that
+// dropped p2_cs mid-read is the suspect. Single wide read is what every
+// reference design does. sim/tb_romload.v: 0/8192 and 0/262144 with burst.
 //
 //
 // `ram_busy` MEANS EXACTLY WHAT IT MEANT BEFORE
@@ -113,7 +113,8 @@
 // "every read was stale" looked like on 2026-08-25.
 //
 //
-// UNTESTED. No Gowin build has been run.
+// Read path: 2-access stitch -> CHIP48_BURST single wide read, 2026-09-02
+// (sim clean; hardware pending).
 //
 
 module pce_sdram_ctrl (
@@ -204,6 +205,7 @@ reg  [15:0] p2_din;
 reg  [1:0]  p2_ds;
 reg         p2_cs, p2_we;
 wire [15:0] p2_dout;
+wire [47:0] p2_dout48;   // CHIP48_BURST: beat0 low half is p2_dout48[47:32]
 wire        p2_ack;
 
 sdram #(
@@ -216,7 +218,7 @@ sdram #(
     // refresh happen MORE often than needed, which is safe. Over-estimating
     // loses data, and refresh has already been silently off once here.
     .SYNC_CLOCK_SPEED (5_370_000),
-    .CHIP48_BURST     (0),
+    .CHIP48_BURST     (1),   // single wide CPU read -- see C_RD1
     .SYNC_DELAY       (4)
 ) ram (
     .clk       (clk_108m),
@@ -247,7 +249,7 @@ sdram #(
 
     .p2_din    (p2_din),
     .p2_dout   (p2_dout),
-    .p2_dout48 (),
+    .p2_dout48 (p2_dout48),
     .p2_addr   (p2_addr),
     .p2_ds     (p2_ds),
     .p2_cs     (p2_cs),
@@ -435,11 +437,16 @@ always @(posedge clk_108m or negedge bus_reset_n) begin
                     //
                     // First half at addr_0 = 0; C_RD0 fetches the second at
                     // addr_0 = 1 and C_RD1 stitches them.
+                    // SINGLE wide read. CHIP48_BURST=1 makes sdram.sv drive
+                    // 4 beats; for a 4-byte-aligned addr (addr_0=0) beat0's
+                    // 32 bits arrive split as p2_dout (hi 16) + p2_dout48[47:32]
+                    // (lo 16). No 2-access stitch, no C_RD1A p2_cs drop -- that
+                    // livelocked C_RD1 on hardware (A2-min, 9/9 boots).
                     p2_addr <= {1'b0, ram_addr[22:2], 1'b0};
                     p2_ds   <= 2'b00;
                     p2_we   <= 1'b0;
                     p2_cs   <= 1'b1;
-                    cstate  <= C_RD0;
+                    cstate  <= C_RD1;
                 end
             end
 
@@ -480,17 +487,17 @@ always @(posedge clk_108m or negedge bus_reset_n) begin
         C_RD1:
             if (p2_done) begin
                 p2_cs      <= 1'b0;
-                // word0 = the addr_0=0 half (SDRAM DQ[31:16]); p2_dout = the
-                // addr_0=1 half (DQ[15:0]). The byte written for ROM address A
-                // lands per sdram.sv's WIDTH32 DQM: bytes 0,1 -> upper half,
-                // bytes 2,3 -> lower half. So the line is {second, first} and
-                // rom_loader's `rom_do` byte select (rom_a[1:0] out of 32)
-                // then lands each byte where memory_ctrl put it.
-                ram_dout_w <= {p2_dout, word0};
-                ram_dout   <= (ram_addr[1:0] == 2'd0) ? word0[7:0]   :
-                              (ram_addr[1:0] == 2'd1) ? word0[15:8]  :
-                              (ram_addr[1:0] == 2'd2) ? p2_dout[7:0]  :
-                                                        p2_dout[15:8];
+                // beat0 32-bit SDRAM word = {p2_dout, p2_dout48[47:32]} in
+                // {hi16, lo16} order. The write path put ROM bytes 0,1 in the
+                // low 16 and 2,3 in the high 16 (sdram.sv WIDTH32 DQM), so:
+                //   p2_dout       = {ROM1, ROM0}
+                //   p2_dout48[47:32] = {ROM3, ROM2}
+                // rom_loader wants line_data[7:0]=ROM0 .. [31:24]=ROM3:
+                ram_dout_w <= {p2_dout48[47:32], p2_dout};
+                ram_dout   <= (ram_addr[1:0] == 2'd0) ? p2_dout[7:0]        // ROM0
+                            : (ram_addr[1:0] == 2'd1) ? p2_dout[15:8]       // ROM1
+                            : (ram_addr[1:0] == 2'd2) ? p2_dout48[39:32]    // ROM2
+                            :                           p2_dout48[47:40];   // ROM3
                 cstate     <= C_DONE;
             end
 
