@@ -151,15 +151,10 @@ architecture sim of pce_tb is
     signal VIDEO_HBL  : std_logic;
     signal VIDEO_VBL  : std_logic;
 
-    -- The three-plus-three sticky diagnostics already proven on hardware.
-    -- Wired here too so the simulation log and the LED readings can be
-    -- compared directly against the same names.
-    signal GUARD_HIT  : std_logic;
-    signal VDISP_FELL : std_logic;
-    signal DCK_SEEN   : std_logic;
-    signal ANY_REG_WR : std_logic;
-    signal CR_WRITTEN : std_logic;
-    signal IE_VC_SET  : std_logic;
+    -- The six sticky VDC diagnostic PORTS (GUARD_HIT, VDISP_FELL, DCK_SEEN,
+    -- ANY_REG_WR, CR_WRITTEN, IE_VC_SET) were removed from pce_top_extram.vhd
+    -- on 2026-09-01. The same information is observed here through the `obs`
+    -- block's external names into VDC0's internals instead -- no RTL port.
 
     -- ROM stub storage. 256KB, matches ROM_SZ=4's mirroring.
     type rom_array_t is array (0 to 262143) of std_logic_vector(7 downto 0);
@@ -235,11 +230,7 @@ begin
             VIDEO_DCC => VIDEO_DCC, VIDEO_R => VIDEO_R, VIDEO_G => VIDEO_G,
             VIDEO_B => VIDEO_B, VIDEO_BW => VIDEO_BW, VIDEO_CE => VIDEO_CE,
             VIDEO_CE_FS => VIDEO_CE_FS, VIDEO_VS => VIDEO_VS,
-            VIDEO_HS => VIDEO_HS, VIDEO_HBL => VIDEO_HBL, VIDEO_VBL => VIDEO_VBL,
-
-            GUARD_HIT => GUARD_HIT, VDISP_FELL => VDISP_FELL,
-            DCK_SEEN => DCK_SEEN, ANY_REG_WR => ANY_REG_WR,
-            CR_WRITTEN => CR_WRITTEN, IE_VC_SET => IE_VC_SET
+            VIDEO_HS => VIDEO_HS, VIDEO_HBL => VIDEO_HBL, VIDEO_VBL => VIDEO_VBL
         );
 
     -- External names into the DUT's internals -- VHDL-2008, zero RTL change.
@@ -795,13 +786,7 @@ begin
     begin
         wait until RESET = '0';
         wait for CLK_PERIOD * SIM_CYCLES;
-        report "SIM_DONE after " & integer'image(SIM_CYCLES) & " cycles post-reset. " &
-               "Final sticky bits: GUARD_HIT=" & std_logic'image(GUARD_HIT) &
-               " VDISP_FELL=" & std_logic'image(VDISP_FELL) &
-               " DCK_SEEN=" & std_logic'image(DCK_SEEN) &
-               " ANY_REG_WR=" & std_logic'image(ANY_REG_WR) &
-               " CR_WRITTEN=" & std_logic'image(CR_WRITTEN) &
-               " IE_VC_SET=" & std_logic'image(IE_VC_SET);
+        report "SIM_DONE after " & integer'image(SIM_CYCLES) & " cycles post-reset.";
         sim_done <= true;
         wait for CLK_PERIOD * 4;
         std.env.stop;
