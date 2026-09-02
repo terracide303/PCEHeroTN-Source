@@ -1512,7 +1512,7 @@ assign led[4] = ~1'b0;            // his LED 2: OFF
 // always means TRUE -- and this line, written before that rule, is exactly what
 // it was written about. Now inverted like every other lamp: **LIT = still
 // loading.**
-assign led[5] = ~core_ran;        // his LED 1: reset_n released at least once. Trivial self-check; real signal is via GAO.
+assign led[5] = ~gao_keep;        // his LED 1: GAO-keep parity -- IGNORE, read the GAO waveform. Forces g_* to survive synth.
 // LOOPED: lit only if the loader ever restarted after the first load.
 //
 // This was reloads[0], which TOGGLES per reload -- so "loaded once" and
@@ -2081,5 +2081,14 @@ always @(posedge clk_sys) begin
     g_reset_n  <= reset_n;
     g_core_ran <= core_ran;
 end
+
+// **GAO KEEP.** gowinsynthesis ignores (* syn_keep *); a GAO signal only
+// survives if real logic reads it. This flop XORs every g_* so they all have
+// genuine fanout to the one LED. Its value is meaningless -- read the GAO
+// waveform, not this lamp. One lamp, registered, ~reg at the pad.
+reg gao_keep = 0;
+always @(posedge clk_sys)
+    gao_keep <= ^{ g_rom_a, g_rom_do, g_cstate, g_rom_rd, g_rom_rdy, g_rom_hit,
+                   g_ram_req, g_ram_busy, g_loading, g_reset_n, g_core_ran };
 
 endmodule
