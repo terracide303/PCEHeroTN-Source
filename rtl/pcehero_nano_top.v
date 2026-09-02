@@ -1512,7 +1512,7 @@ assign led[4] = ~1'b0;            // his LED 2: OFF
 // always means TRUE -- and this line, written before that rule, is exactly what
 // it was written about. Now inverted like every other lamp: **LIT = still
 // loading.**
-assign led[5] = ~(vec_lo_seen & vec_hi_seen & ~vec_lo_bad & ~vec_hi_bad); // his LED 1: CPU read a CORRECT reset vector ($27,$E1). Self-checked. ONLY diag lamp.
+assign led[5] = ~(vec_lo_bad | vec_hi_bad);  // his LED 1: a reset-vector byte was CHECKED (cache hit) and WRONG. LIT = burst read broken on silicon. ONLY diag lamp.
 // LOOPED: lit only if the loader ever restarted after the first load.
 //
 // This was reloads[0], which TOGGLES per reload -- so "loaded once" and
