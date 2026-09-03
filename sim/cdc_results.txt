@@ -123,3 +123,59 @@ PHI=6000   HAZ=250  SEED=8          | mm=1452  aper(c2s/s2c)=0/20483      margin
 PHI=5787   HAZ=600  SEED=1   +SYNC  | mm=0     aper(c2s/s2c)=0/0          margin busy=11.574 ns addr=11.574 ns LATCH=104.166 ns
 PHI=6000   HAZ=600  SEED=1   +SYNC  | mm=0     aper(c2s/s2c)=0/20483      margin busy=11.361 ns addr=0.213 ns  LATCH=103.953 ns
 PHI=6100   HAZ=600  SEED=1   +SYNC  | mm=0     aper(c2s/s2c)=0/20483      margin busy=11.261 ns addr=0.313 ns  LATCH=103.853 ns
+
+
+==================================================================================
+ticket #72 -- CPU-port handshake CDC, FIXED.  2026-09-03  @design
+==================================================================================
+CHANGE (rtl/pce_sdram_ctrl.v only, not a protected file):
+  The CPU-port FSM (cstate: C_IDLE/C_WR/C_RD1/C_DONE) and its outputs
+  ram_busy / ram_dout / ram_dout_w now run on clk_27m (= clk_sys), the SAME
+  clock as rom_loader -- exactly as memory_ctrl.v:135 runs its sdram_seq.
+  Was clk_108m (clk_ram).  The 7-wire ram_req/ram_addr/ram_din/ram_write +
+  ram_busy/ram_dout_w/ram_dout handshake therefore no longer crosses a clock
+  boundary at all.
+
+  Consequences, both minimal:
+   * p2_ack (a 1-clk_108m-wide TOGGLE from sdram.sv) is 2-FF synchronised into
+     clk_27m and edge-detected there (p2_done_sys) -- a half-rate consumer would
+     otherwise fall between its edges and miss it.  p2_dout/p2_dout48 are
+     registered by sdram.sv one clk_108m BEFORE it flips p2_ack, so they are
+     long-settled by the time p2_done_sys lands; the FSM samples them directly.
+   * cpu_pending (derived from cstate, read by the clk_108m arbiter) is 2-FF
+     synchronised into clk_108m -- the single derived bit, not the raw 3-bit
+     state.  Yield decision lags <=2 clk_108m (~23 ns, inside a dot); worst case
+     the CPU waits one extra dot for a slot.
+
+  What is LEFT on this port is the FSM <-> sdram.sv p2_* interface: clk_27m <->
+  clk_108m, related 2:1 off one rPLL (clocks.v: rPLL -> clk_ram, CLKDIV /2 ->
+  clk_sys), fed held-stable data.  That is the same split memory_ctrl.v (the
+  protected reference) already ships and closes timing on.
+
+WHY (b) AND NOT (a) THE 2-FF METASTABILITY SYNC:
+  clk_sys is a hard CLKDIV DIV_MODE="2" of clk_ram from ONE rPLL.  The
+  rom_loader<->FSM crossing is synchronous and edge-aligned, not free-running
+  async -- tb_cdc.v's continuous power-up phase PHI is the convenient stand-in
+  the bench's own caveat flags.  A metastability synchroniser treats the divide
+  as something it is not and costs read latency every cache miss (+SYNC @LATCH
+  34 ns -> 104-116 ns in this same sweep).  Collapsing the crossing to match the
+  working reference is the smaller, better-grounded change.
+
+SWEEP (sim/run_cdc.sh, unchanged bench, SIZE=8192):
+  EVERY point mm=0 -- controls, forward band, reverse band, seed sweep 1..8.
+  The named failure +PHI=6000 +HAZ=250 SEED=1..8 : was 1425-1492 wrong, now 0.
+  ram_busy crossing margin (raw-net instrumentation): 0.087-11.5 ns -> 23.148 ns
+  (a full clk_sys period) at every PHI.  @LATCH margin 34.5 ns -> 46.3 ns.
+  aper(s2c) still shows ~20000 raw-net aperture hits near clk_ram edges -- a
+  bench artifact: the model still glitches the raw ram_addr net, but the real
+  consumer is now a clk_27m FSM so no glitch reaches a capture edge.
+
+WHAT THIS SWEEP DOES *NOT* SHOW (Workshop/BENCH.md):
+  Option (b) removes the crossing tb_cdc.v was built to stress, so the bench
+  now passes because there is nothing left to fail on the CPU-port handshake --
+  it is a REGRESSION GUARD (the flash->SDRAM copy and the stride-4 all-miss
+  readback are still byte-clean with the FSM relocated), not a CDC stress test.
+  The residual FSM<->sdram.sv p2_* crossing is NOT modelled here; it is the same
+  class memory_ctrl.v runs and @build's STA on build_nano is what checks it.
+  Hardware close (#72): 10 cold power-ups, o_rom_a advancing through $E127 and
+  reaching $F3xx -- still owed, off this sim.

@@ -276,13 +276,37 @@ assign O_sdram_dqm   = sd_dqm;
 // ---------------------------------------------------------------------------
 // ack is a TOGGLE, not a level. Reading it as a level hangs on the first
 // access and looks exactly like a dead controller.
-reg ch_ack_d = 0, p2_ack_d = 0;
-always @(posedge clk_108m) begin
-    ch_ack_d <= ch_ack;
-    p2_ack_d <= p2_ack;
-end
+reg ch_ack_d = 0;
+always @(posedge clk_108m) ch_ack_d <= ch_ack;
 wire ch_done = (ch_ack != ch_ack_d);
-wire p2_done = (p2_ack != p2_ack_d);
+
+// **ticket #72 -- the CPU-port FSM below runs on clk_27m (= clk_sys), like
+// memory_ctrl.v:135 and rom_loader itself.** That removes the 7-wire
+// ram_req/ram_busy/ram_dout_w handshake crossing entirely: rom_loader and this
+// FSM are now the same clock. What is left is the p2_* interface to sdram.sv,
+// which is the clk_27m <-> clk_108m boundary -- fed held-stable data, exactly
+// the split memory_ctrl.v already ships (its sdram_seq on clk_27m, its command
+// engine on clk_108m).
+//
+// p2_ack is a 1-clk_108m-wide TOGGLE pulse; a half-rate clk_27m consumer can
+// fall entirely between two of its edges and miss it. So 2-FF synchronise the
+// toggle into clk_27m and edge-detect there. sdram.sv registers p2_dout /
+// p2_dout48 at STATE_READ_0, one clk_108m BEFORE it flips p2_ack, so by the
+// time p2_done_sys arrives (2-3 clk_27m = 4-6 clk_108m later) the data has been
+// stable for several clk_108m and the FSM samples it directly.
+reg p2_ack_s1 = 0, p2_ack_s2 = 0, p2_ack_s3 = 0;
+always @(posedge clk_27m or negedge bus_reset_n) begin
+    if (!bus_reset_n) begin
+        p2_ack_s1 <= 1'b0;
+        p2_ack_s2 <= 1'b0;
+        p2_ack_s3 <= 1'b0;
+    end else begin
+        p2_ack_s1 <= p2_ack;
+        p2_ack_s2 <= p2_ack_s1;
+        p2_ack_s3 <= p2_ack_s2;
+    end
+end
+wire p2_done_sys = (p2_ack_s2 != p2_ack_s3);
 
 // ---------------------------------------------------------------------------
 // THE VDC. Request captured at the dot edge, because the VDC drives its address
@@ -354,6 +378,24 @@ assign dbg_p2ack  = p2_ack;
 // output removes the coupling entirely.
 wire cpu_pending = (cstate != C_IDLE) && (cstate != C_DONE);
 
+// **#72: cstate now lives in clk_27m; this arbiter is clk_108m.** Synchronise
+// the single DERIVED bit into clk_108m -- not the raw 3-bit cstate, so a
+// state caught mid-transition cannot momentarily decode to a bogus value. The
+// yield decision then lags the real cstate by <=2 clk_108m (~23 ns, well
+// inside a dot period): worst case the CPU waits one extra dot for a slot,
+// which is the same "throughput drops, machine keeps running" trade the
+// header describes.
+reg cpu_pending_s1 = 1'b0, cpu_pending_ram = 1'b0;
+always @(posedge clk_108m or negedge bus_reset_n) begin
+    if (!bus_reset_n) begin
+        cpu_pending_s1  <= 1'b0;
+        cpu_pending_ram <= 1'b0;
+    end else begin
+        cpu_pending_s1  <= cpu_pending;
+        cpu_pending_ram <= cpu_pending_s1;
+    end
+end
+
 always @(posedge clk_108m or negedge bus_reset_n) begin
     if (!bus_reset_n) begin
         ch_cs       <= 1'b0;
@@ -384,7 +426,7 @@ always @(posedge clk_108m or negedge bus_reset_n) begin
             if (!ch_we) vram_dout <= ch_dout;
             // The VDC just had a slot. If the CPU is waiting, it gets the next
             // one -- exactly one, so the CPU can never hold the port either.
-            if (cpu_pending) yield_next <= 1'b1;
+            if (cpu_pending_ram) yield_next <= 1'b1;
         end
     end
 end
@@ -395,10 +437,19 @@ end
 // A write is one access. A read is two, assembling the 4-byte line rom_loader
 // caches. `ram_busy` follows memory_ctrl's contract exactly: high on accept,
 // low when the data is valid.
+//
+// **#72: this FSM runs on clk_27m (= clk_sys), the same clock as rom_loader,
+// exactly as memory_ctrl.v:135 runs its sdram_seq.** ram_req / ram_addr /
+// ram_din / ram_write / ram_busy / ram_dout / ram_dout_w therefore no longer
+// cross a clock boundary at all. The only crossing on this port is now
+// FSM <-> sdram.sv (p2_cs / p2_addr / p2_din / p2_ds / p2_we out, p2_ack /
+// p2_dout / p2_dout48 back) -- clk_27m <-> clk_108m, related 2:1 off one PLL,
+// with p2_addr/din/ds/we held for the whole transaction and p2_ack 2-FF
+// synchronised in above (p2_done_sys).
 
 reg [15:0] word0;
 
-always @(posedge clk_108m or negedge bus_reset_n) begin
+always @(posedge clk_27m or negedge bus_reset_n) begin
     if (!bus_reset_n) begin
         cstate     <= C_IDLE;
         p2_cs      <= 1'b0;
@@ -457,7 +508,7 @@ always @(posedge clk_108m or negedge bus_reset_n) begin
             end
 
         C_WR:
-            if (p2_done) begin
+            if (p2_done_sys) begin
                 p2_cs  <= 1'b0;
                 cstate <= C_DONE;
             end
@@ -478,7 +529,7 @@ always @(posedge clk_108m or negedge bus_reset_n) begin
         // request again. One cycle slower per cache miss, and provably the same
         // shape as the path that has already moved a quarter of a million words.
         C_RD0:
-            if (p2_done) begin
+            if (p2_done_sys) begin
                 word0   <= p2_dout;
                 p2_cs   <= 1'b0;
                 p2_addr <= {1'b0, ram_addr[22:2], 1'b1};
@@ -491,7 +542,7 @@ always @(posedge clk_108m or negedge bus_reset_n) begin
         end
 
         C_RD1:
-            if (p2_done) begin
+            if (p2_done_sys) begin
                 p2_cs      <= 1'b0;
                 // beat0 32-bit SDRAM word = {p2_dout, p2_dout48[47:32]} in
                 // {hi16, lo16} order. The write path put ROM bytes 0,1 in the
@@ -508,10 +559,11 @@ always @(posedge clk_108m or negedge bus_reset_n) begin
             end
 
         C_DONE: begin
-            // Data is valid now. Clear busy so rom_loader sees the falling edge
-            // with ram_dout_w already settled -- its S_FETCHED reads the word on
-            // `!ram_busy`, and latching half a cycle late is what made every
-            // read stale on 2026-08-25.
+            // Data is valid now. ram_dout_w was written in C_RD1 (this same
+            // clk_27m domain since #72), so clearing busy here hands rom_loader
+            // a fully-settled word on the same clock -- its S_FETCHED reads on
+            // `!ram_busy`. No cross-domain race; latching half a cycle late is
+            // what made every read stale on 2026-08-25, and that path is gone.
             ram_busy <= 1'b0;
             if (!ram_req) cstate <= C_IDLE;
         end
