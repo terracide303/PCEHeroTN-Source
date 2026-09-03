@@ -2,7 +2,7 @@
 <GAO_CONFIG>
     <Version>3.0</Version>
     <Mode>Standard</Mode>
-    <AoCore index="0" sample_clock="clk_sys" trig_type="0" storage_depth="1024" window_num="1" capture_amount="1024" implementation="0" trigger_pos="5" module_name="pcehero_nano_top" force_trigger_by_falling_edge="false" capture_init_data_enabled="false">
+    <AoCore index="0" sample_clock="clk_sys" trig_type="0" storage_depth="1024" window_num="1" capture_amount="1024" implementation="0" trigger_pos="64" module_name="pcehero_nano_top" force_trigger_by_falling_edge="false" capture_init_data_enabled="false">
         <SignalList>
             <Signal capture_enable="true">g_romahi[9]</Signal>
             <Signal capture_enable="true">g_romahi[8]</Signal>
@@ -102,7 +102,26 @@
                     <Signal>g_romalo[0]</Signal>
                 </SignalList>
             </Trigger>
-            <Trigger index="1"/>
+            <Trigger index="1">
+                <SignalList>
+                    <Signal>g_romahi[9]</Signal>
+                    <Signal>g_romahi[8]</Signal>
+                    <Signal>g_romahi[7]</Signal>
+                    <Signal>g_romahi[6]</Signal>
+                    <Signal>g_romahi[5]</Signal>
+                    <Signal>g_romahi[4]</Signal>
+                    <Signal>g_romahi[3]</Signal>
+                    <Signal>g_romahi[2]</Signal>
+                    <Signal>g_romahi[1]</Signal>
+                    <Signal>g_romahi[0]</Signal>
+                    <Signal>g_roma[3]</Signal>
+                    <Signal>g_roma[2]</Signal>
+                    <Signal>g_roma[1]</Signal>
+                    <Signal>g_roma[0]</Signal>
+                    <Signal>g_romalo[1]</Signal>
+                    <Signal>g_romalo[0]</Signal>
+                </SignalList>
+            </Trigger>
             <Trigger index="2"/>
             <Trigger index="3"/>
             <Trigger index="4"/>
@@ -120,7 +139,7 @@
         </Triggers>
         <MatchUnits>
             <MatchUnit index="0" enabled="1" match_type="0" counter_enable="0" counter_width="2" counter="2" countinuous="0" func="0" value0="0001111111111110" value1="" trigger="0"/>
-            <MatchUnit index="1" enabled="0" match_type="0" counter_enable="0" counter_width="2" counter="2" countinuous="0" func="0" value0="" value1=""/>
+            <MatchUnit index="1" enabled="1" match_type="0" counter_enable="0" counter_width="2" counter="2" countinuous="0" func="0" value0="0000000101100100" value1="" trigger="1"/>
             <MatchUnit index="2" enabled="0" match_type="0" counter_enable="0" counter_width="2" counter="2" countinuous="0" func="0" value0="" value1=""/>
             <MatchUnit index="3" enabled="0" match_type="0" counter_enable="0" counter_width="2" counter="2" countinuous="0" func="0" value0="" value1=""/>
             <MatchUnit index="4" enabled="0" match_type="0" counter_enable="0" counter_width="2" counter="2" countinuous="0" func="0" value0="" value1=""/>
