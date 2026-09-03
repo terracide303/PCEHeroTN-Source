@@ -40,3 +40,19 @@ create_generated_clock -name clk_pixel_x5 -source [get_ports {ex_clk_27m}] -mast
 # -group needs [get_clocks {...}], not a bare brace list -- confirmed against
 # MSXHeroTN's working Z80_goauld.sdc (Windows side, 2026-08-24).
 set_clock_groups -asynchronous -group [get_clocks {clk_sys clk_ram}] -group [get_clocks {ex_clk_27m clk_pixel_x5}]
+
+# #75: the SDRAM DQ read capture. rPLL CLKOUTP (clocks.v, PSDA_SEL "1100") is a
+# 270-deg shifted copy of clk_ram that clocks the embedded SDRAM chip; nothing
+# here declared it, so IO_sdram_dq had no set_input_delay and the placer had no
+# target to balance the four byte lanes against -- lane 2 landed outside the
+# capture window (docs/captures/r8b_75_analysis.md). tAC/tOH below are the
+# EM638325 -6/-7 grade at CAS Latency=3 (docs/datasheets/EM638325_Rev-3.2.pdf,
+# Table 16) -- the conservative (looser-margin) end of the two grades this
+# board could carry, and CL=3 is the case this design instantiates.
+# 270 deg of an 11.574 ns period (1/86.4MHz) = 8.681 ns. -edges {1 2 3} keeps
+# the generated clock at the master's own edges (not halved, as -edges {1 3 5}
+# would give); -edge_shift delays all three by that amount -- the standard SDC
+# idiom for a same-frequency phase-shifted clock when -phase is not available.
+create_generated_clock -name clk_ram_sdram -source [get_pins {clocks_inst/rpll_inst/CLKOUT}] -master_clock clk_ram -edges {1 2 3} -edge_shift {8.681 8.681 8.681} [get_pins {clocks_inst/rpll_inst/CLKOUTP}]
+set_input_delay -clock clk_ram_sdram -max 5.4 [get_ports {IO_sdram_dq[*]}]
+set_input_delay -clock clk_ram_sdram -min 2.5 [get_ports {IO_sdram_dq[*]}]
