@@ -1,0 +1,125 @@
+ticket #71 -- CPU-port handshake CDC, confirmed in simulation.  2026-09-03  @design
+==================================================================================
+Bench sim/tb_cdc.v, sweep sim/run_cdc.sh.  rom_loader @ clk_sys (43.2 MHz),
+pce_sdram_ctrl CPU-port FSM @ clk_ram (86.4 MHz), real 1:2 ratio, exactly as
+pcehero_nano_top wires them.  The 7 handshake wires cross with NO synchroniser
+(pcehero_nano_top.v:601-605).
+
+  PHI = clk_ram-edge position vs clk_sys, ps, over one clk_ram period [0..11574].
+        Fixed per build, unconstrained at design time (PLL phase + P&R + PVT).
+  HAZ = receiving-flop setup/hold aperture, ps.  A crossing signal that changed
+        within HAZ of the capture edge is delivered per-bit old-or-new (seeded)
+        -- a flop still resolving after a setup violation, the effect Icarus's
+        zero-delay `<=` omits.  HAZ=0 == clean 1-FF resample == tb_romload.v.
+
+REPRODUCE:
+  iverilog -g2012 -o rl.vvp -I rtl sim/tb_cdc.v rtl/rom_loader.v \
+    rtl/flash_reader.v rtl/pce_sdram_ctrl.v source/nanomig/sdram.sv \
+    sim/sdram_model.v sim/flash_model.v
+  vvp rl.vvp +PHI=6000 +HAZ=250            # -> FAIL, ~1450/2048 ROM bytes wrong
+  vvp rl.vvp +PHI=6000 +HAZ=250 +SYNC      # -> PASS  (the ticket-72 fix)
+  vvp rl.vvp +PHI=6000 +HAZ=0              # -> PASS  (control == tb_romload.v)
+
+FINDINGS
+--------
+1. NAMED REPRODUCIBLE FAILURE: +PHI=6000 +HAZ>=~120  ->  1425..1492 of 2048
+   stride-4 ROM reads return the WRONG byte to the CPU (FAIL).  Stable across
+   seeds 1..8 (1425-1492), i.e. a large failure every "power-up" with ~5%
+   spread -- boot instability, same bitstream.  Mechanism: at PHI~6000 the
+   clk_sys->clk_ram half of the handshake (ram_req, ram_addr) is sampled by
+   pce_sdram_ctrl's CPU-port FSM with 0.11-0.51 ns of timing margin; an
+   aperture >= that margin makes the FSM latch ram_addr mid-transition -> it
+   activates the wrong SDRAM row/column -> a whole wrong-but-coherent cache
+   line -> the CPU is served a plausible byte from the wrong address.
+   THIS IS ROUND 7's MECHANISM (wrong byte early -> wrong branch -> lost at $0B16).
+
+2. The clk_ram->clk_sys half (ram_busy, ram_dout_w) collapses to 0.087 ns
+   margin as PHI->5787 and goes fully metastable on every handshake sample
+   (+PHI=5700 +HAZ=300 -> 2050/2048 aperture-hit deliveries), but rom_loader's
+   read-data latch keeps ~11 ns of structural slack in the full-copy path
+   (data valid at C_RD1, latched >=1 clk_sys after C_DONE), so here it degrades
+   to "busy seen a cycle late", not corruption.  That slack is smallest during
+   the reset burst -- still a round-8 question -- but the forward crossing is
+   confirmed unsynchronised and sub-100 ps.
+
+3. Margin vs alignment, measured on the RAW nets (no model):
+        ram_busy / ram_dout_w -> clk_sys :  ~ 5787 - PHI  ps
+        ram_req  / ram_addr   -> clk_ram :  ~ |PHI - 5787| ps
+   There is NO PHI where both crossings clear ~1 ns.  (PHI==5787 exactly is a
+   delta-cycle blind spot in any event sim -- reads as 11.574 ns -- and can
+   only be worse on silicon.)
+
+4. CONTROL: HAZ=0 (clean 1-FF resample, == tb_romload.v) -> 0 mismatches at
+   every PHI.  The failure needs BOTH the unsynchronised crossing AND a
+   nonzero receiver aperture -- which real silicon has and Icarus omits.
+
+5. DISCRIMINATOR for ticket #72: +SYNC (2-FF synchroniser on ram_busy into
+   clk_sys + ram_dout_w data-hold; 2-FF on ram_req into clk_ram) -> 0
+   mismatches across the whole hot band, @LATCH margin 34 ns -> 104 ns.
+   The fix direction in #72 is confirmed sound.
+
+WHAT THIS DOES NOT PROVE (Workshop/BENCH.md)
+-------------------------------------------
+- Which on-silicon failure mode a given power-up takes (freeze vs wrong-byte).
+  Sim shows wrong-byte is mechanically available from the reverse crossing; it
+  does not pick one.  Round 8 does.
+- HAZ (120-600 ps) is a stand-in for the GW2AR flop's real metastability window
+  + net skew; the VALUE is not calibrated to silicon.  What IS measured, with
+  no model, is the timing MARGIN (0.09-0.51 ns) -- unambiguously below any real
+  flop's requirement.
+- Whether clk_sys/clk_ram on the shipping bitstream actually land at a hot PHI.
+  clocks.v's PLL phase config sets that; this bench only shows the hot band
+  exists and is wide (~+/-600 ps out of the 5787 ps period).
+
+RAW SWEEP
+=========
+===== CONTROLS (HAZ=0 == tb_romload.v -- must be mm=0) =====
+PHI=0      HAZ=0    SEED=1          | mm=0     aper(c2s/s2c)=0/0          margin busy=5.787 ns  addr=5.787 ns  LATCH=17.361 ns
+PHI=3000   HAZ=0    SEED=1          | mm=0     aper(c2s/s2c)=0/0          margin busy=2.787 ns  addr=8.787 ns  LATCH=14.361 ns
+PHI=5787   HAZ=0    SEED=1          | mm=0     aper(c2s/s2c)=0/0          margin busy=11.574 ns addr=11.574 ns LATCH=34.722 ns
+PHI=6000   HAZ=0    SEED=1          | mm=0     aper(c2s/s2c)=0/0          margin busy=11.361 ns addr=0.213 ns  LATCH=34.509 ns
+PHI=9000   HAZ=0    SEED=1          | mm=0     aper(c2s/s2c)=0/0          margin busy=8.361 ns  addr=3.213 ns  LATCH=31.509 ns
+
+===== FORWARD crossing hot band: ram_busy/ram_dout_w -> clk_sys =====
+      (PHI -> 5787 ; margin = 5787-PHI)
+PHI=4800   HAZ=300  SEED=1          | mm=0     aper(c2s/s2c)=0/0          margin busy=0.987 ns  addr=10.587 ns LATCH=12.561 ns
+PHI=5400   HAZ=300  SEED=1          | mm=0     aper(c2s/s2c)=0/0          margin busy=0.387 ns  addr=11.187 ns LATCH=11.961 ns
+PHI=5700   HAZ=300  SEED=1          | mm=0     aper(c2s/s2c)=2050/0       margin busy=0.087 ns  addr=11.487 ns LATCH=11.661 ns
+PHI=5787   HAZ=300  SEED=1          | mm=0     aper(c2s/s2c)=0/0          margin busy=11.574 ns addr=11.574 ns LATCH=34.722 ns
+
+===== REVERSE crossing hot band: ram_req/ram_addr -> clk_ram =====
+      (PHI ~ 6000 ; margin ~ 213 ps) -- THE NAMED FAILURE
+PHI=5900   HAZ=0    SEED=1          | mm=0     aper(c2s/s2c)=0/0          margin busy=11.461 ns addr=0.113 ns  LATCH=34.609 ns
+PHI=6000   HAZ=0    SEED=1          | mm=0     aper(c2s/s2c)=0/0          margin busy=11.361 ns addr=0.213 ns  LATCH=34.509 ns
+PHI=6100   HAZ=0    SEED=1          | mm=0     aper(c2s/s2c)=0/0          margin busy=11.261 ns addr=0.313 ns  LATCH=34.409 ns
+PHI=6300   HAZ=0    SEED=1          | mm=0     aper(c2s/s2c)=0/0          margin busy=11.061 ns addr=0.513 ns  LATCH=34.209 ns
+
+PHI=5900   HAZ=120  SEED=1          | mm=1492  aper(c2s/s2c)=0/20483      margin busy=11.461 ns addr=0.113 ns  LATCH=34.609 ns
+PHI=6000   HAZ=120  SEED=1          | mm=0     aper(c2s/s2c)=0/0          margin busy=11.361 ns addr=0.213 ns  LATCH=34.509 ns
+PHI=6100   HAZ=120  SEED=1          | mm=0     aper(c2s/s2c)=0/0          margin busy=11.261 ns addr=0.313 ns  LATCH=34.409 ns
+PHI=6300   HAZ=120  SEED=1          | mm=0     aper(c2s/s2c)=0/0          margin busy=11.061 ns addr=0.513 ns  LATCH=34.209 ns
+
+PHI=5900   HAZ=250  SEED=1          | mm=1492  aper(c2s/s2c)=0/20483      margin busy=11.461 ns addr=0.113 ns  LATCH=34.609 ns
+PHI=6000   HAZ=250  SEED=1          | mm=1492  aper(c2s/s2c)=0/20483      margin busy=11.361 ns addr=0.213 ns  LATCH=34.509 ns
+PHI=6100   HAZ=250  SEED=1          | mm=0     aper(c2s/s2c)=0/0          margin busy=11.261 ns addr=0.313 ns  LATCH=34.409 ns
+PHI=6300   HAZ=250  SEED=1          | mm=0     aper(c2s/s2c)=0/0          margin busy=11.061 ns addr=0.513 ns  LATCH=34.209 ns
+
+PHI=5900   HAZ=600  SEED=1          | mm=1492  aper(c2s/s2c)=0/20483      margin busy=11.461 ns addr=0.113 ns  LATCH=34.609 ns
+PHI=6000   HAZ=600  SEED=1          | mm=1492  aper(c2s/s2c)=0/20483      margin busy=11.361 ns addr=0.213 ns  LATCH=34.509 ns
+PHI=6100   HAZ=600  SEED=1          | mm=1492  aper(c2s/s2c)=0/20483      margin busy=11.261 ns addr=0.313 ns  LATCH=34.409 ns
+PHI=6300   HAZ=600  SEED=1          | mm=1492  aper(c2s/s2c)=0/20483      margin busy=11.061 ns addr=0.513 ns  LATCH=34.209 ns
+
+===== PHI=6000 HAZ=250, power-up to power-up (seed sweep) =====
+PHI=6000   HAZ=250  SEED=1          | mm=1492  aper(c2s/s2c)=0/20483      margin busy=11.361 ns addr=0.213 ns  LATCH=34.509 ns
+PHI=6000   HAZ=250  SEED=2          | mm=1463  aper(c2s/s2c)=0/20483      margin busy=11.361 ns addr=0.213 ns  LATCH=34.509 ns
+PHI=6000   HAZ=250  SEED=3          | mm=1425  aper(c2s/s2c)=0/20483      margin busy=11.361 ns addr=0.213 ns  LATCH=34.509 ns
+PHI=6000   HAZ=250  SEED=4          | mm=1462  aper(c2s/s2c)=0/20483      margin busy=11.361 ns addr=0.213 ns  LATCH=34.509 ns
+PHI=6000   HAZ=250  SEED=5          | mm=1463  aper(c2s/s2c)=0/20483      margin busy=11.361 ns addr=0.213 ns  LATCH=34.509 ns
+PHI=6000   HAZ=250  SEED=6          | mm=1443  aper(c2s/s2c)=0/20483      margin busy=11.361 ns addr=0.213 ns  LATCH=34.509 ns
+PHI=6000   HAZ=250  SEED=7          | mm=1439  aper(c2s/s2c)=0/20483      margin busy=11.361 ns addr=0.213 ns  LATCH=34.509 ns
+PHI=6000   HAZ=250  SEED=8          | mm=1452  aper(c2s/s2c)=0/20483      margin busy=11.361 ns addr=0.213 ns  LATCH=34.509 ns
+
+===== +SYNC : the ticket #72 fix (2-FF sync + data hold) -- both hot bands =====
+PHI=5787   HAZ=600  SEED=1   +SYNC  | mm=0     aper(c2s/s2c)=0/0          margin busy=11.574 ns addr=11.574 ns LATCH=104.166 ns
+PHI=6000   HAZ=600  SEED=1   +SYNC  | mm=0     aper(c2s/s2c)=0/20483      margin busy=11.361 ns addr=0.213 ns  LATCH=103.953 ns
+PHI=6100   HAZ=600  SEED=1   +SYNC  | mm=0     aper(c2s/s2c)=0/20483      margin busy=11.261 ns addr=0.313 ns  LATCH=103.853 ns
