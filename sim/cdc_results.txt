@@ -179,3 +179,66 @@ WHAT THIS SWEEP DOES *NOT* SHOW (Workshop/BENCH.md):
   class memory_ctrl.v runs and @build's STA on build_nano is what checks it.
   Hardware close (#72): 10 cold power-ups, o_rom_a advancing through $E127 and
   reaching $F3xx -- still owed, off this sim.
+
+
+==================================================================================
+ticket #72b -- read-data return: settle wait restored.  2026-09-03  @design
+==================================================================================
+WHY #72 WAS NOT SUFFICIENT (round 8, hardware -- docs/PLAN.md #70 notes):
+  #72 relocated the CPU-port FSM onto clk_27m and killed the wrong-ADDRESS
+  whole-cache-line corruption (round 7's $0B16 mechanism). Round-8 reset-anchored
+  GAO captures on the #72 core (S1 warm reset, 7c722c9):
+    press 1 : reset vector $1FFE->$27,$E1 CORRECT, o_rom_a walks $0127..$0133
+              sequentially, runs the $0140 TAI move, reaches $13F8 (CPU $F3F8).
+              BUT 4 of 34 distinct delivered bytes wrong, ALL SINGLE-BIT
+              ($012C $73/$53, $0133 $01/$05, $0905 $CD/$8D, $090D $89/$A9).
+    press 2 : 18 wrong bytes, many MULTI-bit (xor $A0/$C7/$84/$81), $1FFE itself
+              $2D not $27 -> dead boot. Overlap with press 1: ONE byte.
+  Error count swings 4 <-> 18 boot to boot, addresses non-repeating = metastable
+  capture on the clk_108m -> clk_27m read-data return, exactly what #71's "does
+  not prove" line flagged (the reset burst lacks structural slack). NOT the
+  address side #72 fixed.
+
+RUNG 2 -- what the working reference does that the port dropped:
+  memory_ctrl.v (protected) NEVER latches read data on the completing edge. Its
+  clk_27m sdram_seq FSM gates `ram_dout <= RamDbi` / `ram_dout_w <= RamDbiW` on
+  `wait3 >= 2` (memory_ctrl.v:239-245) -- an explicit 2-clk_27m settle after the
+  clk_108m command engine is done. memory_ctrl.v:196-217 records why: latching
+  early "captured the PREVIOUS transaction's data ... Every read was stale".
+  pce_sdram_ctrl's C_RD1 latched {p2_dout48[47:32], p2_dout} the instant
+  p2_done_sys fired. No settle. And the code comment claiming sdram.sv registers
+  p2_dout/p2_dout48 "one clk_108m BEFORE it flips p2_ack" is BACKWARDS:
+  sdram.sv:386-388 writes p2_dout and toggles p2_ack on the SAME edge
+  (STATE_READ_0); p2_dout48[31:0] lands a clk_108m LATER at STATE_READ_1
+  (sdram.sv:428-432).
+
+CHANGE (rtl/pce_sdram_ctrl.v only, not a protected file; +~30 / -14):
+  New state C_RDS between C_RD1 and C_DONE. C_RD1 on p2_done_sys now only drops
+  p2_cs and arms a counter; C_RDS waits P2_SETTLE (=2, == memory_ctrl.v:239)
+  clk_27m, THEN reads {p2_dout48[47:32], p2_dout} directly and goes to C_DONE.
+  p2_dout/p2_dout48 hold their values until the NEXT access's STATE_READ_* (which
+  cannot start until C_RD1 re-asserts p2_cs), so the wait is safe. Cost: +2
+  clk_27m (~46 ns) per cache miss; ROM_RDY stalls the CPU on a miss so CPU-port
+  latency is free (module header).
+
+SIM (iverilog, SIZE=8192):
+  * tb_romload.v -DSHORT           : PASS  0 / 8192  (copy 10239 w, readback 8398 r)
+  * tb_cdc.v +PHI=0    +HAZ=0      : PASS  mm=0   (control == tb_romload)
+  * tb_cdc.v +PHI=6000 +HAZ=0      : PASS  mm=0   (control, reverse-hot alignment)
+  Regression guard only: the full-copy + stride-4 all-miss readback stay
+  byte-clean with C_RDS inserted, on both clock alignments, with VDC chipset
+  traffic + the arbiter running.
+
+WHAT SIM DOES *NOT* SHOW (Workshop/BENCH.md), same as #72:
+  The residual crossing is clk_27m<->clk_108m synchronous-related (CLKDIV /2 off
+  one rPLL). Deterministic Icarus has no setup/hold aperture, so it reads mm=0
+  with OR without the settle wait -- it cannot exercise the silicon metastability
+  #72b targets. The evidence for #72b is the rung-2 diff (the reference has this
+  wait and ties it, in its own comments, to exactly the "every read stale"
+  failure round 8 shows) + regression-clean sim. @build STA on build_nano_gao
+  (Fmax >= 43.2 MHz, no new severe clk_27m<->clk_108m violations) and Dennis's
+  next round-8 capture are the close.
+
+HARDWARE CLOSE (#72): 10 cold power-ups on the #72b core, o_rom_a advancing
+  through $E127 into $F3xx on all 10, 64 consecutive delivered bytes vs game.pce
+  with zero mismatches. Still owed, off this sim.

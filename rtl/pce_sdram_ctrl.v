@@ -290,10 +290,36 @@ wire ch_done = (ch_ack != ch_ack_d);
 //
 // p2_ack is a 1-clk_108m-wide TOGGLE pulse; a half-rate clk_27m consumer can
 // fall entirely between two of its edges and miss it. So 2-FF synchronise the
-// toggle into clk_27m and edge-detect there. sdram.sv registers p2_dout /
-// p2_dout48 at STATE_READ_0, one clk_108m BEFORE it flips p2_ack, so by the
-// time p2_done_sys arrives (2-3 clk_27m = 4-6 clk_108m later) the data has been
-// stable for several clk_108m and the FSM samples it directly.
+// toggle into clk_27m and edge-detect there (p2_done_sys).
+//
+// **#72b -- the read-data return needs a SETTLE WAIT, not an immediate latch.**
+// The pre-#72 comment here claimed sdram.sv "registers p2_dout / p2_dout48 at
+// STATE_READ_0, one clk_108m BEFORE it flips p2_ack". That is BACKWARDS:
+// sdram.sv:386-388 writes p2_dout and toggles p2_ack on the SAME clk_108m edge
+// (STATE_READ_0), and for a 4-byte-aligned CPU read p2_dout48[31:0] is written
+// a further clk_108m later at STATE_READ_1 (sdram.sv:428-432, addr_0=0 branch).
+// So the clk_108m -> clk_27m data return is NOT long-settled when p2_done_sys
+// lands -- and round 8 (2026-09-03, S1 presses 1-2) showed it: non-deterministic
+// single-/multi-bit wrong ROM bytes, error count swinging 4 <-> 18 boot to boot,
+// the reset vector itself corrupted once. #72 (FSM onto clk_27m) killed the
+// wrong-ADDRESS cache-line corruption; this is the wrong-BIT residual on the
+// data return that #71's "does not prove" line flagged.
+//
+// memory_ctrl.v -- the protected reference -- never latches on the completing
+// edge: memory_ctrl.v:239 gates `ram_dout <= RamDbi` on `wait3 >= 2`, an
+// explicit 2-clk_27m settle after its clk_108m command engine is done, and its
+// comment (memory_ctrl.v:196-217) records that latching early "captured the
+// PREVIOUS transaction's data ... Every read was stale". The NanoMig port
+// dropped that wait. C_RDS below is the port of it: p2_done_sys -> wait
+// P2_SETTLE clk_27m -> THEN read {p2_dout48[47:32], p2_dout} directly. By that
+// edge the clk_108m registers have held their values for p2_done_sys latency
+// (2-3 clk_27m) + P2_SETTLE more -- ~5 clk_27m, many clk_108m -- so the clk_27m
+// capture never lands near a clk_108m update of them. Costs P2_SETTLE clk_27m
+// (~46 ns) per cache miss; ROM_RDY stalls the CPU on a miss anyway, so CPU-port
+// latency here is free (see the module header).
+localparam [1:0] P2_SETTLE = 2'd2;   // == memory_ctrl.v:239 `wait3 >= 2`
+reg [1:0] p2_wait = 2'd0;
+
 reg p2_ack_s1 = 0, p2_ack_s2 = 0, p2_ack_s3 = 0;
 always @(posedge clk_27m or negedge bus_reset_n) begin
     if (!bus_reset_n) begin
@@ -356,7 +382,9 @@ localparam C_IDLE = 3'd0,
            C_RD0  = 3'd2,
            C_RD1  = 3'd3,
            C_DONE = 3'd4,
-           C_RD1A = 3'd5;   // one cycle with p2_cs LOW between the two halves
+           C_RD1A = 3'd5,   // one cycle with p2_cs LOW between the two halves
+           C_RDS  = 3'd6;   // #72b: settle wait before latching the read data
+                            // (== memory_ctrl.v:239 `wait3 >= 2`)
 reg [2:0]  cstate = C_IDLE;
 assign cstate_out = cstate;
 assign dbg_sync   = sync;
@@ -461,6 +489,7 @@ always @(posedge clk_27m or negedge bus_reset_n) begin
         ram_dout   <= 8'd0;
         ram_dout_w <= 32'd0;
         word0      <= 16'd0;
+        p2_wait    <= 2'd0;
     end else begin
         case (cstate)
 
@@ -541,29 +570,50 @@ always @(posedge clk_27m or negedge bus_reset_n) begin
             cstate <= C_RD1;
         end
 
+        // **#72b: the completing edge only tells us the clk_108m side is
+        // DONE -- it is NOT when we read the data.** Drop p2_cs, arm the
+        // settle counter, and hand off to C_RDS. p2_dout / p2_dout48 hold
+        // their values (sdram.sv writes them only at the NEXT access's
+        // STATE_READ_*, which cannot start until C_RD1 re-asserts p2_cs),
+        // so waiting is safe and the values do not move under us.
         C_RD1:
             if (p2_done_sys) begin
-                p2_cs      <= 1'b0;
-                // beat0 32-bit SDRAM word = {p2_dout, p2_dout48[47:32]} in
-                // {hi16, lo16} order. The write path put ROM bytes 0,1 in the
-                // low 16 and 2,3 in the high 16 (sdram.sv WIDTH32 DQM), so:
-                //   p2_dout       = {ROM1, ROM0}
-                //   p2_dout48[47:32] = {ROM3, ROM2}
-                // rom_loader wants line_data[7:0]=ROM0 .. [31:24]=ROM3:
-                ram_dout_w <= {p2_dout48[47:32], p2_dout};
-                ram_dout   <= (ram_addr[1:0] == 2'd0) ? p2_dout[7:0]        // ROM0
-                            : (ram_addr[1:0] == 2'd1) ? p2_dout[15:8]       // ROM1
-                            : (ram_addr[1:0] == 2'd2) ? p2_dout48[39:32]    // ROM2
-                            :                           p2_dout48[47:40];   // ROM3
-                cstate     <= C_DONE;
+                p2_cs   <= 1'b0;
+                p2_wait <= 2'd0;
+                cstate  <= C_RDS;
             end
 
+        // **Port of memory_ctrl.v:239-245 (`wait3 >= 2`).** Wait P2_SETTLE
+        // clk_27m, THEN read {p2_dout48[47:32], p2_dout} directly. By this
+        // edge those clk_108m registers have been stable for the p2_done_sys
+        // sync latency (2-3 clk_27m) + P2_SETTLE more -- the clk_27m capture
+        // is nowhere near a clk_108m edge that updates them, which is the
+        // structural slack #72 dropped and round 8 needed.
+        //
+        // beat0 32-bit SDRAM word = {p2_dout, p2_dout48[47:32]} in
+        // {hi16, lo16} order. The write path put ROM bytes 0,1 in the low 16
+        // and 2,3 in the high 16 (sdram.sv WIDTH32 DQM), so:
+        //   p2_dout          = {ROM1, ROM0}
+        //   p2_dout48[47:32] = {ROM3, ROM2}
+        // rom_loader wants line_data[7:0]=ROM0 .. [31:24]=ROM3:
+        C_RDS:
+            if (p2_wait >= P2_SETTLE) begin
+                ram_dout_w <= {p2_dout48[47:32], p2_dout};
+                ram_dout   <= (ram_addr[1:0] == 2'd0) ? p2_dout[7:0]      // ROM0
+                            : (ram_addr[1:0] == 2'd1) ? p2_dout[15:8]     // ROM1
+                            : (ram_addr[1:0] == 2'd2) ? p2_dout48[39:32]  // ROM2
+                            :                           p2_dout48[47:40]; // ROM3
+                cstate     <= C_DONE;
+            end else
+                p2_wait <= p2_wait + 2'd1;
+
         C_DONE: begin
-            // Data is valid now. ram_dout_w was written in C_RD1 (this same
-            // clk_27m domain since #72), so clearing busy here hands rom_loader
-            // a fully-settled word on the same clock -- its S_FETCHED reads on
-            // `!ram_busy`. No cross-domain race; latching half a cycle late is
-            // what made every read stale on 2026-08-25, and that path is gone.
+            // Data is valid now. ram_dout_w was written in C_RDS after the
+            // settle wait, this same clk_27m domain -- clearing busy here
+            // hands rom_loader a fully-settled word on the same clock (its
+            // S_FETCHED reads on `!ram_busy`). Latching half a cycle late is
+            // what made every read stale on 2026-08-25; #72 removed the
+            // handshake crossing, #72b restores the reference's settle wait.
             ram_busy <= 1'b0;
             if (!ram_req) cstate <= C_IDLE;
         end
