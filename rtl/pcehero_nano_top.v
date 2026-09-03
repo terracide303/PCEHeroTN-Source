@@ -105,6 +105,10 @@ module pcehero_nano_top (
 
     output wire [5:0] led,
 
+    // S1 user button (Tang Nano 20K pin 88), active low. The only manual
+    // reset this board has -- see "S1 -- the manual CPU reset" below.
+    input  wire       s1,
+
     // On-board WS2812 RGB LED data pin. Unused by this core. Driven to a
     // DEFINED low rather than left floating: a floating WS2812 line couples
     // switching noise / ground bounce into a compact PCB and can knock a PLL
@@ -275,9 +279,40 @@ always @(posedge clk_sys) begin
     end
 end
 
+// ---------------------------------------------------------------------------
+// S1 -- the manual CPU reset. This board has no reset line, and its one USB-C
+// carries both board power and the GAO JTAG, so a power-cycle drops the
+// analyzer link. That makes the round-8 trigger (o_rom_a == $1FFE, fetched
+// once at reset) impossible to arm across a power-cycle. S1 restarts the CPU
+// with the cable connected instead: arm the analyzer, press S1, the reset
+// vector is re-fetched and the trigger fires.
+//
+// S1 gates reset_n only -- the SDRAM controller, rom_loader and the VRAM
+// clear all run on sys_rst_n and are left alone, so the ROM stays in SDRAM
+// and is not re-copied. This is a WARM reset: it re-runs the CPU boot but not
+// the flash->SDRAM load or the SDRAM power-on contents. Adequate for the
+// o_rom_a boot-stream question; a true cold boot still needs a power-cycle.
+//
+// Debounced ~1.5 ms (2^16 clk_sys @ ~44 MHz): without it, contact bounce on
+// RELEASE would re-assert reset a few times over ~1 ms, and a bounce landing
+// mid-capture would corrupt the 1024-sample GAO window.
+reg  [2:0] s1_sync = 3'b111;              // async pin -> clk_sys (+1 extra stage)
+always @(posedge clk_sys) s1_sync <= {s1_sync[1:0], s1};
+reg         s1_db  = 1'b1;                // debounced level, 1 = released
+reg  [15:0] s1_cnt = 16'd0;
+always @(posedge clk_sys) begin
+    if (s1_sync[2] == s1_db) s1_cnt <= 16'd0;    // stable -> hold, clear timer
+    else begin
+        s1_cnt <= s1_cnt + 1'b1;                 // changed -> time how long
+        if (&s1_cnt) s1_db <= s1_sync[2];        // stable long enough -> accept
+    end
+end
+wire s1_core_rst = ~s1_db;                // pressed (low) => hold the core in reset
+
 // The core stays in reset until the ROM is loaded AND VRAM is zeroed, so the
-// CPU can never observe the garbage this exists to remove.
-wire reset_n    = sys_rst_n & ~loading & ~vram_clearing;
+// CPU can never observe the garbage this exists to remove. S1 adds a manual
+// hold on top of that.
+wire reset_n    = sys_rst_n & ~loading & ~vram_clearing & ~s1_core_rst;
 wire core_reset = ~reset_n;
 wire cold_reset = ~reset_n;
 
