@@ -115,7 +115,6 @@
             <Signal capture_enable="true">g10_wraddr[3]</Signal>
             <Signal capture_enable="true">g10_wraddr[2]</Signal>
             <Signal capture_enable="true">g10_wraddr[1]</Signal>
-            <Signal capture_enable="true">g10_wraddr[0]</Signal>
             <Signal capture_enable="true">g10_p2we</Signal>
         </SignalList>
         <Triggers>
