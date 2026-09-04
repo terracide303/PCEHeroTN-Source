@@ -2368,24 +2368,28 @@ always @(posedge clk_sys) g7_linedat_hi <= loader.line_data[31:8];
 // TRIGGER on g10_wr0138 == 1 (a unique compound decode -- dedup-safe; loader.state
 // is NOT re-tapped here, g_ldst already carries it). trigger_pos ~32, 512 deep.
 // The copy runs once, ~55 ms into boot: arm, power-cycle, NO S1, NO FORCE.
-reg [15:0] g10_wraddr;   // loader ram_addr[15:0] -- which cell is being written
+//
+// **Round-10 build attempt 1 (system32-45) errored 7 tap bits (PA2091):**
+// under WORD_WRITE(1) these are constant or 1-bit-equivalent, so GAO can't
+// place them -- `p2_ds` is *definitionally* 2'b00 on every copy write,
+// `O_sdram_dqm` is then fully determined by `ram_addr[1]` (1100 / 0011), and
+// `ram_addr[0]` is always 0 (word-aligned). Dropped: g10_p2ds, g10_dqm,
+// g10_wraddr[0]. They carry no information in this mode -- the data-path taps
+// (wrword / p2din / sddin / dq) are what answer #75.
+reg [15:1] g10_wraddr;   // loader ram_addr[15:1] -- which cell (bit 0 always 0)
 reg [15:0] g10_wrword;   // ram_din16 -- the assembled {odd,even} WORD_WRITE word
 reg [15:0] g10_p2din;    // pce_sdram_ctrl.p2_din -- what the controller hands sdram.sv
-reg [1:0]  g10_p2ds;     // pce_sdram_ctrl.p2_ds  -- 00 while WORD_WRITE(1)
 reg        g10_p2we;     // pce_sdram_ctrl.p2_we
 reg [15:0] g10_sddin;    // sdram.sv's internal ram_din -- the value it puts on sd_data
-reg [3:0]  g10_dqm;      // O_sdram_dqm -- the mask that actually leaves the FPGA
 reg [15:0] g10_dq;       // IO_sdram_dq[15:0] -- pad readback during the write
 reg        g10_wen_n;    // O_sdram_wen_n -- WRITE command on the bus (active low)
 reg        g10_wr0138;   // TRIGGER: loader in S_WRITE with ram_addr == $000138
 always @(posedge clk_sys) begin
-    g10_wraddr <= ram_addr[15:0];
+    g10_wraddr <= ram_addr[15:1];
     g10_wrword <= ram_din16;
     g10_p2din  <= memory.p2_din;
-    g10_p2ds   <= memory.p2_ds;
     g10_p2we   <= memory.p2_we;
     g10_sddin  <= memory.ram.ram_din;
-    g10_dqm    <= O_sdram_dqm;
     g10_dq     <= IO_sdram_dq[15:0];
     g10_wen_n  <= O_sdram_wen_n;
     g10_wr0138 <= (loader.state == 3'd2) && (ram_addr == 23'h000138);
@@ -2407,7 +2411,7 @@ always @(posedge clk_sys)
                    g5_crd1, g5_yield, g5_cpupend, g5_chcs,
                    g6_sync_seen, g6_p2ack_seen, g6_sync_beat, g6_sync_div,
                    frp_phase, g7_linedat_hi,
-                   g10_wraddr, g10_wrword, g10_p2din, g10_p2ds, g10_p2we,
-                   g10_sddin, g10_dqm, g10_dq, g10_wen_n, g10_wr0138 };
+                   g10_wraddr, g10_wrword, g10_p2din, g10_p2we,
+                   g10_sddin, g10_dq, g10_wen_n, g10_wr0138 };
 
 endmodule

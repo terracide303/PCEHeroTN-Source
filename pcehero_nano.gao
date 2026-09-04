@@ -50,7 +50,6 @@
             <Signal capture_enable="true">g10_wraddr[3]</Signal>
             <Signal capture_enable="true">g10_wraddr[2]</Signal>
             <Signal capture_enable="true">g10_wraddr[1]</Signal>
-            <Signal capture_enable="true">g10_wraddr[0]</Signal>
             <Signal capture_enable="true">g10_wrword[15]</Signal>
             <Signal capture_enable="true">g10_wrword[14]</Signal>
             <Signal capture_enable="true">g10_wrword[13]</Signal>
@@ -83,8 +82,6 @@
             <Signal capture_enable="true">g10_p2din[2]</Signal>
             <Signal capture_enable="true">g10_p2din[1]</Signal>
             <Signal capture_enable="true">g10_p2din[0]</Signal>
-            <Signal capture_enable="true">g10_p2ds[1]</Signal>
-            <Signal capture_enable="true">g10_p2ds[0]</Signal>
             <Signal capture_enable="true">g10_p2we</Signal>
             <Signal capture_enable="true">g10_sddin[15]</Signal>
             <Signal capture_enable="true">g10_sddin[14]</Signal>
@@ -102,10 +99,6 @@
             <Signal capture_enable="true">g10_sddin[2]</Signal>
             <Signal capture_enable="true">g10_sddin[1]</Signal>
             <Signal capture_enable="true">g10_sddin[0]</Signal>
-            <Signal capture_enable="true">g10_dqm[3]</Signal>
-            <Signal capture_enable="true">g10_dqm[2]</Signal>
-            <Signal capture_enable="true">g10_dqm[1]</Signal>
-            <Signal capture_enable="true">g10_dqm[0]</Signal>
             <Signal capture_enable="true">g10_dq[15]</Signal>
             <Signal capture_enable="true">g10_dq[14]</Signal>
             <Signal capture_enable="true">g10_dq[13]</Signal>
