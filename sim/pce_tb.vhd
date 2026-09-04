@@ -31,7 +31,22 @@ entity pce_tb is
         ROM_PATH    : string  := "roms/game.pce";
         VRAM_INIT   : string  := "zeros";
         SIM_CYCLES  : natural := 4_000_000;
-        ROM_LATENCY : natural := 0
+        ROM_LATENCY : natural := 0;
+        -- #81: r9_analysis.md's crash hypothesis needs a LIVE 6280 timer and a
+        -- serviceable IRQ, neither of which this bench produces on its own
+        -- (HUC6280.vhd resets TMR_EN<='0'; the boot's SEI is never followed by
+        -- a CLI in-window -- see docs/SIM_NOTES.md 2026-09-04 / #77).
+        --   TIQ_INJECT=1  force TMR_EN='1' (live timer only)
+        --   TIQ_INJECT=2  also hold P(FLAG_I)='0' for TIQ_FLAGI_CYCLES so one
+        --                 timer IRQ can actually be taken
+        -- Injection arms once PC is past the reset-routine TAI at $E140. This
+        -- is an INJECTED PREMISE, not a hardware observation: it asks "IF the
+        -- timer is live and an IRQ can be taken, does the CPU then derail to
+        -- r9_analysis.md's $E231 BRK loop?"
+        TIQ_INJECT       : natural := 0;
+        -- cap on the FLAG_I / TMR_IRQ force window (clk_sys cycles). Kept well
+        -- under the ~570-cycle branch-free stretch between the TAI and $F3xx.
+        TIQ_FLAGI_CYCLES : natural := 400
     );
 end entity pce_tb;
 
@@ -301,6 +316,19 @@ begin
         -- independent gate on top of the $1402 hardware mask
         -- (HUC6280_CPU.vhd:488: GOT_INT requires "not P(FLAG_I)" too).
         alias cpu_p is << signal .pce_tb.dut.CPU.CORE.P : std_logic_vector(7 downto 0) >>;
+
+        -- #81: the 6280 timer internals, in HUC6280.vhd's architecture (one
+        -- level up from CORE). TMR_EN gates the prescaler; TMR_IRQ is the raw
+        -- timer-expiry flag that becomes CPU_IRQT_N. With TIQ_INJECT=1 the
+        -- process below forces TMR_EN='1' for the whole post-setup run so the
+        -- prescaler counts and TMR_IRQ actually fires (r9's premise), and the
+        -- others are logged so the chain timer->IRQT->vector is visible.
+        alias tmr_en    is << signal .pce_tb.dut.CPU.TMR_EN    : std_logic >>;
+        alias tmr_irq   is << signal .pce_tb.dut.CPU.TMR_IRQ   : std_logic >>;
+        alias tmr_value is << signal .pce_tb.dut.CPU.TMR_VALUE : std_logic_vector(6 downto 0) >>;
+        -- GOT_INT (HUC6280_CPU.vhd) goes '1' the cycle the core commits to an
+        -- interrupt sequence -- the release trigger for the FLAG_I hold below.
+        alias got_int   is << signal .pce_tb.dut.CPU.CORE.GOT_INT : std_logic >>;
 
         -- Free-running clk_sys cycle count, for "cycle, value, and PC" logs
         -- (SIM_PLAN.md 2026-08-27 update, step 2) -- report's own @time is
@@ -755,6 +783,177 @@ begin
                        to_hstring(cpu_pc) & " @ " & time'image(now);
             end if;
             in_loop_before := in_loop_now;
+        end if;
+    end process;
+
+    -- ===== #81: forced-live-timer / FLAG_I-clear injection ================
+    --
+    -- r9_analysis.md's prime suspect: `$0137 STZ $0C01` executing as the
+    -- mutated `STZ $0CCC` (because ROM byte $0138 reads $CC) leaves the 6280
+    -- timer in whatever state it powered up in; a timer IRQ then dispatched
+    -- through an uninitialised vector traps the CPU in the $E231 BRK loop.
+    --
+    -- #77 showed this bench cannot exercise that on its own: HUC6280.vhd
+    -- resets TMR_EN<='0', so a skipped `STZ $0C01` changes nothing, and
+    -- FLAG_I (set by the boot's SEI) never clears in-window so no IRQ of any
+    -- kind is serviced. This process supplies the missing premises once the
+    -- reset routine is PAST the `TAI $E231,$2000,$2000` block move at $E140
+    -- (first PC >= $E148 and still in the reset routine, <= $E1FF -- arming
+    -- mid-TAI wedges the transfer, and #77's control shows the CPU jumps into
+    -- $F3xx VDC init only ~570 cycles after the TAI ends, so this window is
+    -- straight-line code -- TMA/STA/INC/TAM -- with no conditional branch):
+    --
+    --   TIQ_INJECT = 1  -- TMR_EN <= force '1', held for the rest of the run.
+    --                      Prescaler runs, TMR_IRQ fires on its own, CPU_IRQT_N
+    --                      pulses low. FLAG_I is NOT touched, so (matching
+    --                      hardware before any CLI) the pending IRQT is gated
+    --                      off -- tests "live timer alone".
+    --   TIQ_INJECT = 2  -- the full r9 premise. As 1, plus: TMR_IRQ forced '1'
+    --                      immediately (don't wait ~6 k cycles for the
+    --                      prescaler -- by then the CPU is deep in $F3xx), and
+    --                      P held with FLAG_I='0' until the core commits to the
+    --                      interrupt (GOT_INT='1') plus a few cycles to cover
+    --                      the P push, then P released. One taken IRQ is
+    --                      enough: it is pushed with I=0 and RTI restores I=0,
+    --                      so FLAG_I=0 self-sustains for every later IRQ. The
+    --                      P force spans only the branch-free window above, so
+    --                      the frozen non-I flags change no control flow.
+    --                      TMR_IRQ is released after TIQ_FLAGI_CYCLES so the
+    --                      real (still-forced) TMR_EN prescaler then drives it.
+    --
+    -- TMR_LATCH/TMR_VALUE are left at their reset 0.
+    --
+    -- If PC then reaches the $E231 BRK loop  -> r9's chain is mechanically
+    -- possible and #75 is its trigger. If PC still walks to $F3xx VDC init
+    -- (like the #77 control) -> the injected premise is NOT sufficient to
+    -- derail this CPU, and r9's prime suspect is refuted for the pure-VHDL path.
+    tiq_inject_proc : process
+        variable n : natural := 0;
+    begin
+        if TIQ_INJECT = 0 then
+            wait;                       -- inert unless explicitly enabled
+        end if;
+        -- wait until the reset routine is demonstrably PAST the TAI at $E140
+        loop
+            wait until rising_edge(CLK);
+            if RESET = '0'
+               and unsigned(cpu_pc) >= x"E148" and unsigned(cpu_pc) <= x"E1FF" then
+                exit;
+            end if;
+        end loop;
+        report "TIQ INJECT  mode=" & integer'image(TIQ_INJECT) &
+               " arming at PC=" & to_hstring(cpu_pc) &
+               " P=" & to_hstring(cpu_p) &
+               " cycle=" & integer'image(cycle_ctr) & " @ " & time'image(now);
+
+        -- live timer, held for the rest of the run
+        tmr_en <= force '1';
+
+        if TIQ_INJECT >= 2 then
+            -- assert the timer IRQ now, and hold FLAG_I low until the core
+            -- commits to the interrupt (GOT_INT), + 8 cycles for the P push,
+            -- capped at TIQ_FLAGI_CYCLES.
+            tmr_irq <= force '1';
+            n := 0;
+            while n < TIQ_FLAGI_CYCLES loop
+                cpu_p <= force (cpu_p(7 downto 3) & '0' & cpu_p(1 downto 0));
+                wait until rising_edge(CLK);
+                n := n + 1;
+                if got_int = '1' then
+                    for k in 0 to 7 loop
+                        cpu_p <= force (cpu_p(7 downto 3) & '0' & cpu_p(1 downto 0));
+                        wait until rising_edge(CLK);
+                    end loop;
+                    exit;
+                end if;
+            end loop;
+            cpu_p   <= release;
+            tmr_irq <= release;
+            report "TIQ INJECT  FLAG_I released (got_int seen=" &
+                   std_logic'image(got_int) & ") after " & integer'image(n) &
+                   " cycles, P=" & to_hstring(cpu_p) &
+                   " PC=" & to_hstring(cpu_pc) &
+                   " cycle=" & integer'image(cycle_ctr) & " @ " & time'image(now);
+        end if;
+
+        wait;                          -- keep TMR_EN forced
+    end process;
+
+    -- The timer -> IRQT -> vector -> PC chain, and the crash verdict.
+    tiq_chain_log : process
+        variable last_tmr_irq : std_logic := '0';
+        variable tiq_fires    : natural := 0;
+        variable irqt_fetches : natural := 0;
+        variable e231_hits    : natural := 0;
+        variable in_region_before : boolean := false;
+        variable in_region_now    : boolean;
+        variable verdict_said : boolean := false;
+        variable samp : natural := 0;
+    begin
+        wait until rising_edge(CLK);
+
+        if tmr_irq = '1' and last_tmr_irq = '0' then
+            tiq_fires := tiq_fires + 1;
+            if tiq_fires <= 12 then
+                report "TIQ FIRE   #" & integer'image(tiq_fires) &
+                       " TMR_IRQ 0->1  PC=" & to_hstring(cpu_pc) &
+                       " cycle=" & integer'image(cycle_ctr) &
+                       " @ " & time'image(now);
+            end if;
+        end if;
+        last_tmr_irq := tmr_irq;
+
+        -- IRQT vector fetch is ADDR_BUS = $FFFA/$FFFB (HUC6280_CPU.vhd:529)
+        if cpu_addr_bus = x"FFFA" then
+            irqt_fetches := irqt_fetches + 1;
+            if irqt_fetches <= 12 then
+                report "IRQT VECTOR FETCH #" & integer'image(irqt_fetches) &
+                       " (ADDR_BUS=FFFA) interrupted-PC=" & to_hstring(cpu_pc) &
+                       " cycle=" & integer'image(cycle_ctr) &
+                       " @ " & time'image(now);
+            end if;
+        end if;
+
+        -- the r9 crash landing pad: logical $E228..$E23F (the indirect-jump
+        -- table + the $E231/$E232 BRK pair + the $0233-style spin)
+        in_region_now := (unsigned(cpu_pc) >= x"E228" and unsigned(cpu_pc) <= x"E23F");
+        if in_region_now and not in_region_before then
+            report "CRASH?   PC entered $E228-$E23F (r9 landing pad), PC=" &
+                   to_hstring(cpu_pc) & " cycle=" & integer'image(cycle_ctr) &
+                   " @ " & time'image(now);
+        end if;
+        in_region_before := in_region_now;
+
+        if unsigned(cpu_pc) = x"E231" or unsigned(cpu_pc) = x"E232" then
+            e231_hits := e231_hits + 1;
+            if not verdict_said and e231_hits = 200 then
+                report "VERDICT  CPU is stuck at $E231/$E232 (>=200 samples) -- " &
+                       "r9's BRK loop REPRODUCED under TIQ_INJECT mode " &
+                       integer'image(TIQ_INJECT) & ". " &
+                       "cycle=" & integer'image(cycle_ctr) & " @ " & time'image(now);
+                verdict_said := true;
+            end if;
+        end if;
+
+        -- periodic progress line so a run that neither crashes nor reaches
+        -- VDC init is still legible
+        samp := samp + 1;
+        if samp mod 20000 = 0 then
+            report "TIQ TRACE  PC=" & to_hstring(cpu_pc) &
+                   " TMR_EN=" & std_logic'image(tmr_en) &
+                   " TMR_VALUE=" & to_hstring(tmr_value) &
+                   " tiq_fires=" & integer'image(tiq_fires) &
+                   " irqt_fetches=" & integer'image(irqt_fetches) &
+                   " e231_hits=" & integer'image(e231_hits) &
+                   " cycle=" & integer'image(cycle_ctr) &
+                   " @ " & time'image(now);
+        end if;
+
+        if sim_done then
+            report "TIQ SUMMARY  tiq_fires=" & integer'image(tiq_fires) &
+                   " irqt_fetches=" & integer'image(irqt_fetches) &
+                   " e231/e232_samples=" & integer'image(e231_hits) &
+                   " final PC=" & to_hstring(cpu_pc);
         end if;
     end process;
 

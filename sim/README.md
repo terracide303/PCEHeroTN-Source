@@ -111,6 +111,18 @@ Useful generic overrides (`-g<NAME>=<value>`):
   (default 4,000,000).
 - `ROM_LATENCY=<n>` -- add `n` cycles of registered ROM read latency, to
   confirm an answer isn't an artefact of the default "infinitely fast ROM."
+- `TIQ_INJECT=<1|2>` -- #81: force the 6280 timer live (`TMR_EN`), and for
+  `=2` also assert `TMR_IRQ` and hold `P(FLAG_I)='0'` for one taken IRQ, once
+  PC is past the reset-routine `TAI` at `$E140`. An **injected premise** for
+  r9_analysis.md's crash hypothesis, not a hardware observation.
+  **Blind spot:** the bench clears work RAM to `0` and the 6280 timer vector
+  `$FFFA` points at a real ROM handler (`$E23A`), so "a timer IRQ dispatched
+  through an uninitialised RAM vector" -- the thing r9 needs -- cannot happen
+  here. A clean result (CPU reaches `$F3xx`, no `$E231` BRK loop) refutes the
+  timer-vector path but says nothing about the IRQ1/BRK dispatch through stale
+  `$32xx`/`$20xx` RAM. `sim/run_r9tiq.sh`; `docs/SIM_NOTES.md` 2026-09-04 (#81).
+- `TIQ_FLAGI_CYCLES=<n>` -- cap on the mode-2 `FLAG_I`/`TMR_IRQ` force window
+  (default 400; kept under the ~570-cycle branch-free stretch before `$F3xx`).
 
 Reports print to stdout via VHDL `report`; redirect to a file to keep a log:
 
