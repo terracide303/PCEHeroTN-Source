@@ -2437,6 +2437,29 @@ always @(posedge clk_sys or negedge sys_rst_n) begin
     else if (loader.state == 3'd7) g12_verify_seen <= 1'b1;
 end
 
+// GAO TAP round 13 -- round 12's capture answered the question and then some.
+// g12_verify_seen FIRED, and in the same window g_ldst read a constant 4
+// (S_RUN) and g_loading a constant 0 for the entire 1024us -- the loader
+// completes fine, reaches S_RUN, and drops `loading`. But g_resetn read a
+// constant 0 in the SAME window (consistent with M1's clean multi-power-cycle
+// negative: the core never leaves reset, over several SECONDS, not just this
+// 1024us snapshot). So the loader was never the hang -- something AFTER it is.
+//
+// `reset_n = sys_rst_n & ~loading & ~vram_clearing & ~s1_core_rst` (line 315).
+// `s1_db` inits to 1 (released) so `s1_core_rst` is inactive by default --
+// not a live candidate. `vram_clearing = ~vclr_cnt[15] & ~loading` (line 267):
+// once loading drops, a 16-bit counter must reach 32768 (bit 15) via
+// `video_dlclk` falling edges -- FREE-RUNNING (line 218-239, the round-5
+// sync-death fix), ~6 ms. In theory nothing gates it once `loading` is 0.
+// Untested -- `vclr_cnt` itself has never been a GAO tap (only `g5_vclrcnt`,
+// a boolean activity counter of `vram_clearing`, exists, and that answers a
+// different question). One wire-through copy, same pattern as every other
+// `g_* <= existing_reg` tap in this file (g_ldst, g_resetn, g_loading, ...) --
+// not a dedup risk, `vclr_cnt`'s own recurrence is `vclr_cnt <= vclr_cnt + 1`,
+// a different expression.
+reg [15:0] g13_vclrcnt;   // live copy of vclr_cnt -- bit 15 set = clear done
+always @(posedge clk_sys) g13_vclrcnt <= vclr_cnt;
+
 // **GAO KEEP without a fast LED.** gowinsynthesis honours neither syn_keep form
 // here; the only thing that keeps a tap alive is real fanout. So XOR every g_*
 // into `gao_keep` and fold it into the heartbeat increment -- the heartbeat pin
@@ -2455,6 +2478,6 @@ always @(posedge clk_sys)
                    frp_phase, g7_linedat_hi,
                    g10_seen, g10_sddin_l,
                    g10_dq_l, g10_wen_n_l, g10_wraddr, g10_p2we,
-                   g12_verify_seen };
+                   g12_verify_seen, g13_vclrcnt };
 
 endmodule

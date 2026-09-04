@@ -85,6 +85,22 @@
             <Signal capture_enable="true">g10_wraddr[1]</Signal>
             <Signal capture_enable="true">g10_p2we</Signal>
             <Signal capture_enable="true">g12_verify_seen</Signal>
+            <Signal capture_enable="true">g13_vclrcnt[15]</Signal>
+            <Signal capture_enable="true">g13_vclrcnt[14]</Signal>
+            <Signal capture_enable="true">g13_vclrcnt[13]</Signal>
+            <Signal capture_enable="true">g13_vclrcnt[12]</Signal>
+            <Signal capture_enable="true">g13_vclrcnt[11]</Signal>
+            <Signal capture_enable="true">g13_vclrcnt[10]</Signal>
+            <Signal capture_enable="true">g13_vclrcnt[9]</Signal>
+            <Signal capture_enable="true">g13_vclrcnt[8]</Signal>
+            <Signal capture_enable="true">g13_vclrcnt[7]</Signal>
+            <Signal capture_enable="true">g13_vclrcnt[6]</Signal>
+            <Signal capture_enable="true">g13_vclrcnt[5]</Signal>
+            <Signal capture_enable="true">g13_vclrcnt[4]</Signal>
+            <Signal capture_enable="true">g13_vclrcnt[3]</Signal>
+            <Signal capture_enable="true">g13_vclrcnt[2]</Signal>
+            <Signal capture_enable="true">g13_vclrcnt[1]</Signal>
+            <Signal capture_enable="true">g13_vclrcnt[0]</Signal>
         </SignalList>
         <Triggers>
             <Trigger index="0">
