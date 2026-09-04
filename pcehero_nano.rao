@@ -34,7 +34,72 @@
             <Signal capture_enable="true">g_lhit</Signal>
             <Signal capture_enable="true">g_resetn</Signal>
             <Signal capture_enable="true">g_loading</Signal>
-            <Signal capture_enable="true">g10_wr0138</Signal>
+            <Signal capture_enable="true">g10_seen</Signal>
+            <Signal capture_enable="true">g10_wrword_l[15]</Signal>
+            <Signal capture_enable="true">g10_wrword_l[14]</Signal>
+            <Signal capture_enable="true">g10_wrword_l[13]</Signal>
+            <Signal capture_enable="true">g10_wrword_l[12]</Signal>
+            <Signal capture_enable="true">g10_wrword_l[11]</Signal>
+            <Signal capture_enable="true">g10_wrword_l[10]</Signal>
+            <Signal capture_enable="true">g10_wrword_l[9]</Signal>
+            <Signal capture_enable="true">g10_wrword_l[8]</Signal>
+            <Signal capture_enable="true">g10_wrword_l[7]</Signal>
+            <Signal capture_enable="true">g10_wrword_l[6]</Signal>
+            <Signal capture_enable="true">g10_wrword_l[5]</Signal>
+            <Signal capture_enable="true">g10_wrword_l[4]</Signal>
+            <Signal capture_enable="true">g10_wrword_l[3]</Signal>
+            <Signal capture_enable="true">g10_wrword_l[2]</Signal>
+            <Signal capture_enable="true">g10_wrword_l[1]</Signal>
+            <Signal capture_enable="true">g10_wrword_l[0]</Signal>
+            <Signal capture_enable="true">g10_p2din_l[15]</Signal>
+            <Signal capture_enable="true">g10_p2din_l[14]</Signal>
+            <Signal capture_enable="true">g10_p2din_l[13]</Signal>
+            <Signal capture_enable="true">g10_p2din_l[12]</Signal>
+            <Signal capture_enable="true">g10_p2din_l[11]</Signal>
+            <Signal capture_enable="true">g10_p2din_l[10]</Signal>
+            <Signal capture_enable="true">g10_p2din_l[9]</Signal>
+            <Signal capture_enable="true">g10_p2din_l[8]</Signal>
+            <Signal capture_enable="true">g10_p2din_l[7]</Signal>
+            <Signal capture_enable="true">g10_p2din_l[6]</Signal>
+            <Signal capture_enable="true">g10_p2din_l[5]</Signal>
+            <Signal capture_enable="true">g10_p2din_l[4]</Signal>
+            <Signal capture_enable="true">g10_p2din_l[3]</Signal>
+            <Signal capture_enable="true">g10_p2din_l[2]</Signal>
+            <Signal capture_enable="true">g10_p2din_l[1]</Signal>
+            <Signal capture_enable="true">g10_p2din_l[0]</Signal>
+            <Signal capture_enable="true">g10_sddin_l[15]</Signal>
+            <Signal capture_enable="true">g10_sddin_l[14]</Signal>
+            <Signal capture_enable="true">g10_sddin_l[13]</Signal>
+            <Signal capture_enable="true">g10_sddin_l[12]</Signal>
+            <Signal capture_enable="true">g10_sddin_l[11]</Signal>
+            <Signal capture_enable="true">g10_sddin_l[10]</Signal>
+            <Signal capture_enable="true">g10_sddin_l[9]</Signal>
+            <Signal capture_enable="true">g10_sddin_l[8]</Signal>
+            <Signal capture_enable="true">g10_sddin_l[7]</Signal>
+            <Signal capture_enable="true">g10_sddin_l[6]</Signal>
+            <Signal capture_enable="true">g10_sddin_l[5]</Signal>
+            <Signal capture_enable="true">g10_sddin_l[4]</Signal>
+            <Signal capture_enable="true">g10_sddin_l[3]</Signal>
+            <Signal capture_enable="true">g10_sddin_l[2]</Signal>
+            <Signal capture_enable="true">g10_sddin_l[1]</Signal>
+            <Signal capture_enable="true">g10_sddin_l[0]</Signal>
+            <Signal capture_enable="true">g10_dq_l[15]</Signal>
+            <Signal capture_enable="true">g10_dq_l[14]</Signal>
+            <Signal capture_enable="true">g10_dq_l[13]</Signal>
+            <Signal capture_enable="true">g10_dq_l[12]</Signal>
+            <Signal capture_enable="true">g10_dq_l[11]</Signal>
+            <Signal capture_enable="true">g10_dq_l[10]</Signal>
+            <Signal capture_enable="true">g10_dq_l[9]</Signal>
+            <Signal capture_enable="true">g10_dq_l[8]</Signal>
+            <Signal capture_enable="true">g10_dq_l[7]</Signal>
+            <Signal capture_enable="true">g10_dq_l[6]</Signal>
+            <Signal capture_enable="true">g10_dq_l[5]</Signal>
+            <Signal capture_enable="true">g10_dq_l[4]</Signal>
+            <Signal capture_enable="true">g10_dq_l[3]</Signal>
+            <Signal capture_enable="true">g10_dq_l[2]</Signal>
+            <Signal capture_enable="true">g10_dq_l[1]</Signal>
+            <Signal capture_enable="true">g10_dq_l[0]</Signal>
+            <Signal capture_enable="true">g10_wen_n_l</Signal>
             <Signal capture_enable="true">g10_wraddr[15]</Signal>
             <Signal capture_enable="true">g10_wraddr[14]</Signal>
             <Signal capture_enable="true">g10_wraddr[13]</Signal>
@@ -50,119 +115,17 @@
             <Signal capture_enable="true">g10_wraddr[3]</Signal>
             <Signal capture_enable="true">g10_wraddr[2]</Signal>
             <Signal capture_enable="true">g10_wraddr[1]</Signal>
-            <Signal capture_enable="true">g10_wrword[15]</Signal>
-            <Signal capture_enable="true">g10_wrword[14]</Signal>
-            <Signal capture_enable="true">g10_wrword[13]</Signal>
-            <Signal capture_enable="true">g10_wrword[12]</Signal>
-            <Signal capture_enable="true">g10_wrword[11]</Signal>
-            <Signal capture_enable="true">g10_wrword[10]</Signal>
-            <Signal capture_enable="true">g10_wrword[9]</Signal>
-            <Signal capture_enable="true">g10_wrword[8]</Signal>
-            <Signal capture_enable="true">g10_wrword[7]</Signal>
-            <Signal capture_enable="true">g10_wrword[6]</Signal>
-            <Signal capture_enable="true">g10_wrword[5]</Signal>
-            <Signal capture_enable="true">g10_wrword[4]</Signal>
-            <Signal capture_enable="true">g10_wrword[3]</Signal>
-            <Signal capture_enable="true">g10_wrword[2]</Signal>
-            <Signal capture_enable="true">g10_wrword[1]</Signal>
-            <Signal capture_enable="true">g10_wrword[0]</Signal>
-            <Signal capture_enable="true">g10_p2din[15]</Signal>
-            <Signal capture_enable="true">g10_p2din[14]</Signal>
-            <Signal capture_enable="true">g10_p2din[13]</Signal>
-            <Signal capture_enable="true">g10_p2din[12]</Signal>
-            <Signal capture_enable="true">g10_p2din[11]</Signal>
-            <Signal capture_enable="true">g10_p2din[10]</Signal>
-            <Signal capture_enable="true">g10_p2din[9]</Signal>
-            <Signal capture_enable="true">g10_p2din[8]</Signal>
-            <Signal capture_enable="true">g10_p2din[7]</Signal>
-            <Signal capture_enable="true">g10_p2din[6]</Signal>
-            <Signal capture_enable="true">g10_p2din[5]</Signal>
-            <Signal capture_enable="true">g10_p2din[4]</Signal>
-            <Signal capture_enable="true">g10_p2din[3]</Signal>
-            <Signal capture_enable="true">g10_p2din[2]</Signal>
-            <Signal capture_enable="true">g10_p2din[1]</Signal>
-            <Signal capture_enable="true">g10_p2din[0]</Signal>
+            <Signal capture_enable="true">g10_wraddr[0]</Signal>
             <Signal capture_enable="true">g10_p2we</Signal>
-            <Signal capture_enable="true">g10_sddin[15]</Signal>
-            <Signal capture_enable="true">g10_sddin[14]</Signal>
-            <Signal capture_enable="true">g10_sddin[13]</Signal>
-            <Signal capture_enable="true">g10_sddin[12]</Signal>
-            <Signal capture_enable="true">g10_sddin[11]</Signal>
-            <Signal capture_enable="true">g10_sddin[10]</Signal>
-            <Signal capture_enable="true">g10_sddin[9]</Signal>
-            <Signal capture_enable="true">g10_sddin[8]</Signal>
-            <Signal capture_enable="true">g10_sddin[7]</Signal>
-            <Signal capture_enable="true">g10_sddin[6]</Signal>
-            <Signal capture_enable="true">g10_sddin[5]</Signal>
-            <Signal capture_enable="true">g10_sddin[4]</Signal>
-            <Signal capture_enable="true">g10_sddin[3]</Signal>
-            <Signal capture_enable="true">g10_sddin[2]</Signal>
-            <Signal capture_enable="true">g10_sddin[1]</Signal>
-            <Signal capture_enable="true">g10_sddin[0]</Signal>
-            <Signal capture_enable="true">g10_dq[15]</Signal>
-            <Signal capture_enable="true">g10_dq[14]</Signal>
-            <Signal capture_enable="true">g10_dq[13]</Signal>
-            <Signal capture_enable="true">g10_dq[12]</Signal>
-            <Signal capture_enable="true">g10_dq[11]</Signal>
-            <Signal capture_enable="true">g10_dq[10]</Signal>
-            <Signal capture_enable="true">g10_dq[9]</Signal>
-            <Signal capture_enable="true">g10_dq[8]</Signal>
-            <Signal capture_enable="true">g10_dq[7]</Signal>
-            <Signal capture_enable="true">g10_dq[6]</Signal>
-            <Signal capture_enable="true">g10_dq[5]</Signal>
-            <Signal capture_enable="true">g10_dq[4]</Signal>
-            <Signal capture_enable="true">g10_dq[3]</Signal>
-            <Signal capture_enable="true">g10_dq[2]</Signal>
-            <Signal capture_enable="true">g10_dq[1]</Signal>
-            <Signal capture_enable="true">g10_dq[0]</Signal>
-            <Signal capture_enable="true">g10_wen_n</Signal>
         </SignalList>
         <Triggers>
             <Trigger index="0">
                 <SignalList>
-                    <Signal>g_romahi[9]</Signal>
-                    <Signal>g_romahi[8]</Signal>
-                    <Signal>g_romahi[7]</Signal>
-                    <Signal>g_romahi[6]</Signal>
-                    <Signal>g_romahi[5]</Signal>
-                    <Signal>g_romahi[4]</Signal>
-                    <Signal>g_romahi[3]</Signal>
-                    <Signal>g_romahi[2]</Signal>
-                    <Signal>g_romahi[1]</Signal>
-                    <Signal>g_romahi[0]</Signal>
-                    <Signal>g_roma[3]</Signal>
-                    <Signal>g_roma[2]</Signal>
-                    <Signal>g_roma[1]</Signal>
-                    <Signal>g_roma[0]</Signal>
-                    <Signal>g_romalo[1]</Signal>
-                    <Signal>g_romalo[0]</Signal>
+                    <Signal>g10_seen</Signal>
                 </SignalList>
             </Trigger>
-            <Trigger index="1">
-                <SignalList>
-                    <Signal>g_romahi[9]</Signal>
-                    <Signal>g_romahi[8]</Signal>
-                    <Signal>g_romahi[7]</Signal>
-                    <Signal>g_romahi[6]</Signal>
-                    <Signal>g_romahi[5]</Signal>
-                    <Signal>g_romahi[4]</Signal>
-                    <Signal>g_romahi[3]</Signal>
-                    <Signal>g_romahi[2]</Signal>
-                    <Signal>g_romahi[1]</Signal>
-                    <Signal>g_romahi[0]</Signal>
-                    <Signal>g_roma[3]</Signal>
-                    <Signal>g_roma[2]</Signal>
-                    <Signal>g_roma[1]</Signal>
-                    <Signal>g_roma[0]</Signal>
-                    <Signal>g_romalo[1]</Signal>
-                    <Signal>g_romalo[0]</Signal>
-                </SignalList>
-            </Trigger>
-            <Trigger index="2">
-                <SignalList>
-                    <Signal>g10_wr0138</Signal>
-                </SignalList>
-            </Trigger>
+            <Trigger index="1"/>
+            <Trigger index="2"/>
             <Trigger index="3"/>
             <Trigger index="4"/>
             <Trigger index="5"/>
@@ -178,9 +141,9 @@
             <Trigger index="15"/>
         </Triggers>
         <MatchUnits>
-            <MatchUnit index="0" enabled="1" match_type="0" counter_enable="0" counter_width="2" counter="2" countinuous="0" func="0" value0="0001111111111110" value1="" trigger="0"/>
-            <MatchUnit index="1" enabled="1" match_type="0" counter_enable="0" counter_width="2" counter="2" countinuous="0" func="0" value0="0000000101100100" value1="" trigger="1"/>
-            <MatchUnit index="2" enabled="1" match_type="0" counter_enable="0" counter_width="2" counter="2" countinuous="0" func="0" value0="1" value1="" trigger="2"/>
+            <MatchUnit index="0" enabled="1" match_type="0" counter_enable="0" counter_width="2" counter="2" countinuous="0" func="0" value0="1" value1="" trigger="0"/>
+            <MatchUnit index="1" enabled="0" match_type="0" counter_enable="0" counter_width="2" counter="2" countinuous="0" func="0" value0="" value1=""/>
+            <MatchUnit index="2" enabled="0" match_type="0" counter_enable="0" counter_width="2" counter="2" countinuous="0" func="0" value0="" value1=""/>
             <MatchUnit index="3" enabled="0" match_type="0" counter_enable="0" counter_width="2" counter="2" countinuous="0" func="0" value0="" value1=""/>
             <MatchUnit index="4" enabled="0" match_type="0" counter_enable="0" counter_width="2" counter="2" countinuous="0" func="0" value0="" value1=""/>
             <MatchUnit index="5" enabled="0" match_type="0" counter_enable="0" counter_width="2" counter="2" countinuous="0" func="0" value0="" value1=""/>
@@ -196,7 +159,7 @@
             <MatchUnit index="15" enabled="0" match_type="0" counter_enable="0" counter_width="2" counter="2" countinuous="0" func="0" value0="" value1=""/>
         </MatchUnits>
         <Expressions type="Static">
-            <Expression>M2</Expression>
+            <Expression>M0</Expression>
         </Expressions>
     </AoCore>
     <GAO_ID>0000111101101000</GAO_ID>

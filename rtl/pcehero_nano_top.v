@@ -2365,34 +2365,44 @@ always @(posedge clk_sys) g7_linedat_hi <= loader.line_data[31:8];
 //   * g_romdo at $0138 (round-4 tap) reads $01  -> WORD_WRITE regression was it.
 //   * still $CC -> read these: does the loader present the right word, does the
 //     controller mask it right, does sdram.sv drive the right value?
-// TRIGGER on g10_wr0138 == 1 (a unique compound decode -- dedup-safe; loader.state
-// is NOT re-tapped here, g_ldst already carries it). trigger_pos ~32, 512 deep.
-// The copy runs once, ~55 ms into boot: arm, power-cycle, NO S1, NO FORCE.
+// **Round 10a (`0fa440f`) FAILED as a live trigger:** the ROM copy finishes
+// ~5 ms into boot; the GAO analyzer doesn't re-arm until ~50 ms after a
+// power-cycle, so `g10_wr0138` (the one-shot S_WRITE at `$0138`) is always
+// missed. A forced capture (`pcehero_nanoForce_core0.csv`) shows the loader
+// already in S_RUN. **Round 10b: LATCH the `$0138` write into flops and trigger
+// on the sticky `g10_seen`** -- it stays high once the write has happened, so
+// the trigger fires immediately whenever the analyzer arms, and the latched
+// `g10_*_l` values hold what was written. The window (trigger_pos 64, 1024
+// deep) then also shows the live CPU via the round-4 `g_romdo` / `o_rom_a`
+// taps: is the boot past `$E231` now?
 //
-// **Round-10 build attempt 1 (system32-45) errored 7 tap bits (PA2091):**
-// under WORD_WRITE(1) these are constant or 1-bit-equivalent, so GAO can't
-// place them -- `p2_ds` is *definitionally* 2'b00 on every copy write,
-// `O_sdram_dqm` is then fully determined by `ram_addr[1]` (1100 / 0011), and
-// `ram_addr[0]` is always 0 (word-aligned). Dropped: g10_p2ds, g10_dqm,
-// g10_wraddr[0]. They carry no information in this mode -- the data-path taps
-// (wrword / p2din / sddin / dq) are what answer #75.
-reg [15:1] g10_wraddr;   // loader ram_addr[15:1] -- which cell (bit 0 always 0)
-reg [15:0] g10_wrword;   // ram_din16 -- the assembled {odd,even} WORD_WRITE word
-reg [15:0] g10_p2din;    // pce_sdram_ctrl.p2_din -- what the controller hands sdram.sv
-reg        g10_p2we;     // pce_sdram_ctrl.p2_we
-reg [15:0] g10_sddin;    // sdram.sv's internal ram_din -- the value it puts on sd_data
-reg [15:0] g10_dq;       // IO_sdram_dq[15:0] -- pad readback during the write
-reg        g10_wen_n;    // O_sdram_wen_n -- WRITE command on the bus (active low)
-reg        g10_wr0138;   // TRIGGER: loader in S_WRITE with ram_addr == $000138
-always @(posedge clk_sys) begin
-    g10_wraddr <= ram_addr[15:1];
-    g10_wrword <= ram_din16;
-    g10_p2din  <= memory.p2_din;
-    g10_p2we   <= memory.p2_we;
-    g10_sddin  <= memory.ram.ram_din;
-    g10_dq     <= IO_sdram_dq[15:0];
-    g10_wen_n  <= O_sdram_wen_n;
-    g10_wr0138 <= (loader.state == 3'd2) && (ram_addr == 23'h000138);
+// Attempt 1 also errored 7 constant-folded bits under WORD_WRITE(1)
+// (`p2_ds` == 00, `O_sdram_dqm` determined by `ram_addr[1]`, `ram_addr[0]` == 0)
+// -- those stay dropped.
+reg        g10_seen;      // sticky: the loader has written $0138 since reset
+reg [15:0] g10_wrword_l;  // ram_din16          latched at the $0138 write
+reg [15:0] g10_p2din_l;   // pce_sdram_ctrl.p2_din  "
+reg [15:0] g10_sddin_l;   // sdram.sv's ram_din -- the value driven onto sd_data
+reg [15:0] g10_dq_l;      // IO_sdram_dq[15:0]  pad readback
+reg        g10_wen_n_l;   // O_sdram_wen_n at that write (active low)
+reg [15:0] g10_wraddr;    // live loader ram_addr[15:0] -- which cell now
+reg        g10_p2we;      // live pce_sdram_ctrl.p2_we
+always @(posedge clk_sys or negedge sys_rst_n) begin
+    if (!sys_rst_n) begin
+        g10_seen <= 1'b0;
+    end else begin
+        g10_wraddr <= ram_addr[15:0];
+        g10_p2we   <= memory.p2_we;
+        if ((loader.state == 3'd2) && (ram_addr == 23'h000138)) begin
+            g10_seen     <= 1'b1;
+            // updates every cycle the write holds -- the settled value wins
+            g10_wrword_l <= ram_din16;
+            g10_p2din_l  <= memory.p2_din;
+            g10_sddin_l  <= memory.ram.ram_din;
+            g10_dq_l     <= IO_sdram_dq[15:0];
+            g10_wen_n_l  <= O_sdram_wen_n;
+        end
+    end
 end
 
 // **GAO KEEP without a fast LED.** gowinsynthesis honours neither syn_keep form
@@ -2411,7 +2421,7 @@ always @(posedge clk_sys)
                    g5_crd1, g5_yield, g5_cpupend, g5_chcs,
                    g6_sync_seen, g6_p2ack_seen, g6_sync_beat, g6_sync_div,
                    frp_phase, g7_linedat_hi,
-                   g10_wraddr, g10_wrword, g10_p2din, g10_p2we,
-                   g10_sddin, g10_dq, g10_wen_n, g10_wr0138 };
+                   g10_seen, g10_wrword_l, g10_p2din_l, g10_sddin_l,
+                   g10_dq_l, g10_wen_n_l, g10_wraddr, g10_p2we };
 
 endmodule
