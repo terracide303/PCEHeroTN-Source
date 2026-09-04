@@ -39,7 +39,17 @@ module rom_loader #(
 
     // First byte of the ROM image, for the sanity check on rom_ok.
     // R-Type II (Hong Kong) starts 62 c2 80 01 62 64 ...
-    parameter [7:0]  FIRST_BYTE = 8'h62
+    parameter [7:0]  FIRST_BYTE = 8'h62,
+
+    // **WORD_WRITE MUST DEFAULT TO 0.** `build_rom.tcl` / `pcehero_rom_top.v`
+    // pair this with `memory_ctrl`, which takes byte writes on `ram_din`.
+    // The nano build opts in with `WORD_WRITE(1)`: pair each even byte with its
+    // odd partner and push a full 16-bit word with DQM 00, exactly as
+    // `source/mist/sdram.v` and `source/mister/sdram.v` load the ROM. This was
+    // in the nano build (BUILD_NOTES "build 27's word-write fix") and was
+    // dropped by 3ac5307 when this file was reverted to its lean form -- #75,
+    // the deterministic `$0138 = $CC` byte, is the regression from that.
+    parameter        WORD_WRITE = 0
 ) (
     input  wire        clk,
     input  wire        rstn,
@@ -64,6 +74,10 @@ module rom_loader #(
     // memory_ctrl's CPU port
     output reg  [22:0] ram_addr,
     output reg  [7:0]  ram_din,
+    // WORD_WRITE: the assembled 16-bit word and the flag that tells
+    // pce_sdram_ctrl to drive DQM 00. Tied off (0 / low) when WORD_WRITE = 0.
+    output reg  [15:0] ram_din16,
+    output reg         ram_wword,
     output reg         ram_req,
     output reg         ram_write,
     input  wire [7:0]  ram_dout,
@@ -160,6 +174,8 @@ localparam S_VERIFY  = 3'd7;   // read address 0 back out of SDRAM
 
 reg [2:0] state;
 reg [7:0] hold_byte;
+reg [7:0] hold_lo;      // WORD_WRITE: the even byte, waiting for its odd partner
+reg [15:0] hold_word;   // WORD_WRITE: {odd byte, even byte}
 reg [22:0] hold_addr;
 reg       verified;
 
@@ -214,6 +230,10 @@ always @(posedge clk or negedge rstn) begin
         ram_write <= 1'b0;
         ram_addr  <= 23'd0;
         ram_din   <= 8'd0;
+        ram_din16 <= 16'd0;
+        ram_wword <= 1'b0;
+        hold_lo   <= 8'd0;
+        hold_word <= 16'd0;
         line_valid <= 1'b0;
         line_tag   <= 20'd0;
         line_data  <= 32'd0;
@@ -241,8 +261,22 @@ always @(posedge clk or negedge rstn) begin
         S_COPY: begin
             if (fl_valid) begin
                 hold_byte <= fl_dout;
-                hold_addr <= SDRAM_BASE + fl_index[22:0];
-                state     <= S_WRITE;
+                // WORD_WRITE (restored -- dropped by 3ac5307): hold the even
+                // byte, and on its odd partner form the word and write both at
+                // once with DQM 00. ROM_BYTES is even, so no dangling byte.
+                if (WORD_WRITE) begin
+                    if (!fl_index[0]) begin
+                        hold_lo <= fl_dout;
+                    end else begin
+                        hold_addr <= SDRAM_BASE + {fl_index[22:1], 1'b0};
+                        hold_word <= {fl_dout, hold_lo};
+                        state     <= S_WRITE;
+                    end
+                end else begin
+                    // memory_ctrl's path: one byte per write, unchanged.
+                    hold_addr <= SDRAM_BASE + fl_index[22:0];
+                    state     <= S_WRITE;
+                end
                 // Prove the flash is really being read, not just clocked.
                 if (fl_index == 24'd0 && fl_dout == FIRST_BYTE)
                     rom_ok <= 1'b1;
@@ -251,6 +285,7 @@ always @(posedge clk or negedge rstn) begin
                 // SDRAM write cannot masquerade as a broken CPU.
                 ram_addr  <= SDRAM_BASE;
                 ram_write <= 1'b0;
+                ram_wword <= 1'b0;      // the verify read stays byte-wide
                 ram_req   <= 1'b1;
                 state     <= S_VERIFY;
             end
@@ -258,7 +293,9 @@ always @(posedge clk or negedge rstn) begin
 
         S_WRITE: begin
             ram_addr  <= hold_addr;
-            ram_din   <= hold_byte;
+            ram_din   <= hold_byte;      // unused while ram_wword is set
+            ram_din16 <= hold_word;      // {odd byte, even byte}
+            ram_wword <= WORD_WRITE[0];  // DQM 00 only when word-writing
             ram_write <= 1'b1;
             ram_req   <= 1'b1;
             if (ram_busy) state <= S_WRDONE;
@@ -315,6 +352,7 @@ always @(posedge clk or negedge rstn) begin
         //     .rd(use_sdr & (rom_rd | cd_ram_rd) & ce_rom)
         S_RUN: begin
             ram_write <= 1'b0;
+            ram_wword <= 1'b0;      // reads are always byte-wide
             // **rom_clken deliberately NOT required here.** It comes from
             // CPU_CE, and HUC6280.vhd:98 only pulses CPU_CE while WAIT_N is
             // high. WAIT_N is rom_rdy, and rom_rdy now drops on a miss -- so

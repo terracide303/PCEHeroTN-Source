@@ -694,7 +694,10 @@ wire [3:0] bad_cnt;
 // The nano build is PARKED: it has never booted the game in eighteen builds, its
 // timing is marginal, and the reference build is the one with a boot rate to
 // improve. This instantiation exists so the repo still elaborates.
-rom_loader loader (
+// **WORD_WRITE(1) -- restored 2026-09-04 (#75).** 3ac5307 dropped the
+// word-write mux with the lean-loader revert; `$0138 = $CC` is the regression.
+// The controller side (`pce_sdram_ctrl.v` C_IDLE) still honours `ram_wword`.
+rom_loader #(.WORD_WRITE(1)) loader (
     .clk        (clk_sys),
     .rstn       (rst_cnt[17]),
     .mem_ready  (mem_ready),
@@ -705,6 +708,8 @@ rom_loader loader (
     .mspi_miso  (mspi_miso),
     .ram_addr   (ram_addr),
     .ram_din    (ram_din),
+    .ram_din16  (ram_din16),
+    .ram_wword  (ram_wword),
     .ram_req    (ram_req),
     .ram_write  (ram_write),
     .ram_dout   (ram_dout),
@@ -779,8 +784,8 @@ pce_sdram_ctrl memory (
 
     // CPU/ROM port, driven by rom_loader
     .ram_din      (ram_din),
-    .ram_din16    (16'd0),      // lean loader: byte writes only
-    .ram_wword    (1'b0),
+    .ram_din16    (ram_din16),  // WORD_WRITE(1): the assembled 16-bit word
+    .ram_wword    (ram_wword),  // WORD_WRITE(1): DQM 00 for the ROM copy
     .ram_req      (ram_req),
     .ram_write    (ram_write),
     .ram_addr     (ram_addr),
@@ -2353,6 +2358,39 @@ end
 reg [23:0] g7_linedat_hi;
 always @(posedge clk_sys) g7_linedat_hi <= loader.line_data[31:8];
 
+// GAO TAPS round 10 -- WATCH THE LOADER WRITE $0138 ONTO THE SDRAM BUS (#75).
+// Flash is byte-perfect (#78) and tb_romload (DQM-enforced) reads $0138 back
+// correct, so the masked-write LOGIC is sound. This build also restores
+// WORD_WRITE(1). One capture answers it:
+//   * g_romdo at $0138 (round-4 tap) reads $01  -> WORD_WRITE regression was it.
+//   * still $CC -> read these: does the loader present the right word, does the
+//     controller mask it right, does sdram.sv drive the right value?
+// TRIGGER on g10_wr0138 == 1 (a unique compound decode -- dedup-safe; loader.state
+// is NOT re-tapped here, g_ldst already carries it). trigger_pos ~32, 512 deep.
+// The copy runs once, ~55 ms into boot: arm, power-cycle, NO S1, NO FORCE.
+reg [15:0] g10_wraddr;   // loader ram_addr[15:0] -- which cell is being written
+reg [15:0] g10_wrword;   // ram_din16 -- the assembled {odd,even} WORD_WRITE word
+reg [15:0] g10_p2din;    // pce_sdram_ctrl.p2_din -- what the controller hands sdram.sv
+reg [1:0]  g10_p2ds;     // pce_sdram_ctrl.p2_ds  -- 00 while WORD_WRITE(1)
+reg        g10_p2we;     // pce_sdram_ctrl.p2_we
+reg [15:0] g10_sddin;    // sdram.sv's internal ram_din -- the value it puts on sd_data
+reg [3:0]  g10_dqm;      // O_sdram_dqm -- the mask that actually leaves the FPGA
+reg [15:0] g10_dq;       // IO_sdram_dq[15:0] -- pad readback during the write
+reg        g10_wen_n;    // O_sdram_wen_n -- WRITE command on the bus (active low)
+reg        g10_wr0138;   // TRIGGER: loader in S_WRITE with ram_addr == $000138
+always @(posedge clk_sys) begin
+    g10_wraddr <= ram_addr[15:0];
+    g10_wrword <= ram_din16;
+    g10_p2din  <= memory.p2_din;
+    g10_p2ds   <= memory.p2_ds;
+    g10_p2we   <= memory.p2_we;
+    g10_sddin  <= memory.ram.ram_din;
+    g10_dqm    <= O_sdram_dqm;
+    g10_dq     <= IO_sdram_dq[15:0];
+    g10_wen_n  <= O_sdram_wen_n;
+    g10_wr0138 <= (loader.state == 3'd2) && (ram_addr == 23'h000138);
+end
+
 // **GAO KEEP without a fast LED.** gowinsynthesis honours neither syn_keep form
 // here; the only thing that keeps a tap alive is real fanout. So XOR every g_*
 // into `gao_keep` and fold it into the heartbeat increment -- the heartbeat pin
@@ -2368,6 +2406,8 @@ always @(posedge clk_sys)
                    g5_vclrcnt, g5_srun, g5_sfetch, g5_sfetchd, g5_cidle,
                    g5_crd1, g5_yield, g5_cpupend, g5_chcs,
                    g6_sync_seen, g6_p2ack_seen, g6_sync_beat, g6_sync_div,
-                   frp_phase, g7_linedat_hi };
+                   frp_phase, g7_linedat_hi,
+                   g10_wraddr, g10_wrword, g10_p2din, g10_p2ds, g10_p2we,
+                   g10_sddin, g10_dqm, g10_dq, g10_wen_n, g10_wr0138 };
 
 endmodule

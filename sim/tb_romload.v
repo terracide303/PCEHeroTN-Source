@@ -20,6 +20,11 @@ module tb_romload;
     `define CLKEN_DIV 6
 `endif
     localparam CLKEN_DIV = `CLKEN_DIV;
+    // #75: word-write mode. Default 1 -- the restored path pcehero_nano_top uses.
+    // -DWW=0 exercises the old byte-mask path (the pre-2026-09-04 loader).
+`ifndef WW
+    `define WW 1
+`endif
 `ifdef SHORT
 `else
     localparam SIZE = 262144;
@@ -158,11 +163,15 @@ module tb_romload;
     wire [10:0] sdram_addr; wire [1:0] sdram_ba; wire [3:0] sdram_dqm;
     wire [31:0] sdram_dq;
 
-    rom_loader #(.ROM_BYTES(SIZE[23:0])) dut (
+    wire [15:0] ldr_din16;
+    wire        ldr_wword;
+
+    rom_loader #(.ROM_BYTES(SIZE[23:0]), .WORD_WRITE(`WW)) dut (
         .clk(clk_sys), .rstn(rstn), .mem_ready(mem_ready),
         .mspi_sclk(mspi_sclk), .mspi_cs(mspi_cs),
         .mspi_mosi(mspi_mosi), .mspi_miso(mspi_miso),
         .ram_addr(ram_addr), .ram_din(ram_din), .ram_req(ram_req),
+        .ram_din16(ldr_din16), .ram_wword(ldr_wword),
         .ram_write(ram_write), .ram_dout(ram_dout), .ram_dout_w(ram_dout_w),
         .ram_busy(ram_busy),
         .rom_a(rom_a), .rom_rd(rom_rd), .rom_clken(rom_clken),
@@ -173,7 +182,7 @@ module tb_romload;
     pce_sdram_ctrl ctrl (
         .clk_27m(clk_sys), .clk_108m(clk_ram), .clk_sdram(clk_ram),
         .bus_reset_n(rstn),
-        .ram_din16(16'd0), .ram_wword(1'b0),
+        .ram_din16(ldr_din16), .ram_wword(ldr_wword),
         .video_dhclk(dh), .video_dlclk(dl),
         .ram_din(ram_din), .ram_req(ram_req), .ram_write(ram_write),
         .ram_addr(ram_addr), .ram_dout(ram_dout), .ram_dout_w(ram_dout_w),
