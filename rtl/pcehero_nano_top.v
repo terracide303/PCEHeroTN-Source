@@ -2417,6 +2417,26 @@ always @(posedge clk_sys or negedge sys_rst_n) begin
     end
 end
 
+// GAO TAP round 12 -- DOES THE LOADER EVER REACH ITS OWN COMPLETION? (#75)
+// Round-11 re-arm (hold restored) never triggered on o_rom_a==$1FFE, and a
+// re-arm on g_resetn never triggered either -- the loader itself never
+// completes its copy+verify and never releases the core (loading never
+// drops). Round 11's g10_seen (sticky, proven to fire reliably) shows it
+// gets AT LEAST to byte 312/262144 (the $0138 write, inside S_COPY/S_WRITE).
+// One sticky bit bisects the remaining span: does it ever reach S_VERIFY (the
+// whole 262144-byte copy finished, stuck specifically on the post-copy read
+// -- the class of hazard the 2026-08-30 turnaround bug also lived in, though
+// that exact one is already fixed) or does it never get there (stuck
+// somewhere inside the write loop itself, consistent with hold's write-
+// completion handshake now being load-bearing with no timeout)? A live/level
+// read can't answer this -- FORCE is documented unreliable in this tool -- so
+// it has to be sticky, same reasoning as g10_seen.
+reg g12_verify_seen;  // sticky: rom_loader.state has ever equalled S_VERIFY (3'd7)
+always @(posedge clk_sys or negedge sys_rst_n) begin
+    if (!sys_rst_n) g12_verify_seen <= 1'b0;
+    else if (loader.state == 3'd7) g12_verify_seen <= 1'b1;
+end
+
 // **GAO KEEP without a fast LED.** gowinsynthesis honours neither syn_keep form
 // here; the only thing that keeps a tap alive is real fanout. So XOR every g_*
 // into `gao_keep` and fold it into the heartbeat increment -- the heartbeat pin
@@ -2434,6 +2454,7 @@ always @(posedge clk_sys)
                    g6_sync_seen, g6_p2ack_seen, g6_sync_beat, g6_sync_div,
                    frp_phase, g7_linedat_hi,
                    g10_seen, g10_sddin_l,
-                   g10_dq_l, g10_wen_n_l, g10_wraddr, g10_p2we };
+                   g10_dq_l, g10_wen_n_l, g10_wraddr, g10_p2we,
+                   g12_verify_seen };
 
 endmodule
