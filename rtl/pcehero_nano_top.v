@@ -2460,6 +2460,20 @@ end
 reg [15:0] g13_vclrcnt;   // live copy of vclr_cnt -- bit 15 set = clear done
 always @(posedge clk_sys) g13_vclrcnt <= vclr_cnt;
 
+// GAO TAP round 14 -- round 13's capture answered its question too: g13_vclrcnt
+// read a constant 32768 (bit 15 set, clear DONE) for the whole window. So
+// `reset_n = sys_rst_n & ~loading & ~vram_clearing & ~s1_core_rst` has THREE
+// of its four terms now directly measured true (sys_rst_n=1, inferred from
+// g10_seen/g12_verify_seen both being set -- both gate on `!sys_rst_n`;
+// loading=0 direct; vram_clearing=0 from g13_vclrcnt). By elimination
+// `s1_core_rst` must be the one holding `reset_n` low. That is an inference,
+// not a measurement -- Rule minus-two says measure it rather than trust the
+// elimination, so one more bit: `s1_db` (`s1_core_rst = ~s1_db`) had no
+// GAO tap. Confirms whether S1's debounced level really reads "held" on
+// silicon, or whether the elimination missed something.
+reg g14_s1db;   // live copy of s1_db -- 0 means s1_core_rst is holding reset_n low
+always @(posedge clk_sys) g14_s1db <= s1_db;
+
 // **GAO KEEP without a fast LED.** gowinsynthesis honours neither syn_keep form
 // here; the only thing that keeps a tap alive is real fanout. So XOR every g_*
 // into `gao_keep` and fold it into the heartbeat increment -- the heartbeat pin
@@ -2478,6 +2492,6 @@ always @(posedge clk_sys)
                    frp_phase, g7_linedat_hi,
                    g10_seen, g10_sddin_l,
                    g10_dq_l, g10_wen_n_l, g10_wraddr, g10_p2we,
-                   g12_verify_seen, g13_vclrcnt };
+                   g12_verify_seen, g13_vclrcnt, g14_s1db };
 
 endmodule

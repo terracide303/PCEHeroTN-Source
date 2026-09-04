@@ -101,6 +101,7 @@
             <Signal capture_enable="true">g13_vclrcnt[2]</Signal>
             <Signal capture_enable="true">g13_vclrcnt[1]</Signal>
             <Signal capture_enable="true">g13_vclrcnt[0]</Signal>
+            <Signal capture_enable="true">g14_s1db</Signal>
         </SignalList>
         <Triggers>
             <Trigger index="0">
