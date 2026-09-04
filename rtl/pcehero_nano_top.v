@@ -296,15 +296,37 @@ end
 // Debounced ~1.5 ms (2^16 clk_sys @ ~44 MHz): without it, contact bounce on
 // RELEASE would re-assert reset a few times over ~1 ms, and a bounce landing
 // mid-capture would corrupt the 1024-sample GAO window.
-reg  [2:0] s1_sync = 3'b111;              // async pin -> clk_sys (+1 extra stage)
-always @(posedge clk_sys) s1_sync <= {s1_sync[1:0], s1};
-reg         s1_db  = 1'b1;                // debounced level, 1 = released
-reg  [15:0] s1_cnt = 16'd0;
-always @(posedge clk_sys) begin
-    if (s1_sync[2] == s1_db) s1_cnt <= 16'd0;    // stable -> hold, clear timer
-    else begin
-        s1_cnt <= s1_cnt + 1'b1;                 // changed -> time how long
-        if (&s1_cnt) s1_db <= s1_sync[2];        // stable long enough -> accept
+// **#75 FIX 2026-09-04: give this an ACTIVE reset.** These were the only
+// stateful signals feeding `reset_n` relying solely on their Verilog
+// initial-value declaration (`= 3'b111` / `= 1'b1`) with no `sys_rst_n` branch
+// -- every other register in this reset chain (video_dhclk/dlclk, vclr_cnt,
+// the sticky GAO taps) is actively forced to its released state on reset.
+// Measured on hardware: `g14_s1db` read a constant `0` (held) across a fresh
+// power-cycle with S1 physically untouched, and `s1_core_rst` was confirmed
+// (by elimination and then directly) to be the only term keeping `reset_n`
+// low -- the loader finishes, the VRAM clear finishes, but the core never
+// releases. A genuine S1 press-then-release (round-8 bitstream, unmodified,
+// same board) correctly brought `reset_n` high and re-fetched `$1FFE` --
+// proving the button, pull-up and debounce LOGIC all work once actively
+// driven. That leaves the declared initial value as the only unconfirmed
+// path: without an explicit reset, Gowin's placement/synthesis is not
+// guaranteed to honour it, and nothing else ever re-asserts "released" until
+// a real transition happens on the pin.
+reg  [2:0] s1_sync;                       // async pin -> clk_sys (+1 extra stage)
+reg         s1_db;                        // debounced level, 1 = released
+reg  [15:0] s1_cnt;
+always @(posedge clk_sys or negedge sys_rst_n) begin
+    if (!sys_rst_n) begin
+        s1_sync <= 3'b111;
+        s1_db   <= 1'b1;
+        s1_cnt  <= 16'd0;
+    end else begin
+        s1_sync <= {s1_sync[1:0], s1};
+        if (s1_sync[2] == s1_db) s1_cnt <= 16'd0;    // stable -> hold, clear timer
+        else begin
+            s1_cnt <= s1_cnt + 1'b1;                 // changed -> time how long
+            if (&s1_cnt) s1_db <= s1_sync[2];        // stable long enough -> accept
+        end
     end
 end
 wire s1_core_rst = ~s1_db;                // pressed (low) => hold the core in reset

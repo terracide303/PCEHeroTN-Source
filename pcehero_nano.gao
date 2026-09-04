@@ -167,7 +167,7 @@
             <MatchUnit index="15" enabled="0" match_type="0" counter_enable="0" counter_width="2" counter="2" countinuous="0" func="0" value0="" value1=""/>
         </MatchUnits>
         <Expressions type="Static">
-            <Expression>M2</Expression>
+            <Expression>M0</Expression>
         </Expressions>
     </AoCore>
     <GAO_ID>0000111101101000</GAO_ID>
