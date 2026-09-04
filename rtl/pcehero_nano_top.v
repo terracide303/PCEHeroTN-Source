@@ -694,10 +694,15 @@ wire [3:0] bad_cnt;
 // The nano build is PARKED: it has never booted the game in eighteen builds, its
 // timing is marginal, and the reference build is the one with a boot rate to
 // improve. This instantiation exists so the repo still elaborates.
-// **WORD_WRITE(1) -- restored 2026-09-04 (#75).** 3ac5307 dropped the
-// word-write mux with the lean-loader revert; `$0138 = $CC` is the regression.
-// The controller side (`pce_sdram_ctrl.v` C_IDLE) still honours `ram_wword`.
-rom_loader #(.WORD_WRITE(1)) loader (
+// **WORD_WRITE(0), 2026-09-04.** Round 10 (WORD_WRITE(1) alone) did NOT fix
+// #75 -- it changed $0138 from $CC to $0C04 (= {ROM[$0139], a STALE
+// ROM[$0136]}), with the wrong value already present in the loader's own
+// ram_din16 output before it ever reaches the controller. That is the exact
+// mechanism `3ac5307` measured and fixed with flash_reader's `hold` back-
+// pressure ("a missed EVEN byte leaves hold_lo stale and the word is written
+// anyway, with a wrong low half") -- restored below. Testing `hold` alone
+// against the well-characterised byte-mode baseline ($CC), one variable.
+rom_loader #(.WORD_WRITE(0)) loader (
     .clk        (clk_sys),
     .rstn       (rst_cnt[17]),
     .mem_ready  (mem_ready),

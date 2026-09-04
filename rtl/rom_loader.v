@@ -146,23 +146,10 @@ wire        fl_valid, fl_busy, fl_done;
 wire [23:0] fl_index;
 reg         fl_start;
 
-flash_reader reader (
-    .clk        (clk),
-    .rstn       (rstn),
-    .sclk       (mspi_sclk),
-    .cs_n       (mspi_cs),
-    .mosi       (mspi_mosi),
-    .miso       (mspi_miso),
-    .start      (fl_start),
-    .base_addr  (FLASH_BASE),
-    .length     (ROM_BYTES),
-    .dout       (fl_dout),
-    .dout_valid (fl_valid),
-    .dout_index (fl_index),
-    .busy       (fl_busy),
-    .done       (fl_done)
-);
-
+// **Declared before the flash_reader instantiation on purpose.** Its `hold`
+// input is driven from `state != S_COPY`, and Gowin rejects a localparam
+// forward reference outright (ERROR EX3884) -- it is not a warning. This
+// cost build 28 a full round-trip to the build machine (see 3ac5307).
 localparam S_START   = 3'd0;
 localparam S_COPY    = 3'd1;   // waiting for a byte from flash
 localparam S_WRITE   = 3'd2;   // pushing it into SDRAM
@@ -173,6 +160,37 @@ localparam S_FETCHED = 3'd6;
 localparam S_VERIFY  = 3'd7;   // read address 0 back out of SDRAM
 
 reg [2:0] state;
+
+// **BACK-PRESSURE, restored 2026-09-04 (#75).** Both original cores
+// flow-control the ROM download (source/mist/sdram.v, source/mister/ddram.sv
+// use a we_req/we_ack handshake); this reader had none -- it pulsed
+// dout_valid for ONE cycle and started the next SPI transfer immediately, so
+// any byte arriving while the loader was in S_WRITE/S_WRDONE was silently
+// dropped. `3ac5307` measured this exactly: 153 wrong bytes per 8 KB without
+// hold, 0 with it -- "a missed EVEN byte leaves hold_lo stale and the word is
+// written anyway, with a wrong low half," which is precisely round-10b's
+// $0C04 (= {ROM[$0139], stale ROM[$0136]}) and byte-mode's $CC at $0138. It
+// was reverted by `15c9949` after breaking a DIFFERENT build (`memory_ctrl.v`
+// + `pce_slots.v`, replaced since by `pce_sdram_ctrl.v` / the #72/#72b CDC
+// fix) -- that confound no longer applies to this controller.
+flash_reader reader (
+    .clk        (clk),
+    .rstn       (rstn),
+    .sclk       (mspi_sclk),
+    .cs_n       (mspi_cs),
+    .mosi       (mspi_mosi),
+    .miso       (mspi_miso),
+    .start      (fl_start),
+    .hold       (state != S_COPY),
+    .base_addr  (FLASH_BASE),
+    .length     (ROM_BYTES),
+    .dout       (fl_dout),
+    .dout_valid (fl_valid),
+    .dout_index (fl_index),
+    .busy       (fl_busy),
+    .done       (fl_done)
+);
+
 reg [7:0] hold_byte;
 reg [7:0] hold_lo;      // WORD_WRITE: the even byte, waiting for its odd partner
 reg [15:0] hold_word;   // WORD_WRITE: {odd byte, even byte}
