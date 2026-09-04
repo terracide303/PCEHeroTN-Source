@@ -2384,9 +2384,16 @@ always @(posedge clk_sys) g7_linedat_hi <= loader.line_data[31:8];
 // Attempt 1 also errored 7 constant-folded bits under WORD_WRITE(1)
 // (`p2_ds` == 00, `O_sdram_dqm` determined by `ram_addr[1]`, `ram_addr[0]` == 0)
 // -- those stay dropped.
+//
+// **Round 11 (hold restored, WORD_WRITE back to 0) errored 32 more bits
+// (system32-45):** `g10_wrword_l` (all 16) -- CONFIRMED constant zero:
+// `ram_din16 <= hold_word` only happens inside `if (WORD_WRITE)`, dead code
+// at WORD_WRITE(0), so `hold_word`/`ram_din16` never leave their reset value.
+// `g10_p2din_l` (all 16) -- not independently explained, but unplaceable
+// either way; dropped rather than guessed at. `g10_sddin_l` (sdram.sv's own
+// `ram_din`, what actually reaches the bus) is the decisive tap that
+// survived both rounds -- kept.
 reg        g10_seen;      // sticky: the loader has written $0138 since reset
-reg [15:0] g10_wrword_l;  // ram_din16          latched at the $0138 write
-reg [15:0] g10_p2din_l;   // pce_sdram_ctrl.p2_din  "
 reg [15:0] g10_sddin_l;   // sdram.sv's ram_din -- the value driven onto sd_data
 reg [15:0] g10_dq_l;      // IO_sdram_dq[15:0]  pad readback
 reg        g10_wen_n_l;   // O_sdram_wen_n at that write (active low)
@@ -2403,8 +2410,6 @@ always @(posedge clk_sys or negedge sys_rst_n) begin
         if ((loader.state == 3'd2) && (ram_addr == 23'h000138)) begin
             g10_seen     <= 1'b1;
             // updates every cycle the write holds -- the settled value wins
-            g10_wrword_l <= ram_din16;
-            g10_p2din_l  <= memory.p2_din;
             g10_sddin_l  <= memory.ram.ram_din;
             g10_dq_l     <= IO_sdram_dq[15:0];
             g10_wen_n_l  <= O_sdram_wen_n;
@@ -2428,7 +2433,7 @@ always @(posedge clk_sys)
                    g5_crd1, g5_yield, g5_cpupend, g5_chcs,
                    g6_sync_seen, g6_p2ack_seen, g6_sync_beat, g6_sync_div,
                    frp_phase, g7_linedat_hi,
-                   g10_seen, g10_wrword_l, g10_p2din_l, g10_sddin_l,
+                   g10_seen, g10_sddin_l,
                    g10_dq_l, g10_wen_n_l, g10_wraddr, g10_p2we };
 
 endmodule
