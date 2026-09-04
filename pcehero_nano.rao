@@ -88,7 +88,22 @@
         <Triggers>
             <Trigger index="0">
                 <SignalList>
-                    <Signal>g10_seen</Signal>
+                    <Signal>g_romahi[9]</Signal>
+                    <Signal>g_romahi[8]</Signal>
+                    <Signal>g_romahi[7]</Signal>
+                    <Signal>g_romahi[6]</Signal>
+                    <Signal>g_romahi[5]</Signal>
+                    <Signal>g_romahi[4]</Signal>
+                    <Signal>g_romahi[3]</Signal>
+                    <Signal>g_romahi[2]</Signal>
+                    <Signal>g_romahi[1]</Signal>
+                    <Signal>g_romahi[0]</Signal>
+                    <Signal>g_roma[3]</Signal>
+                    <Signal>g_roma[2]</Signal>
+                    <Signal>g_roma[1]</Signal>
+                    <Signal>g_roma[0]</Signal>
+                    <Signal>g_romalo[1]</Signal>
+                    <Signal>g_romalo[0]</Signal>
                 </SignalList>
             </Trigger>
             <Trigger index="1"/>
@@ -108,7 +123,7 @@
             <Trigger index="15"/>
         </Triggers>
         <MatchUnits>
-            <MatchUnit index="0" enabled="1" match_type="0" counter_enable="0" counter_width="2" counter="2" countinuous="0" func="0" value0="1" value1="" trigger="0"/>
+            <MatchUnit index="0" enabled="1" match_type="0" counter_enable="0" counter_width="2" counter="2" countinuous="0" func="0" value0="0001111111111110" value1="" trigger="0"/>
             <MatchUnit index="1" enabled="0" match_type="0" counter_enable="0" counter_width="2" counter="2" countinuous="0" func="0" value0="" value1=""/>
             <MatchUnit index="2" enabled="0" match_type="0" counter_enable="0" counter_width="2" counter="2" countinuous="0" func="0" value0="" value1=""/>
             <MatchUnit index="3" enabled="0" match_type="0" counter_enable="0" counter_width="2" counter="2" countinuous="0" func="0" value0="" value1=""/>
