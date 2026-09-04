@@ -19,3 +19,7 @@ sim/*.vcd
 
 # Gowin IDE per-user UI state -- pure window-layout blob, changes every session
 *.gprj.user
+
+# a 256 KB read-back of the ROM region of SPI flash (#78); regenerate with
+# openFPGALoader --dump-flash, do not commit -- same class as roms/*.pce
+flashdump.bin
