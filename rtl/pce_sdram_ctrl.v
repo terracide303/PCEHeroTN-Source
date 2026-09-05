@@ -117,7 +117,13 @@
 // (sim clean; hardware pending).
 //
 
-module pce_sdram_ctrl (
+module pce_sdram_ctrl #(
+    // Forwarded to sdram.sv. Delays the internal cycle-start (`sync_i`) by
+    // SYNC_DELAY-1 clk_108m after the external dot edge. Default 4 is the
+    // shipping value -- unchanged. Made a parameter so sim/tb_vram.v can sweep
+    // it for the Stage-3 access-window pass range (#85 / #86).
+    parameter SYNC_DELAY = 4
+) (
     input  wire        clk_27m,      // clk_sys, 43.2 MHz -- name kept from memory_ctrl
     input  wire        clk_108m,     // clk_ram, 86.4 MHz -- the controller's logic
     input  wire        clk_sdram,    // clk_ram_sdram, 86.4 MHz shifted 270 deg
@@ -222,7 +228,7 @@ sdram #(
     // loses data, and refresh has already been silently off once here.
     .SYNC_CLOCK_SPEED (5_370_000),
     .CHIP48_BURST     (1),   // single wide CPU read -- see C_RD1
-    .SYNC_DELAY       (4)
+    .SYNC_DELAY       (SYNC_DELAY)
 ) ram (
     .clk       (clk_108m),
     .reset_n   (bus_reset_n),

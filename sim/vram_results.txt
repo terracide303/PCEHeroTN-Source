@@ -1,0 +1,106 @@
+#85 — CHIPSET-PORT VRAM ACCESS VERIFIED IN SIM ACROSS ALL THREE DOT CLOCKS
+========================================================================
+Rung 3 (simulation).  Bench: sim/tb_vram.v          Run: sh sim/run_vram.sh
+Date: 2026-09-05
+
+DUT:   real rtl/pce_sdram_ctrl.v chipset port + real source/nanomig/sdram.sv
+Model: sim/sdram_model.v — DQM-enforcing, CAS-2, poison-on-unwritten (primary)
+Stimulus: a dot-cadenced VDC model driving o_vram0_* the way huc6270 does —
+       a VDC read fetch every dot, one CPU-path VRAM write every 8 dots —
+       registered on clk_sys exactly as pcehero_nano_top.v does, then into the
+       controller.  p2/CPU port tied off (idle = worst case for the VDC: its
+       access must fit one dot unaided).  Checked against a ZERO-LATENCY
+       shadow VRAM.  clk_sys 43.2 MHz / clk_ram 86.4 MHz, 2:1 aligned.
+Frame: 24000 measured dots (128 read-only warm-up dots first, standing in for
+       the VRAM-clear pass), 2000 distinct VRAM words written, ~22000 in-frame
+       read checks, then a full read-back sweep of every written word.
+
+DOT CLOCK -> clk_ram cycles per dot (tb_romload.v:58-70):
+   5.37 MHz  -> DOT_CLKRAM 16
+   7.16 MHz  -> DOT_CLKRAM 12   (what R-Type II selects after boot)
+   10.74 MHz -> DOT_CLKRAM  8   (< the controller's 9-clk_ram access cycle)
+
+
+1. CORRECTNESS AT THE SHIPPING SYNC_DELAY (= 4)
+----------------------------------------------
+  dot clock  DOT_CLKRAM  dropped  serve   bad_rd  bad_final  result
+  5.37 MHz   16          0        1.00    0       0          PASS
+  7.16 MHz   12          0        1.00    0       0          PASS
+  10.74 MHz  8           9937     0.58    2000    1000       degrades, see 3
+
+  => wrong-word count vs the zero-latency shadow = 0 at 5.37 MHz AND 7.16 MHz.
+     Every VDC read returned the shadow value; every written word read back.
+     Frame accounting at 10.74: 13936 accesses + 9937 drops = 23873 request-dots.
+
+
+2. SYNC_DELAY PASS-WINDOW (wrong-word count = 0)
+-----------------------------------------------
+  full frame per point, SYNC_DELAY swept 2..9:
+
+  DOT_CLKRAM 16 (5.37 MHz) :  PASS 2..8 ,  FAIL from 9
+  DOT_CLKRAM 12 (7.16 MHz) :  PASS 2..4 ,  FAIL from 5
+  DOT_CLKRAM  8 (10.74 MHz):  FAIL for every value (2,3,4,... all incoherent)
+
+  Worst-case dot clock that must stay coherent = 7.16 MHz.
+  ==> SYNC_DELAY PASS-WINDOW at the worst case:  [2, 4]   (inclusive)
+
+  Mechanism (matches the sweep exactly):
+    sync_i fires (SYNC_DELAY-1) clk_ram after the dot edge (sdram.sv:188-197);
+    the chipset access is 9 clk_ram (RAS..READ_4).  Coherent iff
+        (SYNC_DELAY - 1) + 9  <=  DOT_CLKRAM
+    i.e.  SYNC_DELAY <= DOT_CLKRAM - 8:
+      16 -> <= 8   (matches: 2..8 pass)
+      12 -> <= 4   (matches: 2..4 pass)
+       8 -> <= 0   (matches: none pass)
+
+  The shipping SYNC_DELAY = 4 sits at the TOP edge of the 7.16 MHz window —
+  it passes with ZERO dot-cycle margin.  SYNC_DELAY = 3 keeps one dot-cycle
+  of margin at 7.16 MHz and is still deep inside the 5.37 MHz window.
+  (The pick itself is #86; this file is the pass-window it draws from.)
+
+  Failure shape past the window: serve ratio drops straight to 0.50 (every
+  second dot's request dropped) and ~half the writes are lost — a hard
+  throughput halving, not a gradual edge.
+
+
+3. 10.74 MHz — DOCUMENTED BEHAVIOUR: THROUGHPUT HALVES, DOES NOT FREEZE
+---------------------------------------------------------------------
+  At DOT_CLKRAM 8 the 9-clk_ram access cannot finish before the next dot's
+  sync.  Every second dot's VDC request finds ch_cs still high and is dropped
+  (pce_sdram_ctrl.v: the arbiter latches a request only when !ch_cs).
+
+    serve ratio        = 0.58   (~one access per two dots — tb_romload.v:64)
+    dropped slots      = 9937 / 23873 request-dots
+    bad_final          = 1000 / 2000 writes lost
+    the simulation RAN TO COMPLETION — the global watchdog never fired, no
+    deadlock, VDC and controller both kept cycling.
+
+  So 10.74 MHz on the chipset path is SLOW (half bandwidth) and its VRAM is
+  incoherent under a write-heavy load, but it does NOT hang.  This is the
+  "slower, not frozen" trade the pce_sdram_ctrl.v header claims, now measured;
+  it also matches tb_romload.v's own DOT_CLKRAM 8 result (dropped copy writes,
+  copy still completes).  A game selecting 512-px mode for VRAM-heavy work on
+  this path would corrupt; R-Type II uses 7.16 MHz, which is clean.
+
+
+4. ETRON sdr2mx32 CROSS-CHECK — ATTEMPTED, BLOCKED BY A CAS-LATENCY MISMATCH
+--------------------------------------------------------------------------
+  sim/tb_vram.v -DETRON swaps in sim/sdr2mx32.v (Etron 64Mb, real tRCD / tAC /
+  tOH).  It compiles and the controller inits, but every chipset READ returns
+  'zzzz': sdram.sv fixes CAS_LATENCY = 2, and sdr2mx32.v's hard-coded `sg5`
+  speed grade defines only tAC3 (CL3), no tAC2 — so the model never drives Dq
+  for a CL2 read.  This is a model/grade mismatch, not a controller fault; the
+  DQM-enforcing model above is CAS-2-correct and is the rig for #85.  Making
+  the Etron model usable here (force CL3 in a bench wrapper, or an sg6/sg7
+  grade) is a cheap follow-up if a tAC/tOH-realistic read cross-check is
+  wanted — it does not gate #85 or #86.
+
+
+HOW TO REPRODUCE
+----------------
+  sh sim/run_vram.sh              # all three dot clocks + the SYNC_DELAY sweep
+  # or one point:
+  iverilog -g2012 -I rtl -o sim/vram.vvp \
+     -Ptb_vram.DOT_CLKRAM=12 -Ptb_vram.SYNC_DELAY=4 \
+     sim/tb_vram.v rtl/pce_sdram_ctrl.v source/nanomig/sdram.sv sim/sdram_model.v
+  vvp sim/vram.vvp
