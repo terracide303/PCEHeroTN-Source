@@ -102,6 +102,8 @@
             <Signal capture_enable="true">g13_vclrcnt[1]</Signal>
             <Signal capture_enable="true">g13_vclrcnt[0]</Signal>
             <Signal capture_enable="true">g14_s1db</Signal>
+            <Signal capture_enable="true">g15_pin_low_seen</Signal>
+            <Signal capture_enable="true">g15_pin_low_during_copy</Signal>
         </SignalList>
         <Triggers>
             <Trigger index="0">
@@ -167,7 +169,7 @@
             <MatchUnit index="15" enabled="0" match_type="0" counter_enable="0" counter_width="2" counter="2" countinuous="0" func="0" value0="" value1=""/>
         </MatchUnits>
         <Expressions type="Static">
-            <Expression>M0</Expression>
+            <Expression>M2</Expression>
         </Expressions>
     </AoCore>
     <GAO_ID>0000111101101000</GAO_ID>

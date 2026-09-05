@@ -296,37 +296,42 @@ end
 // Debounced ~1.5 ms (2^16 clk_sys @ ~44 MHz): without it, contact bounce on
 // RELEASE would re-assert reset a few times over ~1 ms, and a bounce landing
 // mid-capture would corrupt the 1024-sample GAO window.
-// **#75 FIX 2026-09-04: give this an ACTIVE reset.** These were the only
-// stateful signals feeding `reset_n` relying solely on their Verilog
-// initial-value declaration (`= 3'b111` / `= 1'b1`) with no `sys_rst_n` branch
-// -- every other register in this reset chain (video_dhclk/dlclk, vclr_cnt,
-// the sticky GAO taps) is actively forced to its released state on reset.
-// Measured on hardware: `g14_s1db` read a constant `0` (held) across a fresh
-// power-cycle with S1 physically untouched, and `s1_core_rst` was confirmed
-// (by elimination and then directly) to be the only term keeping `reset_n`
-// low -- the loader finishes, the VRAM clear finishes, but the core never
-// releases. A genuine S1 press-then-release (round-8 bitstream, unmodified,
-// same board) correctly brought `reset_n` high and re-fetched `$1FFE` --
-// proving the button, pull-up and debounce LOGIC all work once actively
-// driven. That leaves the declared initial value as the only unconfirmed
-// path: without an explicit reset, Gowin's placement/synthesis is not
-// guaranteed to honour it, and nothing else ever re-asserts "released" until
-// a real transition happens on the pin.
-reg  [2:0] s1_sync;                       // async pin -> clk_sys (+1 extra stage)
-reg         s1_db;                        // debounced level, 1 = released
-reg  [15:0] s1_cnt;
-always @(posedge clk_sys or negedge sys_rst_n) begin
-    if (!sys_rst_n) begin
-        s1_sync <= 3'b111;
-        s1_db   <= 1'b1;
-        s1_cnt  <= 16'd0;
-    end else begin
-        s1_sync <= {s1_sync[1:0], s1};
-        if (s1_sync[2] == s1_db) s1_cnt <= 16'd0;    // stable -> hold, clear timer
-        else begin
-            s1_cnt <= s1_cnt + 1'b1;                 // changed -> time how long
-            if (&s1_cnt) s1_db <= s1_sync[2];        // stable long enough -> accept
-        end
+// **#75: the 2026-09-04 "no active reset" fix (78e3e14) is REVERTED
+// 2026-09-05 -- its own premise doesn't survive the debounce's own timing.**
+// Outside review (commissioned by Dennis, Gemini, non-leading brief) plus a
+// trace of this file: the debounce accepts a new level only after 65536
+// CONSECUTIVE cycles of `s1_sync[2] != s1_db` -- any single matching cycle
+// resets `s1_cnt`. At clk_sys ~46 MHz that is ~1.4 ms. So `g14_s1db` reading
+// `0` in round 14's capture -- taken well over 100 ms after power-on --
+// means the pin was GENUINELY, SUSTAINEDLY low for that whole span. A wrong
+// power-up value cannot survive that: a truly-released pin (`PULL_MODE=UP`)
+// would have self-corrected to `1` within ~1.4 ms regardless of what
+// `s1_db` started at. The initial-value story is refuted by this file's own
+// arithmetic, independent of the (still open, needs the Gowin user guide)
+// question of whether declared initial values are even honoured on this
+// silicon. Confirmed instrumentally too: reverting to this exact original
+// form and re-testing (kill Gowin processes, physical replug, arm `M0`,
+// press S1) fired clean, same as it always has -- the toolchain was healthy,
+// so the fix build's silence (including `M2`, which touches none of this)
+// was a real regression, most likely from the reset's own added complexity
+// (an async reset newly touching 20 registers, mixed preset/clear in one
+// block, against `sys_rst_n` = `rst_cnt[17]`, an unsynchronised net, on a
+// margin-`clk_sys` design).
+//
+// Live hypothesis, NOT measured, do not build on it until it is: the weak
+// internal pull-up on this pin losing against switching noise during the
+// ROM copy. Correlation: rounds 8b/9 (pre-`hold`) released the core every
+// time; rounds 12-14 (post-`hold`, which lengthens the copy ~68%) never do.
+// See the round-15 taps below, added to test this directly.
+reg  [2:0] s1_sync = 3'b111;              // async pin -> clk_sys (+1 extra stage)
+always @(posedge clk_sys) s1_sync <= {s1_sync[1:0], s1};
+reg         s1_db  = 1'b1;                // debounced level, 1 = released
+reg  [15:0] s1_cnt = 16'd0;
+always @(posedge clk_sys) begin
+    if (s1_sync[2] == s1_db) s1_cnt <= 16'd0;    // stable -> hold, clear timer
+    else begin
+        s1_cnt <= s1_cnt + 1'b1;                 // changed -> time how long
+        if (&s1_cnt) s1_db <= s1_sync[2];        // stable long enough -> accept
     end
 end
 wire s1_core_rst = ~s1_db;                // pressed (low) => hold the core in reset
@@ -2496,6 +2501,31 @@ always @(posedge clk_sys) g13_vclrcnt <= vclr_cnt;
 reg g14_s1db;   // live copy of s1_db -- 0 means s1_core_rst is holding reset_n low
 always @(posedge clk_sys) g14_s1db <= s1_db;
 
+// GAO TAP round 15 -- DOES THE S1 PIN ITSELF EVER GLITCH LOW? (#75, 2026-09-05)
+// Outside review (Dennis, Gemini, non-leading brief) refuted the round-14 fix's
+// premise on the debounce's own arithmetic and raised a live, UNTESTED
+// hypothesis in its place: the weak internal pull-up on pin 88 losing against
+// switching noise during the ROM copy, which `hold` (#75) lengthened ~68%.
+// Correlation, also untested: rounds 8b/9 (pre-hold) released the core every
+// time; rounds 12-14 (post-hold) never do.
+//
+// A single 1024-sample window (~22 us at this clk_sys) cannot span the whole
+// copy (tens of ms) to catch an intermittent glitch directly -- same
+// resolution problem as the #76 $0164 window. So these are STICKY, same
+// reasoning as every other round-10-onward tap: "did this ever happen",
+// not "what does it look like right now".
+reg g15_pin_low_seen;          // sticky: s1_sync[2] has read 0 at all, ever
+reg g15_pin_low_during_copy;   // sticky: s1_sync[2] read 0 while loading was high
+always @(posedge clk_sys or negedge sys_rst_n) begin
+    if (!sys_rst_n) begin
+        g15_pin_low_seen        <= 1'b0;
+        g15_pin_low_during_copy <= 1'b0;
+    end else begin
+        if (!s1_sync[2]) g15_pin_low_seen <= 1'b1;
+        if (!s1_sync[2] && loading) g15_pin_low_during_copy <= 1'b1;
+    end
+end
+
 // **GAO KEEP without a fast LED.** gowinsynthesis honours neither syn_keep form
 // here; the only thing that keeps a tap alive is real fanout. So XOR every g_*
 // into `gao_keep` and fold it into the heartbeat increment -- the heartbeat pin
@@ -2514,6 +2544,7 @@ always @(posedge clk_sys)
                    frp_phase, g7_linedat_hi,
                    g10_seen, g10_sddin_l,
                    g10_dq_l, g10_wen_n_l, g10_wraddr, g10_p2we,
-                   g12_verify_seen, g13_vclrcnt, g14_s1db };
+                   g12_verify_seen, g13_vclrcnt, g14_s1db,
+                   g15_pin_low_seen, g15_pin_low_during_copy };
 
 endmodule
