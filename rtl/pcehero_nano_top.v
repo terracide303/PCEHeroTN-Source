@@ -335,11 +335,34 @@ always @(posedge clk_sys) begin
     end
 end
 wire s1_core_rst = ~s1_db;                // pressed (low) => hold the core in reset
+                                           // -- NO LONGER GATES reset_n, see below
 
-// The core stays in reset until the ROM is loaded AND VRAM is zeroed, so the
-// CPU can never observe the garbage this exists to remove. S1 adds a manual
-// hold on top of that.
-wire reset_n    = sys_rst_n & ~loading & ~vram_clearing & ~s1_core_rst;
+// **#75 FIX 2026-09-05: `s1_core_rst` dropped from `reset_n`.** Round 15
+// proved it directly, not just by correlation: `g15_pin_low_during_copy`
+// latched `1` -- the S1 pin genuinely reads low at some point during the ROM
+// copy (the weak internal pull-up losing against switching noise, exactly
+// the live hypothesis this tap was built to test). The debounce then
+// correctly does its job on a bad input and latches "held", and nothing
+// ever un-latches it because the noise recurs somewhere in the copy on
+// every boot. This is a real signal-integrity problem on `s1`, not a logic
+// bug in the debounce (round 15 also confirmed the debounce logic itself is
+// sound: it takes 65536 consecutive clean cycles to change state, and that
+// is exactly what it demands).
+//
+// `s1_core_rst` was a JTAG-debug convenience only -- warm-resetting the CPU
+// with the analyzer cable attached, so a capture didn't need to survive a
+// power-cycle (which drops this board's one JTAG/power USB-C link). It was
+// never needed for the game to boot. Gating the COLD-BOOT release on a pin
+// that provably glitches during the very phase that release depends on is
+// the wrong trade -- it breaks every real boot to save a debug convenience.
+// Dropped from `reset_n` entirely rather than reworking the debounce (a
+// majority filter would fix the latch-forever failure mode but not the
+// underlying noise, and reintroducing S1-driven resets is a separate,
+// later ticket if the workflow need for it returns).
+//
+// The core stays in reset until the ROM is loaded AND VRAM is zeroed --
+// unconditionally now, S1 no longer has a say in it.
+wire reset_n    = sys_rst_n & ~loading & ~vram_clearing;
 wire core_reset = ~reset_n;
 wire cold_reset = ~reset_n;
 
