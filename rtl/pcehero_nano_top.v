@@ -2585,6 +2585,34 @@ always @(posedge clk_sys or negedge sys_rst_n) begin
     else if (!loading && o_vram0_we) g16_vramwe_seen <= 1'b1;
 end
 
+// GAO TAP round 17 -- HOW MANY VRAM WRITES? THE FLOOD. (#12, Stage 3.)
+// #11 closed 2026-09-05: `o_vram0_we` fires post-release on 5/5 boots (sticky
+// `g16_vramwe_seen`). That is "at least one write". #12 asks the next question
+// with per-boot rigour: is the VDC *flooding* VRAM (a healthy boot uploads on
+// the order of 196,608 words -- tiles, palettes, SATB) or does it manage only
+// a handful before it stalls? The bar for this ladder rung is >= 4096 counted
+// writes.
+//
+// `g_vramwecnt` (round 4) counts this same strobe but is only 8 bits -- it
+// wraps at 256 and cannot tell 4096 from 196,608. This is the identical
+// strobe and `!loading` guard in an 18-bit SATURATING counter: a read of
+// 0x3FFFF (262143) means "flood, counter pinned"; any value below that is the
+// real write count. Accumulate-from-reset / never-clear, the same pattern as
+// every round-10-onward tap (`g10_seen`, `g12_verify_seen`, `g16_vramwe_seen`):
+// this board drops JTAG on every power-cycle, so the analyzer arms ~100+ ms
+// after boot and reads an accumulated value rather than sampling a live rate.
+// Distinct expression from `g_vramwecnt` (8-bit, unconditional add, no
+// `!loading` guard, no saturation, sync reset) so the round-4 netlist-merge
+// dedup trap does not apply -- nothing else increments an 18-bit saturating
+// counter on `!loading & o_vram0_we`.
+reg [17:0] g17_vramwecnt;   // saturating count of (!loading & o_vram0_we) since reset
+always @(posedge clk_sys or negedge sys_rst_n) begin
+    if (!sys_rst_n)
+        g17_vramwecnt <= 18'd0;
+    else if (!loading && o_vram0_we && ~&g17_vramwecnt)
+        g17_vramwecnt <= g17_vramwecnt + 1'b1;
+end
+
 // **GAO KEEP without a fast LED.** gowinsynthesis honours neither syn_keep form
 // here; the only thing that keeps a tap alive is real fanout. So XOR every g_*
 // into `gao_keep` and fold it into the heartbeat increment -- the heartbeat pin
@@ -2605,6 +2633,6 @@ always @(posedge clk_sys)
                    g10_dq_l, g10_wen_n_l, g10_wraddr, g10_p2we,
                    g12_verify_seen, g13_vclrcnt, g14_s1db,
                    g15_pin_low_seen, g15_pin_low_during_copy,
-                   g16_vramwe_seen };
+                   g16_vramwe_seen, g17_vramwecnt };
 
 endmodule

@@ -105,6 +105,24 @@
             <Signal capture_enable="true">g15_pin_low_seen</Signal>
             <Signal capture_enable="true">g15_pin_low_during_copy</Signal>
             <Signal capture_enable="true">g16_vramwe_seen</Signal>
+            <Signal capture_enable="true">g17_vramwecnt[17]</Signal>
+            <Signal capture_enable="true">g17_vramwecnt[16]</Signal>
+            <Signal capture_enable="true">g17_vramwecnt[15]</Signal>
+            <Signal capture_enable="true">g17_vramwecnt[14]</Signal>
+            <Signal capture_enable="true">g17_vramwecnt[13]</Signal>
+            <Signal capture_enable="true">g17_vramwecnt[12]</Signal>
+            <Signal capture_enable="true">g17_vramwecnt[11]</Signal>
+            <Signal capture_enable="true">g17_vramwecnt[10]</Signal>
+            <Signal capture_enable="true">g17_vramwecnt[9]</Signal>
+            <Signal capture_enable="true">g17_vramwecnt[8]</Signal>
+            <Signal capture_enable="true">g17_vramwecnt[7]</Signal>
+            <Signal capture_enable="true">g17_vramwecnt[6]</Signal>
+            <Signal capture_enable="true">g17_vramwecnt[5]</Signal>
+            <Signal capture_enable="true">g17_vramwecnt[4]</Signal>
+            <Signal capture_enable="true">g17_vramwecnt[3]</Signal>
+            <Signal capture_enable="true">g17_vramwecnt[2]</Signal>
+            <Signal capture_enable="true">g17_vramwecnt[1]</Signal>
+            <Signal capture_enable="true">g17_vramwecnt[0]</Signal>
         </SignalList>
         <Triggers>
             <Trigger index="0">
