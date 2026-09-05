@@ -2549,6 +2549,38 @@ always @(posedge clk_sys or negedge sys_rst_n) begin
     end
 end
 
+// GAO TAP round 16 -- DOES THE VDC WRITE VRAM AT ALL? (#11, Stage 3 starts
+// 2026-09-05.) Stage 2 is closed: the CPU boots and runs real code, and the
+// screen now shows structured, changing tile-shaped content for the first
+// time (RESUME_HERE 2026-09-05) -- strong indirect evidence VRAM is being
+// written dynamically, but indirect: #11's own closing evidence line says a
+// screen photo does not count, only "a VRAM write seen on the clean
+// instrument, not a sticky lamp."
+//
+// The existing `vram_written` reg (line ~2188) IS that sticky lamp -- LED-era
+// code, no LED assigned to it any more, so it has zero fanout and Gowin will
+// strip it under synthesis; tapping it would silently read a dead constant
+// zero, the exact round-4 PA2091 mistake (`o_vdc_irq_n` etc., see that note)
+// repeated. So this taps `o_vram0_we` itself, fresh, same sticky-since-reset
+// pattern as every round-10-onward tap (`g10_seen`, `g12_verify_seen`,
+// `g15_pin_low_seen`): this board drops JTAG on every power-cycle, so a
+// live/level read can't be trusted to still be armed when the event happens
+// -- only a sticky bit reliably answers "did this ever happen since reset".
+//
+// `o_vram0_we` (the VDC's own write strobe into the block-RAM `vram_mem`,
+// line ~677) is independent of `vram_clearing`'s SDRAM-chipset-port
+// `vram_write` (line 857) -- that path only matters when `VRAM_BRAM` is 0.
+// With VRAM in block RAM (current config), `o_vram0_we` is the one true "the
+// VDC itself wrote VRAM" signal -- already used as a counter (`g_vramwecnt`,
+// round 4) but never as a sticky "ever" bit. `!loading` guard matches
+// `g_vramwecnt`'s and `vram_written`'s own framing: writes during the boot
+// copy aren't in question, only writes once the core is running.
+reg g16_vramwe_seen;   // sticky: o_vram0_we has fired (post-release) since reset
+always @(posedge clk_sys or negedge sys_rst_n) begin
+    if (!sys_rst_n) g16_vramwe_seen <= 1'b0;
+    else if (!loading && o_vram0_we) g16_vramwe_seen <= 1'b1;
+end
+
 // **GAO KEEP without a fast LED.** gowinsynthesis honours neither syn_keep form
 // here; the only thing that keeps a tap alive is real fanout. So XOR every g_*
 // into `gao_keep` and fold it into the heartbeat increment -- the heartbeat pin
@@ -2568,6 +2600,7 @@ always @(posedge clk_sys)
                    g10_seen, g10_sddin_l,
                    g10_dq_l, g10_wen_n_l, g10_wraddr, g10_p2we,
                    g12_verify_seen, g13_vclrcnt, g14_s1db,
-                   g15_pin_low_seen, g15_pin_low_during_copy };
+                   g15_pin_low_seen, g15_pin_low_during_copy,
+                   g16_vramwe_seen };
 
 endmodule
