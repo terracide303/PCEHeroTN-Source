@@ -8,6 +8,7 @@ impl/
 # GHDL simulation (sim/pce_tb.vhd) -- build artefacts and ROM images, never sources
 sim/work/
 sim/*.log
+sim/vram_golden.txt
 *.pce
 *.ghw
 *.vcd

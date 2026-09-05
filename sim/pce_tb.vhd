@@ -980,6 +980,78 @@ begin
         end if;
     end process;
 
+    -- 9: VRAM0 access map -- #84 (Stage 3 golden VRAM model). Coarse 2K-word
+    -- buckets ($0000, $0800, $1000 ...) for writes and for the address the
+    -- VDC/CPU-path presents every cycle, plus the min/max word address each
+    -- ever touches. This is how the BAT region and the CG (tile-pattern)
+    -- region show up without a waveform: a correct R-Type II boot writes a
+    -- small BAT block low and a large CG block, and the VDC then fetches
+    -- heavily from exactly those two ranges. A hardware GAO capture (#87) is
+    -- diffed against the ranges + dump this run produces.
+    vram_access_map : process
+        type hist_t is array (0 to 15) of natural;
+        variable wr_hist : hist_t := (others => 0);
+        variable ad_hist : hist_t := (others => 0);   -- address presented, any cycle
+        variable wr_lo   : integer := 32768;
+        variable wr_hi   : integer := -1;
+        variable a       : integer;
+    begin
+        wait until rising_edge(CLK);
+        a := to_integer(unsigned(VRAM0_A(14 downto 0)));
+        ad_hist(a / 2048) := ad_hist(a / 2048) + 1;
+        if VRAM0_WE = '1' then
+            wr_hist(a / 2048) := wr_hist(a / 2048) + 1;
+            if a < wr_lo then wr_lo := a; end if;
+            if a > wr_hi then wr_hi := a; end if;
+        end if;
+        if sim_done then
+            for b in 0 to 15 loop
+                report "VRAM MAP  $" & to_hstring(to_unsigned(b * 2048, 16)) &
+                       "  writes=" & integer'image(wr_hist(b)) &
+                       "  addr_presented=" & integer'image(ad_hist(b));
+            end loop;
+            if wr_hi >= 0 then
+                report "VRAM MAP  write word-address range $" &
+                       to_hstring(to_unsigned(wr_lo, 16)) & " .. $" &
+                       to_hstring(to_unsigned(wr_hi, 16));
+            else
+                report "VRAM MAP  no VRAM writes this run";
+            end if;
+        end if;
+    end process;
+
+    -- 10: golden VRAM dump -- #84. At end of run, every non-zero word to a
+    -- text file, "$addr: data" one per line. Small (a boot fills a few
+    -- hundred words), gitignored like the run logs; the committed artefact is
+    -- the summary in docs/captures/, not this raw file.
+    vram_golden_dump : process
+        file     fh : text;
+        variable ln : line;
+        variable st : file_open_status;
+        variable w  : std_logic_vector(15 downto 0);
+        variable nz : natural := 0;
+    begin
+        wait until sim_done;
+        file_open(st, fh, "sim/vram_golden.txt", WRITE_MODE);
+        if st = OPEN_OK then
+            for i in 0 to 32767 loop
+                w := vram_mem(i);
+                if w /= x"0000" then
+                    nz := nz + 1;
+                    write(ln, string'("$") & to_hstring(to_unsigned(i, 16)) &
+                              string'(": ") & to_hstring(w));
+                    writeline(fh, ln);
+                end if;
+            end loop;
+            file_close(fh);
+            report "VRAM DUMP  " & integer'image(nz) &
+                   " non-zero words written to sim/vram_golden.txt";
+        else
+            report "VRAM DUMP  could not open sim/vram_golden.txt" severity warning;
+        end if;
+        wait;
+    end process;
+
     -- Run for SIM_CYCLES after reset releases, then stop.
     run_ctrl : process
     begin
