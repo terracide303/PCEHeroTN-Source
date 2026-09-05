@@ -2567,14 +2567,18 @@ end
 // live/level read can't be trusted to still be armed when the event happens
 // -- only a sticky bit reliably answers "did this ever happen since reset".
 //
-// `o_vram0_we` (the VDC's own write strobe into the block-RAM `vram_mem`,
-// line ~677) is independent of `vram_clearing`'s SDRAM-chipset-port
-// `vram_write` (line 857) -- that path only matters when `VRAM_BRAM` is 0.
-// With VRAM in block RAM (current config), `o_vram0_we` is the one true "the
-// VDC itself wrote VRAM" signal -- already used as a counter (`g_vramwecnt`,
-// round 4) but never as a sticky "ever" bit. `!loading` guard matches
-// `g_vramwecnt`'s and `vram_written`'s own framing: writes during the boot
-// copy aren't in question, only writes once the core is running.
+// `o_vram0_we` is the VDC's own write strobe, straight off the huc6270
+// instance -- it means "the VDC attempted a VRAM write" regardless of where
+// that write is then routed. Current config is `VRAM_BRAM = 0` (line 637),
+// so it goes to `pce_sdram_ctrl`'s chipset port via `vram_we_r`; the
+// `if (VRAM_BRAM)` block at line ~670 (`vram_mem`) is not elaborated. Either
+// way the strobe is the same signal. It is distinct from `vram_clearing`'s
+// own held-high `vram_write` (line 857) -- that is the boot-time SDRAM clear
+// pass driving the port directly, not the VDC. `o_vram0_we` is already tapped
+// as a counter (`g_vramwecnt`, round 4) but never as a sticky "ever" bit.
+// `!loading` guard matches `g_vramwecnt`'s and `vram_written`'s own framing:
+// writes during the boot copy aren't in question, only writes once the core
+// is running.
 reg g16_vramwe_seen;   // sticky: o_vram0_we has fired (post-release) since reset
 always @(posedge clk_sys or negedge sys_rst_n) begin
     if (!sys_rst_n) g16_vramwe_seen <= 1'b0;
