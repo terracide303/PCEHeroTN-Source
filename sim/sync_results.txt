@@ -1,0 +1,209 @@
+#86 — THE SYNC SOURCE FOR THE CHIPSET VRAM PORT
+==============================================================================
+Rungs 1-2-3.  Bench: sim/tb_sync.v        Run: sh sim/run_sync.sh
+Date: 2026-09-06
+
+THE QUESTION
+------------
+#85 proved the chipset VRAM path is coherent in sim WHEN the controller's dot
+edge and the VDC's dot edge are the same signal (tb_vram.v drove both from one
+DOT_CLKRAM counter).  The shipped design does not do that:
+
+  - pce_sdram_ctrl.v recovers `sync` from `video_dlclk & ~video_dhclk` rising
+    (rtl/pce_sdram_ctrl.v:193-195).
+  - those come from the FREE-RUNNING `frp_*` generator in pcehero_nano_top.v
+    (:219-239): a clk_sys/2 four-phase counter -> a FIXED 16-clk_ram dot
+    (clk_sys 43.2 MHz, PHASE_DIV 2, 4 phases = 8 clk_sys = 16 clk_ram = 5.37 MHz).
+  - the VDC fetches VRAM on VIDEO_CE, which tracks the GAME's dot clock:
+    huc6260 CLKEN divides clk_sys by 8 / 6 / 4  ->  5.37 / 7.16 / 10.74 MHz
+    (rtl/huc6260.vhd:244-266).  R-Type II selects 7.16 MHz as its 6th
+    instruction (= 12 clk_ram/dot).
+
+So on the clock a real game uses, `sync` fires every 16 clk_ram while the VDC
+needs a VRAM word every 12.  The docs contradict themselves on what to do:
+RESUME_HERE + PORT_PLAN Stage 3 say "sync from VIDEO_CE"; the 2026-09-02
+round-6 note says keep the free-running `frp_*` ("keep, do not revert").
+
+
+RUNG 1 — THE MANUAL
+-------------------
+HuC6270 VDC Manual, "Memory Access Width Register (MWR R09)", the VM field:
+the VRAM access schedule is defined as an "Assignment for one character cycle
+(8 dots)" and each entry (CPU / BAT / CG0 / CG1 / -) is ONE dot wide in the
+fastest mode (VM=00), 2 or 4 dots in the slower modes.  "A value should be
+selected according to the memory access speed of the VRAM."
+
+=> The VDC's VRAM cadence IS the dot clock.  The game picks VM assuming VRAM
+   keeps up with the dot clock it also picked.  A sync slower than the dot
+   clock cannot service every VDC slot -- it is not a tuning error, it is
+   structural under-service.
+
+
+RUNG 2 — THE ORIGINAL CORES
+---------------------------
+- source/mister/pce_top.vhd:390 keeps VRAM in on-chip dpram (32Kx16) -- the
+  VDC's RAM_A/RAM_DI/RAM_WE never reach SDRAM, so MiSTer has no sync-to-SDRAM
+  to copy.  #24 already measured VRAM_BRAM=1 does not fit our board
+  (BSRAM 46/46, clk_sys 42.9 MHz).  So the chipset-port path stays, and the
+  sync source is ours to get right.
+- source/nanomig/sdram.sv is the controller we adopted.  `sdram_sync = clk7_en`
+  there works because clk7_en is the AMIGA CHIPSET's OWN clock enable -- Agnus
+  and Denise run off the same free-running enable, so sync and the chipset can
+  never drift.  Our analogue of "the chipset's clock enable" is the VDC's
+  dot-clock enable VIDEO_CE (= DCK_CE; rtl/pce_top_extram.vhd:447,517), NOT a
+  separate counter.  The `frp_*` generator broke the one property that made
+  NanoMig's choice correct: it is a THIRD timebase, aligned to neither clk_sys
+  nor the VDC.
+- rtl/huc6270_mister.vhd: RAM_DI is latched on `rising_edge(CLK) and DCK_CE=1`
+  (:709 ff.), and the whole SLOT machine advances on DCK_CE.  The memory has
+  ~one dot period to return a word, referenced to the slot boundary.
+- rtl/pce_sdram_ctrl.v:442-452: the controller latches vram_addr / vram_din /
+  vram_write AT THE SYNC EDGE.  If sync is not the VDC's dot edge, it samples
+  the VDC combinational address at an arbitrary point in (or between) slots.
+
+
+RUNG 3 — SIMULATION  (sim/tb_sync.v)
+------------------------------------
+Same DUT + model as #85's tb_vram.v (real pce_sdram_ctrl chipset port + real
+source/nanomig/sdram.sv + DQM-enforcing model), but the VDC dot cadence and the
+controller's dot edge are now SEPARATE generators, selected by SYNC_SRC, and
+the VDC dot clock can be stalled mid-frame (a VIDEO_CE stall).
+
+  SYNC_SRC 0  controller edge == VDC edge        (== tb_vram.v / #85; parity)
+  SYNC_SRC 1  fixed 16-clk_ram free-running       (the SHIPPED frp_* generator)
+  SYNC_SRC 2  VIDEO_CE-derived, no failsafe
+  SYNC_SRC 3  VIDEO_CE-derived + failsafe         (free-runs at FAILSAFE_CLKRAM
+                                                   =20 clk_ram ONLY while
+                                                   VIDEO_CE is quiet)
+
+Metrics (phase-robust):
+  access coverage = chipset accesses / VDC read dots  (<1.00 => VDC fetches
+                    that got no slot at all)
+  bad_final       = written VRAM words that did not read back (write-slot phase
+                    is ramped so it is not pinned to the 16-clk_ram grid)
+  bad_rd          = a serviced VDC read returned the wrong word
+  syncs in stall  = dut.sync pulses seen WHILE the VDC clock is frozen
+                    (0 => the controller went dead with the VDC)
+
+1. SOURCE COMPARISON, no stall, SYNC_DELAY = 3
+   dot clock   SYNC_SRC              coverage  bad_final  result
+   5.37 MHz    0 VDC-locked          1.09      0          PASS
+   5.37 MHz    1 frp_* (shipped)     1.09      0          PASS   (frp == 16 == the dot)
+   5.37 MHz    2 VIDEO_CE            1.09      0          PASS
+   5.37 MHz    3 VIDEO_CE+failsafe   1.09      0          PASS
+   7.16 MHz    0 VDC-locked          1.09      0          PASS
+   7.16 MHz    1 frp_* (shipped)     0.81      496 /2000  FAIL   <== 19% of VDC
+                                                                     fetches unslotted,
+                                                                     ~1/4 of writes lost
+   7.16 MHz    2 VIDEO_CE            1.09      0          PASS
+   7.16 MHz    3 VIDEO_CE+failsafe   1.10      0          PASS
+   10.74 MHz   0/1/2/3               0.54-0.59 1501/2000  FAIL   (all sources -- the
+                                                                 9-clk access does not
+                                                                 fit an 8-clk dot; #85's
+                                                                 documented limit, not a
+                                                                 sync-source question)
+
+   => The SHIPPED free-running frp_* garbles ~1 VRAM word in 4 at 7.16 MHz --
+      a concrete mechanism for #13's "structured but garbled" tiles.  Any
+      VIDEO_CE-tracking source is clean at 5.37 and 7.16.
+
+2. SYNC_DELAY SWEEP for the pick (SYNC_SRC = 3)
+   5.37 MHz (VDC_CLKRAM 16): PASS 2..5+           (wide)
+   7.16 MHz (VDC_CLKRAM 12): PASS 2..4 , FAIL from 5
+     -- same window as #85's tb_vram ([2,4] at 7.16 MHz), reproduced here on
+        the VIDEO_CE+failsafe source.  (tb_sync's phase-sensitive "VDC stale"
+        informational counter goes non-zero at SYNC_DELAY=4 at some GRACE
+        phases -- the completion-based verdict, bad_rd/bad_final/coverage,
+        does not.  Another reason to leave a dot-cycle of margin.)
+   ==> SYNC_DELAY = 3: inside the window, one dot-cycle of margin at 7.16 MHz,
+       deep inside the 5.37 MHz window.  Exactly the value #85's own results
+       file recommended.
+
+3. FORCED VIDEO_CE STALL  (7.16 MHz, freeze the VDC dot clock for 600 dot
+   periods mid-frame -- the stall the VDC does every end-of-line and, for a
+   long stretch, while held in core_reset during the boot VRAM clear)
+
+   SYNC_SRC 2 (VIDEO_CE, NO failsafe):
+     syncs in stall = 0        <== controller stops dead with the VDC.
+     VRAM coherent before/after, sim completes -- but on the real design
+     (bus_rfsh enabled, CPU port live) 0 syncs means sdram.sv cannot leave
+     STATE_RAS (it gates on sync_i) and refresh (which counts sync pulses)
+     starves.  This is the "sync-death" exposure the frp_* fix was reaching for.
+
+   SYNC_SRC 3 (VIDEO_CE + failsafe):
+     syncs in stall = 343      (~1 per 21 clk_ram = FAILSAFE_CLKRAM), coverage
+     1.10, bad_rd/bad_final 0, sim completes.
+     ==> the failsafe holds the SDRAM controller alive through a VIDEO_CE stall
+         AND does not disturb alignment when the VDC is running.
+
+
+THE DECISION
+------------
+Sync source for the chipset VRAM port = **VIDEO_CE-derived, with a
+free-running failsafe**:
+
+  * Normal running: sync is the VDC dot edge (VIDEO_CE / DCK_CE).  It fires
+    once per VDC slot, phase-locked to the dot the VDC is actually fetching,
+    and tracks 5.37 / 7.16 / 10.74 MHz automatically.  This is the
+    NanoMig-faithful mapping: clk7_en is the Amiga chipset's clock enable;
+    VIDEO_CE is ours.
+  * Failsafe: if VIDEO_CE has not ticked for FAILSAFE_CLKRAM (= 20 clk_ram,
+    > the 16-clk_ram slowest legit dot so a slow-but-live clock is never
+    fought, ~1.25x it so refresh stays healthy), emit a synthetic sync and
+    re-arm.  Covers the one thing the Amiga's clk7_en never does: stall
+    (end-of-line CLKEN freeze; the long core_reset stall during the boot
+    VRAM clear).  This is what makes "sync-death" structurally impossible
+    without pinning sync to a fixed slow rate.
+
+SYNC_DELAY = **3** (was 4).  Inside the #85 tb_vram window [2,4] at 7.16 MHz
+and the stricter tb_sync window [2,3]; one dot-cycle of margin at 7.16 MHz;
+deep inside the 5.37 MHz window.
+
+Contradiction resolved: "sync from VIDEO_CE" (RESUME_HERE / PORT_PLAN) was the
+right instinct; "keep frp_*" (round-6 note) was right that a raw VIDEO_CE tap
+can be starved.  The answer is BOTH -- VIDEO_CE with a failsafe -- not either
+alone.  The shipped free-running-only frp_* is now known to be WRONG for
+Stage 3: it garbles ~25% of VRAM at 7.16 MHz (section 1).
+
+
+WHAT THIS TICKET DOES / DOES NOT CHANGE
+--------------------------------------
+- This ticket is the decision + the sim.  No RTL change, no build.
+- The RTL change belongs to #24 (Stage 3 capstone -- it deletes pce_slots.v and
+  builds anyway):
+    * add a `video_ce` input to pce_sdram_ctrl.v;
+    * replace the `dot_now`/`sync` recovery (rtl/pce_sdram_ctrl.v:190-195) with:
+      sync = (video_ce pulse) OR (failsafe timer >= FAILSAFE_CLKRAM), timer
+      cleared on either;  parameter FAILSAFE_CLKRAM default 20;
+    * in pcehero_nano_top.v, feed `o_video_ce` to the controller; the `frp_*`
+      generator and `video_dhclk`/`video_dlclk` can then go (pce_slots too).
+    * re-run sim/run_vram.sh AND sim/run_sync.sh at SYNC_DELAY=3 before the
+      build; @build reports clk_sys Fmax / TNS as usual.
+- SYNC_DELAY default in pce_sdram_ctrl.v stays 4 until #24 flips it with the
+  RTL change and a build (a param-only change with no build is not worth a
+  flash).
+
+
+HOW TO REPRODUCE
+----------------
+  sh sim/run_sync.sh
+  # or one point:
+  iverilog -g2012 -I rtl -o sim/sync.vvp \
+    -Ptb_sync.VDC_CLKRAM=12 -Ptb_sync.SYNC_SRC=3 -Ptb_sync.SYNC_DELAY=3 \
+    -Ptb_sync.STALL_AT=8000 -Ptb_sync.STALL_DOTS=600 \
+    sim/tb_sync.v rtl/pce_sdram_ctrl.v source/nanomig/sdram.sv sim/sdram_model.v
+  vvp sim/sync.vvp
+
+WHAT THIS DOES NOT PROVE
+-----------------------
+- Not silicon.  The failsafe timer value (20 clk_ram) is a sim/refresh-budget
+  argument; #87's hardware capture is where a real VIDEO_CE stall is seen.
+- tb_sync's VDC model asks for a fetch every dot with a ramped 1-in-8 write.
+  The real huc6270 slot pattern (BAT/CPU/CG0/CG1/-) is per VM mode; the access
+  RATE is the same (~every dot) but the address sequence is not modelled.
+- 10.74 MHz is broken on the chipset path for every sync source (section 1) --
+  R-Type II uses 7.16, so this does not gate Stage 3, but a game that selects
+  512-px mode for VRAM-heavy work on this path would corrupt (already in
+  #85 / vram_results.txt).
+- The residual pce_sdram_ctrl FSM <-> sdram.sv p2_* crossing (#72 CLOSED row in
+  DIAGNOSTICS) is unchanged and not re-examined here.
