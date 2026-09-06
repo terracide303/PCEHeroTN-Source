@@ -9,7 +9,6 @@
         <File path="rtl/rom_loader.v" type="file.verilog" enable="1"/>
         <File path="rtl/flash_reader.v" type="file.verilog" enable="1"/>
         <File path="rtl/pce_video.v" type="file.verilog" enable="1"/>
-        <File path="rtl/pce_slots.v" type="file.verilog" enable="1"/>
         <File path="rtl/pce_sdram_ctrl.v" type="file.verilog" enable="1"/>
         <File path="source/nanomig/sdram.sv" type="file.verilog" enable="1"/>
         <File path="rtl/clocks.v" type="file.verilog" enable="1"/>

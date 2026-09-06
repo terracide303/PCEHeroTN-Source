@@ -10,7 +10,6 @@ add_file rtl/pcehero_nano_top.v
 add_file rtl/rom_loader.v
 add_file rtl/flash_reader.v
 add_file rtl/pce_video.v
-add_file rtl/pce_slots.v
 add_file rtl/pce_sdram_ctrl.v
 add_file source/nanomig/sdram.sv
 add_file rtl/clocks.v

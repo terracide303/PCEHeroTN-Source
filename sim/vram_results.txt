@@ -104,3 +104,28 @@ HOW TO REPRODUCE
      -Ptb_vram.DOT_CLKRAM=12 -Ptb_vram.SYNC_DELAY=4 \
      sim/tb_vram.v rtl/pce_sdram_ctrl.v source/nanomig/sdram.sv sim/sdram_model.v
   vvp sim/vram.vvp
+
+
+==============================================================================
+#24 — RE-RUN ON THE SHIPPED RTL (video_ce sync path)          2026-09-06
+==============================================================================
+#24 moved the sync source into rtl/pce_sdram_ctrl.v: `sync` is now derived from
+a `video_ce` input (VDC dot strobe) + an internal failsafe, and SYNC_DELAY
+default is 3 (was 4). tb_vram.v updated: it drives the controller's `video_ce`
+from a 1-clk_ram dot pulse (`dot_ce`) instead of the removed
+video_dhclk/video_dlclk pair. (The clk_sys-domain `new_dot` still drives the
+VDC model; feeding it straight to `video_ce` produced a runt pulse this bench's
+anti-aligned clocks drop between clk_ram edges — on silicon clk_sys/clk_ram are
+PLL-edge-aligned so the controller's 1-FF sample of VIDEO_CE is clean.)
+
+SYNC_DELAY sweep, full 24000-dot frame per point:
+
+  dot clock            SD=2   SD=3   SD=4   SD=5
+  5.37 MHz  (DC 16)    PASS   PASS   PASS   PASS
+  7.16 MHz  (DC 12)    PASS   PASS   PASS   FAIL      window [2,4]
+  10.74 MHz (DC  8)    FAIL   FAIL   FAIL   FAIL      chipset-path limit (#85 sec 3)
+
+  => identical window to #85's ([2,4] at 7.16 MHz) on the real RTL sync path.
+     bad_rd = bad_final = 0, serve ratio 1.00 at 5.37 and 7.16 MHz for SD<=4.
+     SYNC_DELAY = 3 (shipped): centred in the 7.16 MHz window, one dot-cycle of
+     margin each side; deep inside the 5.37 MHz window.

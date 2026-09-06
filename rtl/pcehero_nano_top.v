@@ -12,10 +12,10 @@
 //
 //   1. memory_ctrl replaced by pce_sdram_ctrl, which puts the VDC and the
 //      CPU on SEPARATE ports of NanoMig's controller instead of making them
-//      fight over one. pce_slots stays instantiated: its phase outputs now
-//      only recover the dot edge, and nothing is keyed to a phase corner
-//      that a game can make stop existing. That corner is what froze the
-//      machine when R-Type II changed its own dot clock.
+//      fight over one. #86/#24: the controller derives its `sync` from
+//      `video_ce` with its own free-running failsafe, so `pce_slots` and the
+//      `frp_*` phase generator are both gone from this build -- nothing here
+//      is keyed to a phase corner a game can make stop existing.
 //
 //   2. The SDRAM chip is clocked from clk_ram_sdram -- 270 degrees shifted.
 //      Read out of NanoMig; see clocks.v. Unshifted cost one bad word in
@@ -169,6 +169,12 @@ wire sys_rst_n  = rst_cnt[17];
 // rom_loader and memory_ctrl instances that share it.
 wire mem_ready;
 wire [31:0] ram_dout_w;   // full SDRAM word, for the ROM cache
+
+// clk_sys-domain tick, one per controller `sync` (pce_sdram_ctrl.sync_tick_27m).
+// The VRAM-clear counter below runs off this -- it is failsafe-backed, so it
+// keeps ticking while VIDEO_CE is stalled during the clear. Forward-declared;
+// driven by the pce_sdram_ctrl instance further down.
+wire mem_sync_tick;
 // ---------------------------------------------------------------------------
 // VRAM CLEAR PASS
 //
@@ -190,57 +196,20 @@ wire [31:0] ram_dout_w;   // full SDRAM word, for the ROM cache
 // no block RAM and no timing: one counter, and it runs while the core is
 // already held in reset.
 //
-// 32768 words at one word per four-phase memory cycle is about 6 ms.
-// Declared here rather than beside pce_slots because the clear counter below
-// keys off dlclk and must not forward-reference it.
+// 32768 words at one word per controller memory cycle is about 6-12 ms.
 //
-// **FREE-RUNNING dot phases -- the fix for the sync-death deadlock (GAO round 5,
-// docs/captures/r5_1943.csv).**
-//
-// These used to come from `pce_slots`, which restarts its phase counter on
-// every VIDEO_CE. When VIDEO_CE stalls -- the VDC re-enters `core_reset` during
-// the VRAM clear and its CE generator stops -- `pce_slots` FREEZES at phase 0.
-// `pce_sdram_ctrl` then computes `sync = (dl & ~dh) rising edge`, which never
-// fires again; `sdram.sv` never starts a cycle; the CPU never gets ROM data;
-// and this clear counter, which counts `video_dlclk` edges, can never finish,
-// so `vram_clearing` stays 1 and the VDC is never released. A circular deadlock,
-// measured on hardware: `g5_synccnt` = 0 for all 1024 samples of round 5.
-//
-// NanoMig drives `sdram.sv`'s sync from `clk7_en`, a free-running chipset clock
-// enable gated by nothing (`pce_sdram_ctrl.v` header). This is that: a
-// `clk_sys`-only 4-phase counter, reset once by `sys_rst_n` and never again,
-// emitting `pce_slots`' exact (dh,dl) sequence (0,1)->(1,0)->(0,0)->(1,1) at
-// PHASE_DIV=2. The controller "derives its own schedule and begins at the next
-// dot" -- it only needs the phase-0 edge to keep ticking, not to be aligned to
-// the real VDC (that alignment matters only for VRAM, i.e. stage 3, and VRAM is
-// in block RAM here). `pce_slots` stays instantiated on `slot_dh`/`slot_dl` for
-// the stage-3 VRAM-on-chipset work; its outputs are simply unused for now.
-reg  video_dhclk = 1'b0, video_dlclk = 1'b1;
-reg  [1:0] frp_phase = 2'd0;
-reg        frp_tick  = 1'b0;
-always @(posedge clk_sys) begin
-    if (!sys_rst_n) begin
-        frp_phase   <= 2'd0;
-        frp_tick    <= 1'b0;
-        video_dhclk <= 1'b0;
-        video_dlclk <= 1'b1;
-    end else begin
-        frp_tick <= ~frp_tick;                 // PHASE_DIV = 2
-        if (frp_tick) begin
-            frp_phase <= frp_phase + 2'd1;
-            case (frp_phase + 2'd1)
-                2'd0: begin video_dhclk <= 1'b0; video_dlclk <= 1'b1; end
-                2'd1: begin video_dhclk <= 1'b1; video_dlclk <= 1'b0; end
-                2'd2: begin video_dhclk <= 1'b0; video_dlclk <= 1'b0; end
-                2'd3: begin video_dhclk <= 1'b1; video_dlclk <= 1'b1; end
-            endcase
-        end
-    end
-end
-wire slot_dh, slot_dl;   // pce_slots' outputs -- kept live for stage 3, unused now
-
+// **The tick source is the controller's own `sync` (#24, 2026-09-06).** It used
+// to be falling edges of a free-running `frp_*` dot-phase generator here -- a
+// clk_sys/8 four-phase counter -- which existed only to keep `sync` alive while
+// VIDEO_CE was stalled (the sync-death deadlock, GAO round 5). #86 replaced
+// that whole scheme: `pce_sdram_ctrl` now derives `sync` from `video_ce` with
+// its own free-running failsafe, and exports a clk_sys copy as
+// `mem_sync_tick`. Counting that here means the clear advances exactly one
+// address per memory cycle the controller actually runs -- and the failsafe
+// guarantees it keeps running through the VDC's core-reset stall, so the
+// circular deadlock cannot re-form. `frp_*`, `video_dhclk/video_dlclk` and the
+// `pce_slots` instance are all gone with this.
 reg  [15:0] vclr_cnt = 0;         // bit 15 set = done
-reg         dlclk_d  = 0;
 // **The clear must not run while the ROM is being copied.** `loading` gates
 // both the counter and the writes.
 //
@@ -267,14 +236,13 @@ reg         dlclk_d  = 0;
 wire        vram_clearing = ~vclr_cnt[15] & ~loading;
 
 always @(posedge clk_sys) begin
-    dlclk_d <= video_dlclk;
     if (!sys_rst_n || loading) begin
         vclr_cnt <= 16'd0;        // rerun the clear after any reload
-        dlclk_d  <= 1'b0;
-    end else if (!vclr_cnt[15] && !loading && dlclk_d && !video_dlclk) begin
-        // One word per memory cycle. dlclk falls exactly once per four-phase
-        // cycle (pce_slots emits dl = 1,0,0,1), so the address is stable
-        // across the whole cycle including the VDP slot memory_ctrl serves.
+    end else if (!vclr_cnt[15] && !loading && mem_sync_tick) begin
+        // One word per controller memory cycle. `mem_sync_tick` pulses once per
+        // `sync`, which is exactly when the controller latches a new chipset
+        // access -- so `vclr_cnt[14:0]` (the clear address, held on vram_addr
+        // while vram_clearing) is stable for the whole access it drives.
         vclr_cnt <= vclr_cnt + 1'b1;
     end
 end
@@ -534,22 +502,12 @@ pce_top pce (
 // ---------------------------------------------------------------------------
 // memory: VRAM in SDRAM
 //
-// pce_slots generates the four-phase cycle memory_ctrl keys off, restarted on
-// every VIDEO_CE so the access lands while the VDC's combinational address is
-// valid. See pce_slots.v -- that alignment is the first thing to suspect if
-// graphics come out nearly right.
-
-// Still built -- stage 3 (VRAM on the chipset port) needs its VIDEO_CE-aligned
-// phases. But its outputs no longer drive pce_sdram_ctrl or the VRAM clear:
-// those run off the free-running frp_* generator above, so a stalled VIDEO_CE
-// can no longer freeze `sync`. See the sync-death comment.
-pce_slots slots (
-    .clk_sys     (clk_sys),
-    .reset       (~sys_rst_n),      // NOT reset_n -- see the reset comment
-    .video_ce    (o_video_ce),
-    .video_dhclk (slot_dh),
-    .video_dlclk (slot_dl)
-);
+// #24 (2026-09-06): `pce_slots` is gone from this build. It generated a
+// VIDEO_CE-restarted four-phase cycle for `memory_ctrl`, and later just a dot
+// edge for `pce_sdram_ctrl`; #86 moved the sync source into the controller
+// itself (`video_ce` + failsafe), so nothing here needs the phases. The file
+// stays in the tree -- `pcehero_rom_top.v` (the protected reference build)
+// still instantiates it -- but `build_nano*.tcl` no longer compiles it.
 
 // VRAM: BLOCK RAM OR SDRAM
 // ------------------------
@@ -829,13 +787,16 @@ reg [6:0] rfsh_cnt = 0;
 always @(posedge clk_sys) rfsh_cnt <= rfsh_cnt + 1'b1;
 wire rfsh_n = |rfsh_cnt[6:3];
 
-pce_sdram_ctrl memory (
+pce_sdram_ctrl #(
+    .SYNC_DELAY       (3),    // #86: the pick -- one dot-cycle of window margin
+    .FAILSAFE_CLKRAM  (20)    // #86: free-run sync only while VIDEO_CE is quiet
+) memory (
     .clk_27m      (clk_sys),      // the sequencer is phase-driven, not
     .clk_108m     (clk_ram),      // ratio-driven -- see docs/INTEGRATION.md
     .clk_sdram    (clk_ram_sdram),// the CHIP's clock: 270 deg shifted
     .bus_reset_n  (sys_rst_n),   // NOT reset_n -- see the reset comment
-    .video_dhclk  (video_dhclk),
-    .video_dlclk  (video_dlclk),
+    .video_ce     (o_video_ce),  // #86: the sync source -- VDC dot strobe
+    .sync_tick_27m(mem_sync_tick),// clk_sys copy of sync, for the VRAM clear
 
     // CPU/ROM port, driven by rom_loader
     .ram_din      (ram_din),
@@ -1287,9 +1248,9 @@ reg core_ran = 0;
 always @(posedge clk_sys) if (reset_n) core_ran <= 1'b1;
 
 // And whether the clear finishes at all. Its counter should reach 32768 in
-// about 6 ms -- 32768 falling edges of video_dlclk, which free-runs while the
-// core is in reset. If this stays dark the clear is stalled and the core can
-// never be released.
+// ~6-12 ms -- one step per `mem_sync_tick`, which the controller's failsafe
+// keeps pulsing while the core (and VIDEO_CE) is in reset. If this stays dark
+// the clear is stalled and the core can never be released.
 wire clear_done = vclr_cnt[15];
 
 // **CONTROLLER state, not the loader's.** The loader is stuck in S_VERIFY --
@@ -2497,10 +2458,10 @@ end
 //
 // `reset_n = sys_rst_n & ~loading & ~vram_clearing & ~s1_core_rst` (line 315).
 // `s1_db` inits to 1 (released) so `s1_core_rst` is inactive by default --
-// not a live candidate. `vram_clearing = ~vclr_cnt[15] & ~loading` (line 267):
-// once loading drops, a 16-bit counter must reach 32768 (bit 15) via
-// `video_dlclk` falling edges -- FREE-RUNNING (line 218-239, the round-5
-// sync-death fix), ~6 ms. In theory nothing gates it once `loading` is 0.
+// not a live candidate. `vram_clearing = ~vclr_cnt[15] & ~loading`:
+// once loading drops, a 16-bit counter must reach 32768 (bit 15), one step per
+// `mem_sync_tick` (the controller's failsafe-backed sync, #24/#86), ~6-12 ms.
+// In theory nothing gates it once `loading` is 0.
 // Untested -- `vclr_cnt` itself has never been a GAO tap (only `g5_vclrcnt`,
 // a boolean activity counter of `vram_clearing`, exists, and that answers a
 // different question). One wire-through copy, same pattern as every other
@@ -2628,7 +2589,7 @@ always @(posedge clk_sys)
                    g5_vclrcnt, g5_srun, g5_sfetch, g5_sfetchd, g5_cidle,
                    g5_crd1, g5_yield, g5_cpupend, g5_chcs,
                    g6_sync_seen, g6_p2ack_seen, g6_sync_beat, g6_sync_div,
-                   frp_phase, g7_linedat_hi,
+                   g7_linedat_hi,
                    g10_seen, g10_sddin_l,
                    g10_dq_l, g10_wen_n_l, g10_wraddr, g10_p2we,
                    g12_verify_seen, g13_vclrcnt, g14_s1db,

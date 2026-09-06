@@ -24,7 +24,9 @@
 //   7.16 MHz  -> DOT_CLKRAM 12   (what R-Type II selects)
 //   10.74 MHz -> DOT_CLKRAM  8   (does not fit the 9-clk cycle: degrades)
 //
-// SYNC_DELAY is forwarded into pce_sdram_ctrl (now a parameter, default 4).
+// SYNC_DELAY is forwarded into pce_sdram_ctrl (a parameter, default 3 since
+// #86). The controller's sync source is video_ce; this bench drives it from
+// the dot cadence, so controller edge == VDC edge (the #85 parity case).
 //
 // Build:  iverilog -g2012 -I rtl -o sim/vram.vvp \
 //           -Ptb_vram.DOT_CLKRAM=12 -Ptb_vram.SYNC_DELAY=4 \
@@ -49,14 +51,20 @@ module tb_vram;
     always #11.574 clk_sys = ~clk_sys;
     always #5.787  clk_ram = ~clk_ram;
 
-    // ---- dot phase generator (tb_romload.v style) ------------------------
-    // phase 0 = (dhclk,dlclk) = (0,1); pce_sdram_ctrl recovers the dot edge
-    // from `dlclk & ~dhclk` rising.
-    reg dh = 0, dl = 1; integer dotc = 0;
+    // ---- dot cadence generator (tb_romload.v style) ---------------------
+    // A square wave at the dot clock; its rising edge (sampled on clk_sys as
+    // `new_dot`) drives the VDC model. `dot_ce` is a 1-clk_ram pulse at each dot
+    // boundary -- the controller's `video_ce`. On hardware VIDEO_CE is a clk_sys
+    // pulse and clk_sys/clk_ram are PLL-edge-aligned, so the controller's 1-FF
+    // sample of it is clean; this bench's two clocks are anti-aligned, so a
+    // clk_sys-domain strobe here would fall between clk_ram edges. Presenting it
+    // synchronous to clk_ram models the post-input-FF strobe faithfully.
+    reg dl = 1; reg dot_ce = 0; integer dotc = 0;
     always @(posedge clk_ram) begin
-        dotc <= dotc + 1;
-        if      (dotc % DOT_CLKRAM == 0)            begin dl <= 1; dh <= 0; end
-        else if (dotc % DOT_CLKRAM == DOT_CLKRAM/2) begin dl <= 0; dh <= 1; end
+        dotc   <= dotc + 1;
+        dot_ce <= (dotc % DOT_CLKRAM == 0);
+        if      (dotc % DOT_CLKRAM == 0)            dl <= 1;
+        else if (dotc % DOT_CLKRAM == DOT_CLKRAM/2) dl <= 0;
     end
 
     // ---- unreset-register seed (see sim/README_VERILOG.md) ---------------
@@ -154,7 +162,10 @@ module tb_vram;
         .clk_27m (clk_sys), .clk_108m (clk_ram), .clk_sdram (clk_ram),
         .bus_reset_n (rstn),
         .ram_din16 (16'd0), .ram_wword (1'b0),
-        .video_dhclk (dh), .video_dlclk (dl),
+        // #24: sync source is now video_ce inside the controller. dot_ce is a
+        // 1-clk_ram pulse per dot -- controller edge == VDC edge here (#85
+        // parity). sync_tick_27m is left unconnected (top-only signal).
+        .video_ce (dot_ce),
 
         // p2 / CPU port -- tied off
         .ram_din (8'd0), .ram_req (1'b0), .ram_write (1'b0), .ram_addr (23'd0),

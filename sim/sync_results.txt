@@ -207,3 +207,51 @@ WHAT THIS DOES NOT PROVE
   #85 / vram_results.txt).
 - The residual pce_sdram_ctrl FSM <-> sdram.sv p2_* crossing (#72 CLOSED row in
   DIAGNOSTICS) is unchanged and not re-examined here.
+
+
+==============================================================================
+#24 — RE-RUN ON THE SHIPPED RTL                               2026-09-06
+==============================================================================
+#24 implemented #86's decision in rtl/pce_sdram_ctrl.v:
+  * new input `video_ce`; `sync` = video_ce edge OR (fs_cnt >= FAILSAFE_CLKRAM),
+    fs_cnt cleared on either. One clk_108m FF on video_ce (NOT two -- the extra
+    cycle shifts the access window and broke coherence in tb_vram).
+  * parameters SYNC_DELAY (default 3, was 4) and FAILSAFE_CLKRAM (default 20).
+  * new output `sync_tick_27m` (toggle + 2-FF into clk_27m) for the top's VRAM
+    clear counter, which used to count video_dlclk edges.
+  * pcehero_nano_top.v: `frp_*` generator + `pce_slots` instance deleted;
+    `.video_ce(o_video_ce)` fed; clear counter runs off `mem_sync_tick`.
+    pce_slots.v itself stays in the tree (pcehero_rom_top.v still uses it) but
+    build_nano*.tcl no longer compiles it.
+
+tb_sync.v updated: SYNC_SRC multiplexer removed (the source is decided); it now
+drives the DUT's `video_ce` from a 1-clk_ram dot pulse (`vdc_ce`, gated by
+~vdc_frozen) and forwards FAILSAFE_CLKRAM so a run can disable the failsafe.
+
+  sh sim/run_sync.sh
+
+1. COHERENCE, no stall, SYNC_DELAY = 3, FAILSAFE_CLKRAM = 20
+     5.37 MHz : coverage 1.09  bad_rd 0  bad_final 0   PASS
+     7.16 MHz : coverage 1.09  bad_rd 0  bad_final 0   PASS
+     10.74 MHz: coverage 0.59  bad_final 1501          FAIL  (chipset-path limit)
+
+2. SYNC_DELAY sweep (FAILSAFE 20, no stall)
+     5.37 MHz : PASS 2..5+
+     7.16 MHz : PASS 2..4 , FAIL from 5     -- #85/#86 window [2,4], reproduced
+
+3. FORCED VIDEO_CE STALL (7.16 MHz, 600 dot periods mid-frame)
+     failsafe ENABLED  (FAILSAFE_CLKRAM=20)   : syncs in stall = 343,
+                                                bad_rd/bad_final 0, sim completes
+     failsafe DISABLED (FAILSAFE_CLKRAM=1e6)  : syncs in stall = 1
+                                                (controller dead with the VDC --
+                                                 the sync-death mechanism)
+   => the RTL failsafe holds sync alive through a VIDEO_CE stall exactly as
+      #86's SYNC_SRC=3 model did (343 syncs); remove it and sync dies with the
+      VDC. bad_final does not flag the disabled case because a frozen VDC issues
+      no writes -- the measured signal is syncs-in-stall, and on silicon the
+      consequence is sdram.sv stuck in STATE_RAS + refresh starvation.
+
+NOT CHANGED / NOT PROVEN: same caveats as #86 above -- not silicon (the 20
+clk_ram value is a refresh-budget argument; #87 is the hardware stall),
+huc6270's real per-VM slot address sequence is not modelled, 10.74 MHz stays
+broken on this path for every sync source.

@@ -1,41 +1,35 @@
-// **The sync SOURCE for the chipset VRAM port** (#86, rung 3).
+// **The sync source for the chipset VRAM port, as SHIPPED** (#86 decided it,
+// #24 implemented it -- this bench now verifies the RTL, not a comparison).
 //
-// #85's tb_vram.v proved the chipset path is coherent *when the controller's
-// dot edge and the VDC's dot edge are the same signal* -- it drove both from
-// one DOT_CLKRAM counter. That is not what the shipped design does: the
-// controller's `video_dhclk`/`video_dlclk` come from the FREE-RUNNING `frp_*`
-// generator in pcehero_nano_top.v (a clk_sys / 2 four-phase counter -> a fixed
-// 16-clk_ram = 5.37 MHz dot), while the VDC fetches VRAM on `VIDEO_CE`, which
-// tracks the GAME's dot clock (12 clk_ram = 7.16 MHz for R-Type II). #86 has to
-// pick the sync source; this bench is the evidence.
+// #86 picked: `pce_sdram_ctrl` derives `sync` from `video_ce` (the VDC dot
+// strobe) with its own free-running failsafe timer (FAILSAFE_CLKRAM clk_ram)
+// that keeps sync alive only while `video_ce` is quiet. #24 moved that into
+// rtl/pce_sdram_ctrl.v and deleted the `frp_*` generator / `pce_slots`.
 //
-// Same DUT + model as tb_vram.v. What changes: the VDC dot cadence and the
-// controller's dot edge are now SEPARATE generators, chosen by SYNC_SRC, and
-// the VDC's dot clock can be STALLED mid-frame (a VIDEO_CE stall -- what the VDC
-// does every end-of-line, and for a long stretch while it is held in
-// core_reset during the boot VRAM clear).
+// So this bench drives the DUT's `video_ce` from the VDC dot cadence and lets
+// the RTL do the rest. What it still uniquely tests (tb_vram.v cannot): the
+// VDC dot clock is STALLED mid-frame (a VIDEO_CE stall -- every end-of-line,
+// and the long core-reset stretch during the boot VRAM clear), and we check
+// the RTL failsafe keeps `dut.sync` pulsing and VRAM coherent through it.
 //
-//   SYNC_SRC = 0  controller edge == VDC edge          (== tb_vram.v / #85; parity check)
-//   SYNC_SRC = 1  controller edge = fixed FRP_CLKRAM    (the SHIPPED frp_* free-running gen)
-//   SYNC_SRC = 2  controller edge = VIDEO_CE, no failsafe (dies on a stall)
-//   SYNC_SRC = 3  controller edge = VIDEO_CE + failsafe  (THE PICK: slaved to the VDC,
-//                                                         free-runs at FAILSAFE_CLKRAM
-//                                                         only while VIDEO_CE is quiet)
+//   FAILSAFE_CLKRAM = 20      the shipped value -- failsafe covers the stall
+//   FAILSAFE_CLKRAM >> stall  set huge to DISABLE the failsafe and reproduce
+//                             sync-death (dut.sync dies with the VDC clock)
 //
 // STALL_AT > 0 freezes the VDC dot clock from that dot for STALL_DOTS dot
-// periods -- VIDEO_CE gone, VDC address/we frozen combinationally, exactly the
-// stall the "sync-death" comment in pcehero_nano_top.v is about.
+// periods -- `video_ce` gone, VDC address/we frozen combinationally, exactly
+// the stall the "sync-death" comment in pcehero_nano_top.v is about.
 //
 // MEASURES (same names as tb_vram.v where they carry over):
 //   bad_rd / bad_final   VDC read or read-back != the zero-latency shadow
 //   n_drop / serve ratio  VDC slots the controller could not start on time
 //   syncs_in_stall        dut.sync pulses seen WHILE the VDC clock is frozen
 //                         -- 0 == the controller went dead with the VDC (the
-//                         sync-death mechanism); > 0 == the source stayed alive
+//                         sync-death mechanism); > 0 == the failsafe held it up
 //
 // Build (one point):
 //   iverilog -g2012 -I rtl -o sim/sync.vvp \
-//     -Ptb_sync.VDC_CLKRAM=12 -Ptb_sync.SYNC_SRC=3 -Ptb_sync.SYNC_DELAY=3 \
+//     -Ptb_sync.VDC_CLKRAM=12 -Ptb_sync.SYNC_DELAY=3 \
 //     -Ptb_sync.STALL_AT=8000 -Ptb_sync.STALL_DOTS=400 \
 //     sim/tb_sync.v rtl/pce_sdram_ctrl.v source/nanomig/sdram.sv sim/sdram_model.v
 //   vvp sim/sync.vvp
@@ -46,16 +40,11 @@ module tb_sync;
 
     // ---- overridable via -P ----------------------------------------------
     parameter integer VDC_CLKRAM = 12;   // VDC dot clock: 16 / 12 / 8
-    parameter integer SYNC_SRC   = 3;    // 0 / 1 / 2 / 3  (see header)
     parameter integer SYNC_DELAY = 3;    // forwarded into pce_sdram_ctrl
-    parameter integer FRP_CLKRAM = 16;   // SYNC_SRC=1: the shipped frp_* dot,
-                                         // clk_sys(43.2)/2 phase, /8 dot = 16 clk_ram
-    parameter integer FAILSAFE_CLKRAM = 20; // SYNC_SRC=3: free-run only after the
-                                         // VDC has been quiet this long. > the
-                                         // 16-clk_ram slowest legit dot, so a
-                                         // slow-but-live dot clock is never fought;
-                                         // ~1.25x it, so refresh (which counts
-                                         // sync pulses) stays healthy in a stall.
+    parameter integer FAILSAFE_CLKRAM = 20; // forwarded into pce_sdram_ctrl.
+                                         // Shipped = 20. Set huge (>> the stall)
+                                         // to disable the failsafe and show
+                                         // sync-death.
     parameter integer NDOTS      = 24000;
     parameter integer WR_EVERY   = 8;
     parameter integer NWRITES    = 2000;
@@ -75,52 +64,26 @@ module tb_sync;
     reg  [1:0] vdc_ph = 0;              // 0..VDC_CLKRAM-1 folded to a 2-region wave
     integer    vdc_c = 0;
     reg        vdc_dh = 0, vdc_dl = 1;  // (dh,dl) = (0,1) at region 0
+    reg        vdc_ce = 0;              // 1-clk_ram pulse per dot -> controller video_ce
     always @(posedge clk_ram) begin
+        vdc_ce <= 1'b0;
         if (!vdc_frozen) begin
             vdc_c <= vdc_c + 1;
-            if      (vdc_c % VDC_CLKRAM == 0)              begin vdc_dl <= 1; vdc_dh <= 0; end
+            if      (vdc_c % VDC_CLKRAM == 0)              begin vdc_dl <= 1; vdc_dh <= 0; vdc_ce <= 1'b1; end
             else if (vdc_c % VDC_CLKRAM == VDC_CLKRAM/2)   begin vdc_dl <= 0; vdc_dh <= 1; end
         end
-        // frozen: vdc_c and vdc_dh/vdc_dl hold -- VIDEO_CE gone, address frozen
+        // frozen: vdc_c / vdc_dh / vdc_dl hold and vdc_ce stays 0 -- VIDEO_CE
+        // gone, address frozen. Exactly the stall the sync-death comment is about.
     end
 
-    // VDC dot boundary, in clk_ram
-    reg vdc_dl_d1 = 0;
-    always @(posedge clk_ram) vdc_dl_d1 <= vdc_dl;
-    wire vdc_dot = vdc_dl & ~vdc_dl_d1 & ~vdc_frozen;
-
     // =====================================================================
-    // CONTROLLER DOT EDGE -- what feeds pce_sdram_ctrl.video_d{h,l}clk.
-    // Produce a "start a controller dot now" pulse per SYNC_SRC, then shape
-    // it into the (dh,dl) wave the controller recovers its edge from.
+    // CONTROLLER SYNC -- #24: `sync` is derived inside pce_sdram_ctrl from
+    // `video_ce` + its own failsafe. This bench drives `video_ce` from `vdc_ce`
+    // (a clk_ram-domain dot pulse -- see tb_vram.v for why not the clk_sys one)
+    // and lets the RTL do the rest. During a stall `vdc_ce` stops, and the RTL
+    // failsafe (or, with FAILSAFE_CLKRAM set huge, nothing) keeps `dut.sync`
+    // alive.
     // =====================================================================
-    integer frp_c = 0;
-    wire frp_dot = (frp_c % FRP_CLKRAM == 0);
-    always @(posedge clk_ram) frp_c <= frp_c + 1;
-
-    integer fs_since = 0;                       // clk_ram since the last controller dot
-    wire fs_timeout = (fs_since >= FAILSAFE_CLKRAM);
-
-    wire ctl_new_dot = (SYNC_SRC == 0) ? vdc_dot            :  // == #85
-                       (SYNC_SRC == 1) ? frp_dot            :  // shipped frp_*
-                       (SYNC_SRC == 2) ? vdc_dot            :  // VIDEO_CE, no failsafe
-                                         (vdc_dot | fs_timeout); // VIDEO_CE + failsafe
-
-    always @(posedge clk_ram)
-        if (ctl_new_dot) fs_since <= 0;
-        else             fs_since <= fs_since + 1;
-
-    // shape: hold region-0 (dh,dl)=(0,1) for CTL_HOLD clk_ram after each
-    // ctl_new_dot, region-2 (1,0) otherwise. `dl & ~dh` then rises exactly
-    // once per ctl_new_dot -- which is all pce_sdram_ctrl's `sync` keys on.
-    localparam integer CTL_HOLD = 3;            // < the shortest dot gap (8)
-    integer shp = 999;
-    always @(posedge clk_ram) begin
-        if (ctl_new_dot) shp <= 0;
-        else if (shp < 100) shp <= shp + 1;
-    end
-    wire ctl_dl = (shp < CTL_HOLD);
-    wire ctl_dh = ~ctl_dl;
 
     // ---- unreset-register seed (sim/README_VERILOG.md) ------------------
     initial begin
@@ -200,9 +163,9 @@ module tb_sync;
             rd_hist_vld[dph]  <= 1'b0;    // default: this dot is not a scorable read
 
             // write-slot phase RAMPS (+1 every 64 dots) so writes are not
-            // pinned to a fixed clk_ram grid -- otherwise WR_EVERY*VDC_CLKRAM
-            // (96 at 7.16 MHz) is an exact multiple of FRP_CLKRAM (16) and the
-            // frp source's write drops hide behind a lucky phase lock.
+            // pinned to a fixed clk_ram grid -- kept from the #86 comparison
+            // bench, where a fixed grid could hide a source's write drops
+            // behind a lucky phase lock. Harmless here.
             if ((dots_done >= WARMUP)
                 && (((dots_done + dots_done/64) % WR_EVERY) == 3)
                 && (wr_ptr < NWRITES)) begin
@@ -253,11 +216,14 @@ module tb_sync;
     wire [10:0] sdram_addr; wire [1:0] sdram_ba; wire [3:0] sdram_dqm;
     wire [31:0] sdram_dq;
 
-    pce_sdram_ctrl #(.SYNC_DELAY(SYNC_DELAY)) dut (
+    pce_sdram_ctrl #(
+        .SYNC_DELAY      (SYNC_DELAY),
+        .FAILSAFE_CLKRAM (FAILSAFE_CLKRAM)
+    ) dut (
         .clk_27m (clk_sys), .clk_108m (clk_ram), .clk_sdram (clk_ram),
         .bus_reset_n (rstn),
         .ram_din16 (16'd0), .ram_wword (1'b0),
-        .video_dhclk (ctl_dh), .video_dlclk (ctl_dl),
+        .video_ce (vdc_ce),    // clk_ram dot pulse; stops when vdc_frozen
 
         .ram_din (8'd0), .ram_req (1'b0), .ram_write (1'b0), .ram_addr (23'd0),
         .ram_dout (), .ram_dout_w (), .ram_busy (),
@@ -363,8 +329,7 @@ module tb_sync;
         verify_active = 0;
 
         $display("============================================================");
-        $display(" tb_sync  VDC_CLKRAM=%0d  SYNC_SRC=%0d  SYNC_DELAY=%0d",
-                 VDC_CLKRAM, SYNC_SRC, SYNC_DELAY);
+        $display(" tb_sync  VDC_CLKRAM=%0d  SYNC_DELAY=%0d", VDC_CLKRAM, SYNC_DELAY);
         $display("          STALL_AT=%0d  STALL_DOTS=%0d  FAILSAFE_CLKRAM=%0d",
                  STALL_AT, STALL_DOTS, FAILSAFE_CLKRAM);
         $display("   writes issued   : %0d", wr_ptr);

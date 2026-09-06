@@ -6,8 +6,8 @@
 #
 # Differences from build_rom.tcl: pcehero_nano_top.v instead of
 # pcehero_rom_top.v, and pce_sdram_ctrl.v + source/nanomig/sdram.sv instead of
-# memory_ctrl.v. pce_slots.v is still built -- its phases now only recover the
-# dot edge, and nothing is keyed to a phase corner.
+# memory_ctrl.v. #86/#24: pce_slots.v is no longer built here -- the controller
+# derives its sync from video_ce + a failsafe, so nothing needs the phases.
 #
 # The ROM must be in flash first, same as build_rom:
 #   openFPGALoader -b tangnano20k --external-flash -o 0x400000 game.pce
@@ -67,7 +67,6 @@ add_file rtl/pcehero_nano_top.v
 add_file rtl/rom_loader.v
 add_file rtl/flash_reader.v
 add_file rtl/pce_video.v
-add_file rtl/pce_slots.v
 add_file rtl/pce_sdram_ctrl.v
 add_file source/nanomig/sdram.sv   ;# GPLv3, unmodified -- see source/nanomig/README.md
 add_file rtl/clocks.v

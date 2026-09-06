@@ -21,34 +21,46 @@
 // clients fought over it for a week.
 //
 //
-// SYNC, DERIVED FROM THE EXISTING PHASE INPUTS
-// --------------------------------------------
+// SYNC = VIDEO_CE, WITH A FREE-RUNNING FAILSAFE   (#86, 2026-09-06)
+// ----------------------------------------------------------------
 // NanoMig drives `sync` from the Amiga's chipset clock enable:
 //
 //     wire sdram_sync = clk7_en;
 //
-// Ours is VIDEO_CE. That signal is not in memory_ctrl's port list, but it does
-// not need to be: `pce_slots` restarts its phase counter on every VIDEO_CE and
-// phase 0 is (dhclk,dlclk) = (0,1), so the rising edge of `dlclk & ~dhclk`
-// marks the start of every dot -- in ALL THREE dot-clock modes, because phase 0
-// is the one phase that always exists.
+// clk7_en is the Amiga chipset's OWN clock enable, so sync and the chipset it
+// serves cannot drift. Our analogue is `video_ce` (= huc6260 CLKEN = the VDC's
+// dot strobe): it tracks whatever dot clock the game selects. That is the
+// property that matters -- a sync SLOWER than the VDC's dot clock structurally
+// under-serves it (HuC6270 VDC Manual: the VRAM schedule is one 1-dot slot per
+// character cycle).
 //
-//     dot clock   phases reached   phase 0 present
-//     5.37 MHz    0,1,2,3          yes
-//     7.16 MHz    0,1,2            yes
-//     10.74 MHz   0,1              yes
+// The previous design recovered `sync` from `video_dhclk`/`video_dlclk`, which
+// in pcehero_nano_top.v came from a FREE-RUNNING frp_* generator fixed at
+// 16 clk_108m (~5.37 MHz). #86 (sim/tb_sync.v, rungs 1-2-3) measured that at
+// the 7.16 MHz dot clock R-Type II selects: access coverage 0.81, ~1/4 of the
+// VDC's VRAM writes lost -> garbled tiles. Any VIDEO_CE-tracking source: 0
+// wrong words.
 //
-// **This is the fix for the bug that froze the machine.** The old design keyed
-// on corners (1,1) and (0,0), which stop existing when the game changes its own
-// dot clock -- and R-Type II changes it as its sixth instruction. Phase 0 is
-// the entry phase; it cannot stop existing.
+// A raw VIDEO_CE tap, though, dies on a stall: VIDEO_CE stops every
+// end-of-line (CLKEN freeze) and for the whole ~6 ms boot VRAM-clear pass (the
+// VDC is held in core_reset). With sync gone the controller and its refresh
+// die with it -- the "sync-death" deadlock, GAO round 5. So:
 //
-// Note what this does NOT do: it does not make the memory cycle wait for a
-// phase. The controller derives its own schedule and simply begins at the next
-// dot. A sync that arrives while a cycle is still running is MISSED, not
-// deadlocked -- throughput drops, the machine keeps running. At 86.4 MHz a
-// cycle is 9 clocks (104 ns) and a dot at 10.74 MHz is 93 ns, so that mode runs
-// at one access per two dots. Slower, not frozen. The old design froze solid.
+//     sync = video_ce edge   OR   (failsafe timer >= FAILSAFE_CLKRAM)
+//
+// The failsafe free-runs sync only while `video_ce` is quiet. FAILSAFE_CLKRAM
+// (20 clk_108m, ~4.1 MHz) is > the 9-clk_108m access cycle and slower than the
+// slowest real dot clock (16 clk_108m = 5.37 MHz), so a slow-but-live dot
+// clock is never fought; under-counting sync only makes refresh MORE frequent,
+// which is safe. #86 verified: forced 600-dot VIDEO_CE stall -> 343 failsafe
+// syncs, VRAM coherent throughout, sim completes.
+//
+// Note what sync does NOT do: it does not make the memory cycle wait. The
+// controller derives its own schedule and begins at the next sync. A sync that
+// arrives mid-cycle is MISSED, not deadlocked -- throughput drops, the machine
+// keeps running. At 86.4 MHz a cycle is 9 clocks (104 ns) and a dot at
+// 10.74 MHz is 93 ns, so that mode runs at one access per two dots. Slower,
+// not frozen.
 //
 //
 // WHY `vram_rd` HAD TO BE ADDED
@@ -119,18 +131,23 @@
 
 module pce_sdram_ctrl #(
     // Forwarded to sdram.sv. Delays the internal cycle-start (`sync_i`) by
-    // SYNC_DELAY-1 clk_108m after the external dot edge. Default 4 is the
-    // shipping value -- unchanged. Made a parameter so sim/tb_vram.v can sweep
-    // it for the Stage-3 access-window pass range (#85 / #86).
-    parameter SYNC_DELAY = 4
+    // SYNC_DELAY-1 clk_108m after the internal dot edge. #86 picked 3 (was 4):
+    // the sim access-window is [2,4] at the 7.16 MHz dot clock, so 3 leaves one
+    // dot-cycle of margin where 4 had none. sim/tb_vram.v / tb_sync.v sweep it.
+    parameter SYNC_DELAY = 3,
+    // Failsafe sync period, clk_108m cycles. While `video_ce` is quiet the
+    // failsafe free-runs `sync` at this rate so the controller and its refresh
+    // survive a VIDEO_CE stall (end-of-line CLKEN freeze; the boot VRAM clear).
+    // 20 > the 9-clk access cycle and slower than the slowest real dot
+    // (16 clk = 5.37 MHz), so a live dot clock is never fought. #86.
+    // sim/tb_sync.v raises it to disable the failsafe for the sync-death case.
+    parameter FAILSAFE_CLKRAM = 20
 ) (
     input  wire        clk_27m,      // clk_sys, 43.2 MHz -- name kept from memory_ctrl
     input  wire        clk_108m,     // clk_ram, 86.4 MHz -- the controller's logic
     input  wire        clk_sdram,    // clk_ram_sdram, 86.4 MHz shifted 270 deg
     input  wire        bus_reset_n,
 
-    // The four-phase inputs, used ONLY to recover the dot edge. Nothing is
-    // keyed to a specific corner -- that was the bug.
     // **Word-write mode for the ROM load.** source/mist/sdram.v -- the core we
     // are porting -- loads the ROM with DQM 00, a full 16-bit word, and reserves
     // byte masking for the running CPU writing work RAM. Our loader byte-masked
@@ -138,8 +155,9 @@ module pce_sdram_ctrl #(
     input  wire [15:0] ram_din16,
     input  wire        ram_wword,
 
-    input  wire        video_dhclk,
-    input  wire        video_dlclk,
+    // The VDC's dot strobe (huc6260 CLKEN, clk_27m domain). The sync source --
+    // see the SYNC header. Replaces video_dhclk/video_dlclk off the frp_* gen.
+    input  wire        video_ce,
 
     // CPU / ROM port -- byte addressed
     input  wire [7:0]  ram_din,
@@ -159,6 +177,13 @@ module pce_sdram_ctrl #(
 
     input  wire        bus_rfsh_n,   // unused: this controller refreshes itself
     output wire        mem_ready,
+
+    // A clk_27m-domain copy of the internal `sync` pulse, for consumers on that
+    // clock -- the top's VRAM-clear counter, which used to count video_dlclk
+    // edges. `sync` is one clk_108m wide and a clk_27m reader can fall between
+    // two; this crosses a toggle and edge-detects, so every sync yields exactly
+    // one clk_27m tick (failsafe-backed, so it keeps ticking through the clear).
+    output wire        sync_tick_27m,
 
     // **The controller's own state.** The ROM copy is 262144 WRITES; the verify
     // is the first READ this controller has ever performed, and reads take two
@@ -187,12 +212,42 @@ module pce_sdram_ctrl #(
 localparam [21:0] VRAM_BASE = 22'h300000;
 
 // ---------------------------------------------------------------------------
-// The dot edge. See the header: phase 0 is (dhclk,dlclk) = (0,1) and is the one
-// phase that exists at every dot clock.
-reg dot_d = 0;
-wire dot_now = video_dlclk & ~video_dhclk;
-always @(posedge clk_108m) dot_d <= dot_now;
-wire sync = dot_now & ~dot_d;
+// SYNC -- the VDC dot edge (video_ce) with a free-running failsafe. See the
+// SYNC header for why. #86, 2026-09-06 (sim/tb_sync.v).
+//
+// video_ce comes from the VDC on clk_27m, which is the SAME PLL as clk_108m at
+// an exact 1:2, edge-aligned (clocks.v) -- so this is a related-clock sample,
+// not a true CDC. One clk_108m FF + edge-detect catches the pulse the cycle it
+// arrives, matching the latency the old video_dlclk `dot_d` FF had. The extra
+// clk_108m of a 2-FF synchroniser here shifts the access window and was
+// measured to break coherence (tb_vram bad_final -> 0 with 1 FF).
+reg video_ce_d = 1'b0;
+always @(posedge clk_108m) video_ce_d <= video_ce;
+wire video_ce_edge = video_ce & ~video_ce_d;
+
+// Failsafe: free-run sync only while video_ce is quiet. fs_cnt counts clk_108m
+// since the last sync; at FAILSAFE_CLKRAM it fires one sync and clears.
+localparam FS_W = $clog2(FAILSAFE_CLKRAM + 1);
+reg  [FS_W-1:0] fs_cnt = {FS_W{1'b0}};
+wire fs_fire = (fs_cnt >= FAILSAFE_CLKRAM);
+wire sync = video_ce_edge | fs_fire;
+always @(posedge clk_108m) begin
+    if (sync)          fs_cnt <= {FS_W{1'b0}};
+    else if (!fs_fire) fs_cnt <= fs_cnt + 1'b1;
+end
+
+// clk_27m-domain copy of `sync` (see the port comment): a toggle crossed with
+// 2 FFs and edge-detected on clk_27m. sync's minimum spacing is ~4 clk_27m
+// (a real dot period), well inside what a toggle+2FF resolves.
+reg sync_tog = 1'b0;
+always @(posedge clk_108m) if (sync) sync_tog <= ~sync_tog;
+reg st_s1 = 1'b0, st_s2 = 1'b0, st_s3 = 1'b0;
+always @(posedge clk_27m) begin
+    st_s1 <= sync_tog;
+    st_s2 <= st_s1;
+    st_s3 <= st_s2;
+end
+assign sync_tick_27m = st_s2 ^ st_s3;
 
 // ---------------------------------------------------------------------------
 // The controller.
