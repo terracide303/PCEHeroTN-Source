@@ -48,26 +48,40 @@ module tb_vram91;
     // wrong word.
     parameter integer RD_HOLD    = 1;
 
+    // #94 PHASE experiment.
+    //   ADDR_PHASE   -- clk_ram cycles after the dot edge at which the VDC model
+    //                   presents RAM_A / RAM_RD. The real huc6270 is ~1 (SLOT
+    //                   latches on DCK_CE, RAM_A comb-follows), so the address
+    //                   leads the DUT's `sync` (video_ce_edge, ~2 clk_ram after
+    //                   the dot edge) by ~1. Larger = presented later in the dot.
+    //   VADDR_BYPASS -- 1 = drive the chipset port straight from the VDC's
+    //                   outputs (= dropping vram_addr_r/rd_r/din_r in
+    //                   pcehero_nano_top.v). 0 = through the 1-clk_sys register
+    //                   stage, as the shipped RTL and the pre-experiment bench.
+    parameter integer ADDR_PHASE   = 0;   // 0 = at the dot edge (real huc6270:
+                                          // SLOT registers on DCK_CE, RAM_A
+                                          // comb-follows -> leads `sync` by ~2)
+    parameter integer VADDR_BYPASS = 0;
+
     // ---- clocks: 43.2 / 86.4 MHz, 2:1 (clocks.v) ------------------------
     reg clk_sys = 0, clk_ram = 0, rstn = 0;
     always #11.574 clk_sys = ~clk_sys;
     always #5.787  clk_ram = ~clk_ram;
 
-    // ---- dot cadence (tb_vram.v style) --------------------------------
-    reg dl = 1; reg dot_ce = 0; integer dotc = 0;
+    // ---- dot cadence, all on clk_ram (the real DCK_CE / video_ce domain) --
+    reg     frame_active = 0;
+    integer dotc = 0;
+    reg     dot_ce = 0;                        // -> .video_ce -> `sync` in the DUT
     always @(posedge clk_ram) begin
         dotc   <= dotc + 1;
         dot_ce <= (dotc % DOT_CLKRAM == 0);
-        if      (dotc % DOT_CLKRAM == 0)            dl <= 1;
-        else if (dotc % DOT_CLKRAM == DOT_CLKRAM/2) dl <= 0;
     end
-
-    reg dl_d = 0;
-    always @(posedge clk_sys) dl_d <= dl;
-    wire new_dot = dl & ~dl_d;          // dot boundary, clk_sys domain
-
-    integer dot_ix = 0;                 // 0..7 within a tile, for the histogram
-    always @(posedge clk_sys) if (new_dot) dot_ix <= (dot_ix + 1) % 8;
+    wire dot_edge = (dotc % DOT_CLKRAM == 0);  // the DCK_CE latch instant
+    integer dotn = 0;                          // dots since frame start
+    always @(posedge clk_ram)
+        if      (!frame_active) dotn <= 0;
+        else if (dot_edge)      dotn <= dotn + 1;
+    wire [2:0] dot_ix = dotn % 8;              // position in the 8-dot tile
 
     // ---- unreset-register seed --------------------------------------
     initial begin
@@ -96,8 +110,7 @@ module tb_vram91;
     reg  [15:0] vdc_din  = 0;
     reg         vdc_we = 0, vdc_rd = 0;
 
-    integer wr_ptr = 0, rd_ptr = 0, dots_done = 0;
-    reg     frame_active = 0;
+    integer wr_ptr = 0, rd_ptr = 0;
 
     // what was presented on the PREVIOUS dot (to be latched/checked now)
     reg        prev_rd_vld = 0;
@@ -121,76 +134,83 @@ module tb_vram91;
     reg [14:0] first_mis_want = 0;
     reg [15:0] first_mis_got = 0;
 
-    always @(posedge clk_sys) begin
+    // ---- VDC model + huc6270 latch checker, clk_ram domain --------------
+    // Faithful to rtl/huc6270.vhd: at ADDR_PHASE clk_ram into a dot the model
+    // presents RAM_A / RAM_RD; the huc6270 latches RAM_DI at the NEXT dot edge
+    // (dot_edge), one dot later. So at every dot_edge we sample vram_dout and
+    // check it against the zero-latency shadow for the address presented one
+    // dot ago.
+    wire addr_slot = frame_active && (dotc % DOT_CLKRAM == ADDR_PHASE);
+    // dot index for the op decision: at ADDR_PHASE==0 the presentation coincides
+    // with dot_edge, where dotn has not yet incremented -> use dotn+1.
+    wire [2:0] dec_ix = (ADDR_PHASE == 0) ? ((dotn + 1) % 8) : dot_ix;
+    always @(posedge clk_ram) begin
         if (!rstn) begin
             vdc_we <= 0; vdc_rd <= 0; vdc_addr <= 0; vdc_din <= 0;
             prev_rd_vld <= 0; prev2_rd_vld <= 0;
-        end else if (new_dot) begin
-            // ---- 1. huc6270 latch edge: check the read presented last dot
-            if (prev_rd_vld && committed[prev_rd_addr]) begin
-                n_latch = n_latch + 1;
-                ph_chk[prev_dot_ix] = ph_chk[prev_dot_ix] + 1;
-                if (prev2_rd_vld) begin
-                    if (prev2_rd_addr !== prev_rd_addr) begin
-                        n_chg = n_chg + 1;
-                        if (vram_dout !== shadow[prev_rd_addr]) n_chg_mis = n_chg_mis + 1;
-                    end else begin
-                        n_same = n_same + 1;
-                        if (vram_dout !== shadow[prev_rd_addr]) n_same_mis = n_same_mis + 1;
+        end else begin
+            // ---- 1. huc6270 latch edge
+            if (dot_edge && frame_active) begin
+                if (prev_rd_vld && committed[prev_rd_addr]) begin
+                    n_latch = n_latch + 1;
+                    ph_chk[prev_dot_ix] = ph_chk[prev_dot_ix] + 1;
+                    if (prev2_rd_vld) begin
+                        if (prev2_rd_addr !== prev_rd_addr) begin
+                            n_chg = n_chg + 1;
+                            if (vram_dout !== shadow[prev_rd_addr]) n_chg_mis = n_chg_mis + 1;
+                        end else begin
+                            n_same = n_same + 1;
+                            if (vram_dout !== shadow[prev_rd_addr]) n_same_mis = n_same_mis + 1;
+                        end
+                    end
+                    if (vram_dout !== shadow[prev_rd_addr]) begin
+                        n_mis = n_mis + 1;
+                        ph_mis[prev_dot_ix] = ph_mis[prev_dot_ix] + 1;
+                        if (prev2_rd_vld && vram_dout === shadow[prev2_rd_addr]
+                            && prev2_rd_addr !== prev_rd_addr)
+                            n_delta1 = n_delta1 + 1;
+                        if (first_mis_c < 0) begin
+                            first_mis_c    = dotn;
+                            first_mis_want = prev_rd_addr;
+                            first_mis_got  = vram_dout;
+                        end
                     end
                 end
-                if (vram_dout !== shadow[prev_rd_addr]) begin
-                    n_mis = n_mis + 1;
-                    ph_mis[prev_dot_ix] = ph_mis[prev_dot_ix] + 1;
-                    if (prev2_rd_vld && vram_dout === shadow[prev2_rd_addr]
-                        && prev2_rd_addr !== prev_rd_addr)
-                        n_delta1 = n_delta1 + 1;
-                    if (first_mis_c < 0) begin
-                        first_mis_c    = dots_done;
-                        first_mis_want = prev_rd_addr;
-                        first_mis_got  = vram_dout;
-                    end
-                end
+                prev2_rd_vld  <= prev_rd_vld;
+                prev2_rd_addr <= prev_rd_addr;
+                prev_rd_vld   <= 1'b0;   // default; the addr slot below may re-raise
             end
 
-            // shift the presented-read history
-            prev2_rd_vld  <= prev_rd_vld;
-            prev2_rd_addr <= prev_rd_addr;
-
-            // ---- 2. decide + present this dot's op.
+            // ---- 2. present this dot's op, ADDR_PHASE clk_ram into the dot.
             // huc6270 BG fetch schedule: BAT at dot 1, CG0 at dot 5, CG1 at
-            // dot 7 of each 8-dot tile (rtl/huc6270.vhd:563-572). The other
-            // dots are CPU/NOP -- no chipset read. A CPU-path VRAM write is
-            // dropped onto an idle dot (dot 3) every WR_EVERY tiles.
-            if (frame_active) begin
-                dots_done <= dots_done + 1;
-                if ((dots_done >= WARMUP) && (dot_ix == 3)
-                     && ((dots_done/8) % WR_EVERY == 0) && (wr_ptr < NWRITES)) begin
+            // dot 7 of each 8-dot tile (rtl/huc6270.vhd:563-572). Other dots =
+            // CPU/NOP (no chipset read). A CPU-path VRAM write lands on idle
+            // dot 3 every WR_EVERY tiles.
+            if (addr_slot) begin
+                if ((dotn >= WARMUP) && (dec_ix == 3)
+                     && ((dotn/8) % WR_EVERY == 0) && (wr_ptr < NWRITES)) begin
                     vdc_we   <= 1'b1;  vdc_rd <= 1'b0;
                     vdc_addr <= wr_addr_of(wr_ptr);
                     vdc_din  <= wr_data_of(wr_ptr);
                     shadow [wr_addr_of(wr_ptr)] <= wr_data_of(wr_ptr);
                     written[wr_addr_of(wr_ptr)] <= 1'b1;
                     wr_ptr <= wr_ptr + 1;
-                    prev_rd_vld <= 1'b0;
-                end else if ((dot_ix == 1 || dot_ix == 5 || dot_ix == 7) && wr_ptr > 0) begin
+                end else if ((dec_ix == 1 || dec_ix == 5 || dec_ix == 7) && wr_ptr > 0) begin
                     vdc_we   <= 1'b0;  vdc_rd <= 1'b1;
                     vdc_addr <= wr_addr_of((rd_ptr / RD_HOLD) % wr_ptr);
                     rd_ptr <= rd_ptr + 1;
                     prev_rd_vld  <= 1'b1;
                     prev_rd_addr <= wr_addr_of((rd_ptr / RD_HOLD) % wr_ptr);
-                    prev_dot_ix  <= dot_ix[2:0];
+                    prev_dot_ix  <= {5'b0, dec_ix};
                 end else begin
                     vdc_we <= 1'b0; vdc_rd <= 1'b0;
-                    prev_rd_vld <= 1'b0;
                 end
-            end else begin
-                prev_rd_vld <= 1'b0;
             end
         end
     end
 
-    // ---- top's registered copies (pcehero_nano_top.v:637-642) -----------
+    // ---- top's registered copies (pcehero_nano_top.v:636-641) -----------
+    // VADDR_BYPASS=1 drops this stage -- the fix under test.
     reg [14:0] vram_addr_r; reg [15:0] vram_din_r; reg vram_we_r, vram_rd_r;
     always @(posedge clk_sys) begin
         vram_addr_r <= vdc_addr;
@@ -198,6 +218,10 @@ module tb_vram91;
         vram_we_r   <= vdc_we;
         vram_rd_r   <= vdc_rd;
     end
+    wire [14:0] va_addr = VADDR_BYPASS ? vdc_addr : vram_addr_r;
+    wire [15:0] va_din  = VADDR_BYPASS ? vdc_din  : vram_din_r;
+    wire        va_we   = VADDR_BYPASS ? vdc_we   : vram_we_r;
+    wire        va_rd   = VADDR_BYPASS ? vdc_rd   : vram_rd_r;
 
     // ---- p2 / CPU-ROM port: periodic read requests ----------------------
     wire        p2_busy;
@@ -237,8 +261,8 @@ module tb_vram91;
         .ram_din (8'd0), .ram_req (p2_req), .ram_write (1'b0), .ram_addr (p2_addr),
         .ram_dout (), .ram_dout_w (), .ram_busy (p2_busy),
 
-        .vram_din (vram_din_r), .vram_write (vram_we_r), .vram_rd (vram_rd_r),
-        .vram_addr ({2'b00, vram_addr_r}), .vram_dout (vram_dout),
+        .vram_din (va_din), .vram_write (va_we), .vram_rd (va_rd),
+        .vram_addr ({2'b00, va_addr}), .vram_dout (vram_dout),
 
         .bus_rfsh_n (1'b1), .mem_ready (mem_ready),
         .cstate_out (), .dbg_sync (), .dbg_sdst (), .dbg_p2ack (),
@@ -262,13 +286,36 @@ module tb_vram91;
     // ---- write completion into SDRAM (so a read is checkable) ----------
     reg        wr_pending = 0; reg [14:0] wr_pending_addr = 0;
     always @(posedge clk_ram) begin
-        if (rstn && dut.sync && frame_active && dots_done >= WARMUP
-            && !dut.ch_cs && vram_we_r) begin
-            wr_pending <= 1'b1; wr_pending_addr <= vram_addr_r;
+        if (rstn && dut.sync && frame_active && dotn >= WARMUP
+            && !dut.ch_cs && va_we) begin
+            wr_pending <= 1'b1; wr_pending_addr <= va_addr;
         end
         if (rstn && dut.ch_done && wr_pending) begin
             wr_pending <= 1'b0;
             committed[wr_pending_addr] <= 1'b1;
+        end
+    end
+
+    // ---- #94 latency trace. clk_ram ticks. For a window of dots, log the
+    // dot edge, the VDC read presentation, the ch_cs launch and ch_done, so
+    // the real issue->RAM_DI latency vs the one-dot (DOT_CLKRAM) window is
+    // visible. TRACE_LO/HI in dot number; 0/0 = off.
+    parameter integer TRACE_LO = 0;
+    parameter integer TRACE_HI = 0;
+    integer tk = 0;
+    always @(posedge clk_ram) tk <= tk + 1;
+    reg chcs_d = 0, chdone_d = 0, vrd_d = 0;
+    always @(posedge clk_ram) begin
+        chcs_d <= dut.ch_cs; chdone_d <= dut.ch_done; vrd_d <= va_rd;
+        if (TRACE_HI > 0 && dotn >= TRACE_LO && dotn <= TRACE_HI) begin
+            if (dot_edge)
+                $display("  TRC tk=%0d  --- dot %0d edge (ix=%0d) --- vram_dout=$%04h", tk, dotn, dot_ix, vram_dout);
+            if (va_rd && !vrd_d)
+                $display("  TRC tk=%0d  VDC read present  a=$%04h", tk, va_addr);
+            if (dut.ch_cs && !chcs_d)
+                $display("  TRC tk=%0d  ch_cs^  ch_addr=$%06h we=%b", tk, dut.ch_addr, dut.ch_we);
+            if (dut.ch_done)
+                $display("  TRC tk=%0d  ch_done  ch_dout=$%04h -> vram_dout next", tk, dut.ch_dout);
         end
     end
 
@@ -282,15 +329,15 @@ module tb_vram91;
         while (!mem_ready && t < 200000) begin @(posedge clk_ram); t = t + 1; end
         if (!mem_ready) begin $display("FAIL  sdram never became ready"); $finish; end
         repeat (4*DOT_CLKRAM) @(posedge clk_ram);
+        while (dotc % DOT_CLKRAM != 0) @(posedge clk_ram);
         frame_active = 1;
-        @(negedge new_dot);
-        while (dots_done < NDOTS) @(posedge clk_sys);
+        while (dotn < NDOTS) @(posedge clk_ram);
         frame_active = 0;
         repeat (8*DOT_CLKRAM) @(posedge clk_ram);
 
         $display("============================================================");
-        $display(" tb_vram91  DOT_CLKRAM=%0d SYNC_DELAY=%0d P2_BUSY=%0d REFR_OFF=%0d",
-                 DOT_CLKRAM, SYNC_DELAY, P2_BUSY, REFR_OFF);
+        $display(" tb_vram91  DOT_CLKRAM=%0d SYNC_DELAY=%0d P2_BUSY=%0d REFR_OFF=%0d ADDR_PHASE=%0d VADDR_BYPASS=%0d",
+                 DOT_CLKRAM, SYNC_DELAY, P2_BUSY, REFR_OFF, ADDR_PHASE, VADDR_BYPASS);
         $display("   writes issued     : %0d", wr_ptr);
         $display("   read-latches      : %0d", n_latch);
         $display("   mismatches        : %0d", n_mis);
@@ -316,7 +363,7 @@ module tb_vram91;
 
     initial begin
         #400_000_000;
-        $display("FAIL  watchdog: sim did not finish  dots_done=%0d", dots_done);
+        $display("FAIL  watchdog: sim did not finish  dotn=%0d", dotn);
         $finish;
     end
 

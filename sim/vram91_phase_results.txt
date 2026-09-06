@@ -1,0 +1,57 @@
+== #94 phase experiment -- sim/tb_vram91.v (real pce_sdram_ctrl + real sdram.sv,
+   synthetic huc6270-latch-contract VDC).  RD_HOLD=1  P2_BUSY=0  REFR_OFF=0/1 (no effect).
+
+ADDR_PHASE models WHEN the VDC read request reaches pce_sdram_ctrl relative to
+the `sync` edge of the dot it belongs to (sync = video_ce_edge, ~2 clk_108m
+after the dot boundary):
+  0 = valid BEFORE that sync   -- faithful: rtl/huc6270.vhd RAM_A/RAM_RD are a
+      COMBINATIONAL process (line 1492) off the DCK_CE-registered SLOT, so the
+      address is valid ~at the dot edge, ahead of sync.
+  1 = valid AFTER that sync    -- models the shipped `vram_addr_r` clk_sys stage
+      (pcehero_nano_top.v:636-641) and/or a mid-dot arrival.
+
+result (identical at DOT_CLKRAM=12 [7.16 MHz] and 16 [5.37 MHz],
+        for VADDR_BYPASS in {0,1} and SYNC_DELAY in {2,3,4}):
+
+  ADDR_PHASE = 0  ->  0 / 8903  fetch-latches stale   (0.00 %)  PASS
+  ADDR_PHASE = 1  ->  8877 / 8903                     (99.70 %) FAIL -- one full
+                      dot late, every address-changing latch (= #91 delta=1)
+
+The pivot is entirely that ~2 clk_108m phase. SYNC_DELAY (2/3/4), the address
+register (VADDR_BYPASS), CPU-port arbitration (P2_BUSY) and refresh (REFR_OFF)
+do NOT move either regime -- matches #91's SYNC_MOD-flat / saturating result.
+
+per-cycle trace (clk_ram ticks; -Ptb_vram91.TRACE_LO/HI in dot number):
+  ADDR_PHASE=0: read presented ~dot_edge+1, `sync` at +2, ch_cs^ at +2 (THIS
+  dot's sync), ch_done at +11, vram_dout valid at +12 = the next dot edge = the
+  huc6270 latch instant. Fits.
+  ADDR_PHASE=1: read presented ~dot_edge+2 (= at/after `sync`), so this dot's
+  sync cannot launch it; ch_cs^ waits for the NEXT sync at +12, ch_done +21,
+  vram_dout +22 -- one full dot after the latch. Stale.
+
+WHAT THIS PROVES
+  - The sync-gated chipset access itself is fast enough: if the VDC read
+    reaches pce_sdram_ctrl before its dot's sync, the word is back within the
+    dot at BOTH real dot clocks, even SYNC_DELAY=3. 0 % stale.
+  - The shipped path does NOT: `vram_addr_r` + a mid-dot arrival put the
+    request after the sync -> the access launches on the next dot's sync ->
+    structurally one dot late. This is #91's delta=1, reproduced with the real
+    controller + real sdram.sv.
+
+WHAT THIS CANNOT PIN
+  - Which regime "drop vram_addr_r" lands in. That depends on the real
+    huc6270 RAM_A comb delay, the real video_ce FF chain, and the clock-tree
+    phase -- none of which a synthetic-VDC bench has, and the flip is inside a
+    plausible ~2 clk_108m. A real-huc6270 + real-pce_sdram_ctrl cosim would
+    pin it; GHDL-mcode cannot (no Verilog) and there is no cosim harness.
+
+CONCLUSION
+  The fix must GUARANTEE the VDC read request reaches pce_sdram_ctrl before the
+  `sync` edge of its dot. Only the deterministic-SLOT PREFETCH does that
+  regardless of the unpinnable phase and across 5.37/7.16/10.74 MHz + skew +
+  STA: issue slot N+1's read during slot N. (PORT_PLAN "#94 correction" primary
+  fix -- mechanism now nailed: not "one sync behind" but "must beat the sync
+  edge".) "Drop vram_addr_r" alone is plausibly necessary but not provably
+  sufficient here, and it re-introduces the clk_sys->clk_ram comb hazard that
+  register was added (pcehero_nano_top.v:625-636) to kill -- treat it as a
+  possible companion to the prefetch, not a standalone fix.
