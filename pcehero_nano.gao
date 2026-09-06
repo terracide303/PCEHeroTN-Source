@@ -123,6 +123,60 @@
             <Signal capture_enable="true">g17_vramwecnt[2]</Signal>
             <Signal capture_enable="true">g17_vramwecnt[1]</Signal>
             <Signal capture_enable="true">g17_vramwecnt[0]</Signal>
+            <Signal capture_enable="true">g18_vdc_ar[4]</Signal>
+            <Signal capture_enable="true">g18_vdc_ar[3]</Signal>
+            <Signal capture_enable="true">g18_vdc_ar[2]</Signal>
+            <Signal capture_enable="true">g18_vdc_ar[1]</Signal>
+            <Signal capture_enable="true">g18_vdc_ar[0]</Signal>
+            <Signal capture_enable="true">g18_vdc_wdata[7]</Signal>
+            <Signal capture_enable="true">g18_vdc_wdata[6]</Signal>
+            <Signal capture_enable="true">g18_vdc_wdata[5]</Signal>
+            <Signal capture_enable="true">g18_vdc_wdata[4]</Signal>
+            <Signal capture_enable="true">g18_vdc_wdata[3]</Signal>
+            <Signal capture_enable="true">g18_vdc_wdata[2]</Signal>
+            <Signal capture_enable="true">g18_vdc_wdata[1]</Signal>
+            <Signal capture_enable="true">g18_vdc_wdata[0]</Signal>
+            <Signal capture_enable="true">g18_vdc_wstb</Signal>
+            <Signal capture_enable="true">g18_vdc_armax[4]</Signal>
+            <Signal capture_enable="true">g18_vdc_armax[3]</Signal>
+            <Signal capture_enable="true">g18_vdc_armax[2]</Signal>
+            <Signal capture_enable="true">g18_vdc_armax[1]</Signal>
+            <Signal capture_enable="true">g18_vdc_armax[0]</Signal>
+            <Signal capture_enable="true">g18_vdc_initdone</Signal>
+            <Signal capture_enable="true">g18_ramA[15]</Signal>
+            <Signal capture_enable="true">g18_ramA[14]</Signal>
+            <Signal capture_enable="true">g18_ramA[13]</Signal>
+            <Signal capture_enable="true">g18_ramA[12]</Signal>
+            <Signal capture_enable="true">g18_ramA[11]</Signal>
+            <Signal capture_enable="true">g18_ramA[10]</Signal>
+            <Signal capture_enable="true">g18_ramA[9]</Signal>
+            <Signal capture_enable="true">g18_ramA[8]</Signal>
+            <Signal capture_enable="true">g18_ramA[7]</Signal>
+            <Signal capture_enable="true">g18_ramA[6]</Signal>
+            <Signal capture_enable="true">g18_ramA[5]</Signal>
+            <Signal capture_enable="true">g18_ramA[4]</Signal>
+            <Signal capture_enable="true">g18_ramA[3]</Signal>
+            <Signal capture_enable="true">g18_ramA[2]</Signal>
+            <Signal capture_enable="true">g18_ramA[1]</Signal>
+            <Signal capture_enable="true">g18_ramA[0]</Signal>
+            <Signal capture_enable="true">g18_ramA_bat_seen</Signal>
+            <Signal capture_enable="true">g18_ramA_hi_seen</Signal>
+            <Signal capture_enable="true">g18_ramA_max[15]</Signal>
+            <Signal capture_enable="true">g18_ramA_max[14]</Signal>
+            <Signal capture_enable="true">g18_ramA_max[13]</Signal>
+            <Signal capture_enable="true">g18_ramA_max[12]</Signal>
+            <Signal capture_enable="true">g18_ramA_max[11]</Signal>
+            <Signal capture_enable="true">g18_ramA_max[10]</Signal>
+            <Signal capture_enable="true">g18_ramA_max[9]</Signal>
+            <Signal capture_enable="true">g18_ramA_max[8]</Signal>
+            <Signal capture_enable="true">g18_ramA_max[7]</Signal>
+            <Signal capture_enable="true">g18_ramA_max[6]</Signal>
+            <Signal capture_enable="true">g18_ramA_max[5]</Signal>
+            <Signal capture_enable="true">g18_ramA_max[4]</Signal>
+            <Signal capture_enable="true">g18_ramA_max[3]</Signal>
+            <Signal capture_enable="true">g18_ramA_max[2]</Signal>
+            <Signal capture_enable="true">g18_ramA_max[1]</Signal>
+            <Signal capture_enable="true">g18_ramA_max[0]</Signal>
         </SignalList>
         <Triggers>
             <Trigger index="0">
@@ -160,7 +214,11 @@
                     <Signal>g16_vramwe_seen</Signal>
                 </SignalList>
             </Trigger>
-            <Trigger index="4"/>
+            <Trigger index="4">
+                <SignalList>
+                    <Signal>g18_vdc_wstb</Signal>
+                </SignalList>
+            </Trigger>
             <Trigger index="5"/>
             <Trigger index="6"/>
             <Trigger index="7"/>
@@ -178,7 +236,7 @@
             <MatchUnit index="1" enabled="1" match_type="0" counter_enable="0" counter_width="2" counter="2" countinuous="0" func="0" value0="1" value1="" trigger="1"/>
             <MatchUnit index="2" enabled="1" match_type="0" counter_enable="0" counter_width="2" counter="2" countinuous="0" func="0" value0="1" value1="" trigger="2"/>
             <MatchUnit index="3" enabled="1" match_type="0" counter_enable="0" counter_width="2" counter="2" countinuous="0" func="0" value0="1" value1="" trigger="3"/>
-            <MatchUnit index="4" enabled="0" match_type="0" counter_enable="0" counter_width="2" counter="2" countinuous="0" func="0" value0="" value1=""/>
+            <MatchUnit index="4" enabled="1" match_type="0" counter_enable="0" counter_width="2" counter="2" countinuous="0" func="0" value0="1" value1="" trigger="4"/>
             <MatchUnit index="5" enabled="0" match_type="0" counter_enable="0" counter_width="2" counter="2" countinuous="0" func="0" value0="" value1=""/>
             <MatchUnit index="6" enabled="0" match_type="0" counter_enable="0" counter_width="2" counter="2" countinuous="0" func="0" value0="" value1=""/>
             <MatchUnit index="7" enabled="0" match_type="0" counter_enable="0" counter_width="2" counter="2" countinuous="0" func="0" value0="" value1=""/>
@@ -192,7 +250,7 @@
             <MatchUnit index="15" enabled="0" match_type="0" counter_enable="0" counter_width="2" counter="2" countinuous="0" func="0" value0="" value1=""/>
         </MatchUnits>
         <Expressions type="Static">
-            <Expression>M3</Expression>
+            <Expression>M4</Expression>
         </Expressions>
     </AoCore>
     <GAO_ID>0000111101101000</GAO_ID>

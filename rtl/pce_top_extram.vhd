@@ -161,7 +161,7 @@ entity pce_top is
 		VIDEO_VS    : out std_logic;
 		VIDEO_HS    : out std_logic;
 		VIDEO_HBL   : out std_logic;
-		VIDEO_VBL   : out std_logic
+		VIDEO_VBL   : out std_logic;
 
 		-- The VDC diagnostic ports (GUARD_HIT, VDISP_FELL, DCK_SEEN,
 		-- ANY_REG_WR, CR_WRITTEN, IE_VC_SET, MAX_AR) were removed 2026-09-01
@@ -219,6 +219,21 @@ entity pce_top is
 		-- on a write to $00. If DI arrives as zero then every VDC register
 		-- write stores zero, nothing is ever configured, and the machine hangs
 		-- exactly where it does with everything else looking healthy.
+
+		-- #87 round-18 GAO taps: the CPU-side VDC0 register-write bus, brought
+		-- out registered. These are NOT the huc6270 decoded-state DBG family
+		-- (SCREEN_DBG / HDISP_END_POS_DBG / ...) removed 2026-09-01 -- those sat
+		-- on DISP_CNT / HDISP_END_POS combinational paths and were named in every
+		-- timing failure of builds 28/30/36/37. These five are a read-only
+		-- snapshot of signals already local to this architecture (CPU_CE,
+		-- CPU_WR_N, CPU_DO, CPU_A, CPU_VDC0_SEL_N); no datapath effect.
+		-- @build reports Fmax-with-GAO first -- #24 cleared the 43.2 floor by
+		-- only 0.177 MHz, so taps on top may need headroom work before arming.
+		DBG_VDC_AR       : out std_logic_vector(4 downto 0);
+		DBG_VDC_WDATA    : out std_logic_vector(7 downto 0);
+		DBG_VDC_WSTB     : out std_logic;
+		DBG_VDC_ARMAX    : out std_logic_vector(4 downto 0);
+		DBG_VDC_INITDONE : out std_logic
 	);
 end pce_top;
 
@@ -264,6 +279,15 @@ signal VDC0_DO			: std_logic_vector(7 downto 0);
 signal VDC0_BUSY_N	: std_logic;
 signal VDC0_IRQ_N		: std_logic;
 signal VDC0_COLNO		: std_logic_vector(8 downto 0);
+
+-- #87 round-18 GAO tap registers (CPU-side VDC0 register-write bus). Held in
+-- internal signals so the process can read them back (an `out` port cannot be
+-- read in VHDL-93); the ports are driven from these concurrently below.
+signal dbg_vdc_ar_r		: std_logic_vector(4 downto 0) := (others => '0');
+signal dbg_vdc_wdata_r	: std_logic_vector(7 downto 0) := (others => '0');
+signal dbg_vdc_wstb_r	: std_logic := '0';
+signal dbg_vdc_armax_r	: std_logic_vector(4 downto 0) := (others => '0');
+signal dbg_vdc_initdone_r: std_logic := '0';
 signal VRAM0_READ   : std_logic;
 signal VRAM0_WRITE  : std_logic;
 signal VRAM0_ADDR   : std_logic_vector(15 downto 0);
@@ -537,6 +561,64 @@ port map(
 
 CLR_A  <= CLR_A + 1  when rising_edge(CLK);
 CLR_WE <= COLD_RESET when rising_edge(CLK);
+
+-- ---------------------------------------------------------------------------
+-- #87 round-18 GAO tap -- CPU-side VDC0 register-write bus.
+--
+-- Mirrors huc6270.vhd's own write decode (rtl/huc6270.vhd:1254):
+--   CS_N = '0' and WR_N = '0' and CPU_CE = '1', then
+--     A = "00" -> AR             <= DI(4 downto 0)
+--     A = "10" -> data-low byte  -> REGS(AR)( 7 downto 0)
+--     A = "11" -> data-high byte -> REGS(AR)(15 downto 8)
+-- Here CS_N is CPU_VDC0_SEL_N. Registered snapshot only; every source signal
+-- is already local to this architecture. Cleared by RESET, which is held high
+-- through the ROM load and the VRAM clear on every boot, so each capture
+-- starts from a clean slate.
+--
+--   dbg_vdc_wstb_r     1-clk pulse on ANY VDC0-port write (AR or data)
+--   dbg_vdc_ar_r       current AR (last A="00" write)
+--   dbg_vdc_wdata_r    last byte written to the A="10"/"11" data port
+--   dbg_vdc_armax_r    sticky max AR that was followed by a data write
+--   dbg_vdc_initdone_r sticky: a data write with AR = $0F (DCR) has occurred
+-- ---------------------------------------------------------------------------
+process( CLK )
+	variable vdc_wr : std_logic;
+begin
+	if rising_edge( CLK ) then
+		dbg_vdc_wstb_r <= '0';
+		if RESET = '1' then
+			dbg_vdc_ar_r       <= (others => '0');
+			dbg_vdc_wdata_r    <= (others => '0');
+			dbg_vdc_armax_r    <= (others => '0');
+			dbg_vdc_initdone_r <= '0';
+		else
+			vdc_wr := CPU_CE and (not CPU_VDC0_SEL_N) and (not CPU_WR_N);
+			if vdc_wr = '1' then
+				dbg_vdc_wstb_r <= '1';
+				case CPU_A(1 downto 0) is
+					when "00" =>
+						dbg_vdc_ar_r <= CPU_DO(4 downto 0);
+					when "10" | "11" =>
+						dbg_vdc_wdata_r <= CPU_DO;
+						if dbg_vdc_ar_r > dbg_vdc_armax_r then
+							dbg_vdc_armax_r <= dbg_vdc_ar_r;
+						end if;
+						if dbg_vdc_ar_r = "01111" then
+							dbg_vdc_initdone_r <= '1';
+						end if;
+					when others =>
+						null;
+				end case;
+			end if;
+		end if;
+	end if;
+end process;
+
+DBG_VDC_AR       <= dbg_vdc_ar_r;
+DBG_VDC_WDATA    <= dbg_vdc_wdata_r;
+DBG_VDC_WSTB     <= dbg_vdc_wstb_r;
+DBG_VDC_ARMAX    <= dbg_vdc_armax_r;
+DBG_VDC_INITDONE <= dbg_vdc_initdone_r;
 
 generate_SGX: if (LITE = 0) generate begin
 

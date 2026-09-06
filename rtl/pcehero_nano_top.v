@@ -399,6 +399,16 @@ wire [4:0] o_ar;
 wire [1:0] o_vdc_wr_a;
 wire [7:0] o_cpu_do;
 
+// #87 round-18 GAO taps -- CPU-side VDC0 register-write bus. Unlike the dead
+// o_ar/o_vdc_wr/... wires above (zero drivers in this build, see the round-4
+// PA2091 note near g_resetn), these ARE driven: the five DBG_VDC_* ports were
+// added to pce_top_extram.vhd's entity and are connected in the instance below.
+wire [4:0] w_dbg_vdc_ar;
+wire [7:0] w_dbg_vdc_wdata;
+wire       w_dbg_vdc_wstb;
+wire [4:0] w_dbg_vdc_armax;
+wire       w_dbg_vdc_initdone;
+
 pce_top pce (
 .RESET            (core_reset),
     .COLD_RESET       (cold_reset),
@@ -496,7 +506,14 @@ pce_top pce (
     .VIDEO_VS         (o_video_vs),
     .VIDEO_HS         (o_video_hs),
     .VIDEO_HBL        (o_video_hbl),
-    .VIDEO_VBL        (o_video_vbl)
+    .VIDEO_VBL        (o_video_vbl),
+    // #87 round-18 GAO taps: CPU-side VDC0 register-write bus (registered in
+    // pce_top_extram.vhd off CPU_CE/CPU_WR_N/CPU_DO/CPU_A/CPU_VDC0_SEL_N).
+    .DBG_VDC_AR       (w_dbg_vdc_ar),
+    .DBG_VDC_WDATA    (w_dbg_vdc_wdata),
+    .DBG_VDC_WSTB     (w_dbg_vdc_wstb),
+    .DBG_VDC_ARMAX    (w_dbg_vdc_armax),
+    .DBG_VDC_INITDONE (w_dbg_vdc_initdone)
 );
 
 // ---------------------------------------------------------------------------
@@ -2574,6 +2591,60 @@ always @(posedge clk_sys or negedge sys_rst_n) begin
         g17_vramwecnt <= g17_vramwecnt + 1'b1;
 end
 
+// GAO TAPS round 18 -- VDC REGISTER-INIT + BG-FETCH ON THE TUNED CHIPSET PATH
+// (#87, Stage 3). Design: docs/captures/r18_plan.md.
+//
+// #12 closed 2026-09-05: the VDC floods VRAM (g17_vramwecnt pinned at 0x3FFFF
+// on 3/3 boots). So the VDC writes -- but the screen is still garbled. #87 asks
+// the one class of question sim cannot answer (pce_tb.vhd freezes in the VRAM
+// clear, before a drawn screen): on real silicon at real timing, do the 12
+// golden VDC register writes (docs/captures/stage3_golden.md S1) land in order,
+// and does the BG/BAT fetch stream sweep VRAM $0000..$07FF -- not the untouched
+// $6800..$7FFF garbage region.
+//
+// Part (a): re-register the five pce_top DBG_VDC_* ports here (the `g_* <=
+// existing_reg` idiom -- pce_top already did the decode + sticky work off its
+// own local CPU bus). Plain clk_sys copies; the pce_top side is reset by RESET
+// (held high through load + VRAM clear) so armax/initdone are already per-boot.
+reg  [4:0] g18_vdc_ar;
+reg  [7:0] g18_vdc_wdata;
+reg        g18_vdc_wstb;
+reg  [4:0] g18_vdc_armax;
+reg        g18_vdc_initdone;
+always @(posedge clk_sys) begin
+    g18_vdc_ar       <= w_dbg_vdc_ar;
+    g18_vdc_wdata    <= w_dbg_vdc_wdata;
+    g18_vdc_wstb     <= w_dbg_vdc_wstb;
+    g18_vdc_armax    <= w_dbg_vdc_armax;
+    g18_vdc_initdone <= w_dbg_vdc_initdone;
+end
+
+// Part (b): the VDC RAM_A (BG/BAT) fetch-address stream. `o_vram0_a` /
+// `o_vram0_rd` are already at this level -- zero new ports. Gated on
+// `o_vram0_rd` so the expression is distinct from the live `vram_addr_r <=
+// o_vram0_a[14:0]` copy at line ~638 (the round-4 dedup trap: a raw
+// `reg <= o_vram0_a` could merge with it -- here it is 16-bit, gated, and in an
+// async-reset block, so it will not). Holds the last fetch address between
+// reads -- a staircase diffable against stage3_golden.md S2
+// ("concentrated at $0000, flat across $0800..$5800, zero at $6800..$7FFF").
+reg [15:0] g18_ramA;            // last address fetched while o_vram0_rd
+reg        g18_ramA_bat_seen;   // sticky: a fetch in $0000..$07FF (BAT) happened
+reg        g18_ramA_hi_seen;    // sticky: a fetch in $6800..$7FFF -- SHOULD stay 0
+reg [15:0] g18_ramA_max;        // sticky max fetch address
+always @(posedge clk_sys or negedge sys_rst_n) begin
+    if (!sys_rst_n) begin
+        g18_ramA          <= 16'd0;
+        g18_ramA_bat_seen <= 1'b0;
+        g18_ramA_hi_seen  <= 1'b0;
+        g18_ramA_max      <= 16'd0;
+    end else if (!loading && o_vram0_rd) begin
+        g18_ramA <= o_vram0_a;
+        if (o_vram0_a <  16'h0800)                 g18_ramA_bat_seen <= 1'b1;
+        if (o_vram0_a >= 16'h6800)                 g18_ramA_hi_seen  <= 1'b1;
+        if (o_vram0_a >  g18_ramA_max)             g18_ramA_max      <= o_vram0_a;
+    end
+end
+
 // **GAO KEEP without a fast LED.** gowinsynthesis honours neither syn_keep form
 // here; the only thing that keeps a tap alive is real fanout. So XOR every g_*
 // into `gao_keep` and fold it into the heartbeat increment -- the heartbeat pin
@@ -2594,6 +2665,9 @@ always @(posedge clk_sys)
                    g10_dq_l, g10_wen_n_l, g10_wraddr, g10_p2we,
                    g12_verify_seen, g13_vclrcnt, g14_s1db,
                    g15_pin_low_seen, g15_pin_low_during_copy,
-                   g16_vramwe_seen, g17_vramwecnt };
+                   g16_vramwe_seen, g17_vramwecnt,
+                   g18_vdc_ar, g18_vdc_wdata, g18_vdc_wstb, g18_vdc_armax,
+                   g18_vdc_initdone, g18_ramA, g18_ramA_bat_seen,
+                   g18_ramA_hi_seen, g18_ramA_max };
 
 endmodule
