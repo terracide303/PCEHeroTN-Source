@@ -20,6 +20,15 @@ PI="$(cd "$MAIN/../PCEHeroTN.prog-instance" 2>/dev/null && pwd || true)"
 fail=0
 say(){ printf '%s\n' "$*"; }
 
+# #83 removed the second worktree, but a Windows lock can leave an empty
+# `PCEHeroTN.prog-instance/` husk behind until the next reboot. An empty dir is
+# not a checkout -- only treat PI as the analyzer checkout if it is a real git
+# work tree, else fall through to single-checkout mode.
+if [ -n "$PI" ] && ! git -C "$PI" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+  say "note  ../PCEHeroTN.prog-instance exists but is not a git work tree (empty #83 husk) -- ignoring"
+  PI=""
+fi
+
 git -C "$MAIN" fetch -q origin 2>/dev/null \
   || say "WARN  could not fetch origin -- the up-to-date checks run against a possibly stale origin/main"
 
