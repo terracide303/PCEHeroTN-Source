@@ -143,7 +143,6 @@
             <Signal capture_enable="true">g18_vdc_armax[1]</Signal>
             <Signal capture_enable="true">g18_vdc_armax[0]</Signal>
             <Signal capture_enable="true">g18_vdc_initdone</Signal>
-            <Signal capture_enable="true">g18_ramA[15]</Signal>
             <Signal capture_enable="true">g18_ramA[14]</Signal>
             <Signal capture_enable="true">g18_ramA[13]</Signal>
             <Signal capture_enable="true">g18_ramA[12]</Signal>
@@ -161,7 +160,6 @@
             <Signal capture_enable="true">g18_ramA[0]</Signal>
             <Signal capture_enable="true">g18_ramA_bat_seen</Signal>
             <Signal capture_enable="true">g18_ramA_hi_seen</Signal>
-            <Signal capture_enable="true">g18_ramA_max[15]</Signal>
             <Signal capture_enable="true">g18_ramA_max[14]</Signal>
             <Signal capture_enable="true">g18_ramA_max[13]</Signal>
             <Signal capture_enable="true">g18_ramA_max[12]</Signal>

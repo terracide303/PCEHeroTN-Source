@@ -2623,25 +2623,30 @@ end
 // `o_vram0_rd` are already at this level -- zero new ports. Gated on
 // `o_vram0_rd` so the expression is distinct from the live `vram_addr_r <=
 // o_vram0_a[14:0]` copy at line ~638 (the round-4 dedup trap: a raw
-// `reg <= o_vram0_a` could merge with it -- here it is 16-bit, gated, and in an
+// `reg <= o_vram0_a` could merge with it -- here it is gated and in an
 // async-reset block, so it will not). Holds the last fetch address between
 // reads -- a staircase diffable against stage3_golden.md S2
 // ("concentrated at $0000, flat across $0800..$5800, zero at $6800..$7FFF").
-reg [15:0] g18_ramA;            // last address fetched while o_vram0_rd
+// WIDTH 15, not 16: `VRAM0_RD <= VRAM0_READ and not VRAM0_ADDR(15)`
+// (pce_top_extram.vhd:515), so `o_vram0_a[15]` is provably 0 on every sampled
+// cycle. A 16-bit tap makes bit 15 a synth-pruned constant that the GAO
+// netlist-merge then cannot find -> build fails (round-18 attempt 1, 392d269).
+// VRAM is a 15-bit ($0000..$7FFF) space; bit 15 carries no information here.
+reg [14:0] g18_ramA;            // last address fetched while o_vram0_rd
 reg        g18_ramA_bat_seen;   // sticky: a fetch in $0000..$07FF (BAT) happened
 reg        g18_ramA_hi_seen;    // sticky: a fetch in $6800..$7FFF -- SHOULD stay 0
-reg [15:0] g18_ramA_max;        // sticky max fetch address
+reg [14:0] g18_ramA_max;        // sticky max fetch address
 always @(posedge clk_sys or negedge sys_rst_n) begin
     if (!sys_rst_n) begin
-        g18_ramA          <= 16'd0;
+        g18_ramA          <= 15'd0;
         g18_ramA_bat_seen <= 1'b0;
         g18_ramA_hi_seen  <= 1'b0;
-        g18_ramA_max      <= 16'd0;
+        g18_ramA_max      <= 15'd0;
     end else if (!loading && o_vram0_rd) begin
-        g18_ramA <= o_vram0_a;
-        if (o_vram0_a <  16'h0800)                 g18_ramA_bat_seen <= 1'b1;
-        if (o_vram0_a >= 16'h6800)                 g18_ramA_hi_seen  <= 1'b1;
-        if (o_vram0_a >  g18_ramA_max)             g18_ramA_max      <= o_vram0_a;
+        g18_ramA <= o_vram0_a[14:0];
+        if (o_vram0_a[14:0] <  15'h0800)           g18_ramA_bat_seen <= 1'b1;
+        if (o_vram0_a[14:0] >= 15'h6800)           g18_ramA_hi_seen  <= 1'b1;
+        if (o_vram0_a[14:0] >  g18_ramA_max)       g18_ramA_max      <= o_vram0_a[14:0];
     end
 end
 
