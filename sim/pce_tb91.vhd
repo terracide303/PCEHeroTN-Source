@@ -61,8 +61,10 @@ entity pce_tb91 is
         --                           (pcehero_nano_top.v:657).
         RETURN_MODEL : string  := "ref";
         RET_LAT      : natural := 9;   -- sdram model: extra CLK after the input reg
-        SYNC_MOD     : natural := 0    -- sdram model: 0=off, else access starts
+        SYNC_MOD     : natural := 0;   -- sdram model: 0=off, else access starts
                                       -- only on a CLK where (cyc mod SYNC_MOD)=0
+        TRACE_LO     : natural := 0;   -- per-cycle slot trace window (cycle_ctr)
+        TRACE_HI     : natural := 0
     );
 end entity pce_tb91;
 
@@ -561,6 +563,16 @@ begin
                 vram_mem(i) := seed;
             end loop;
             report "VRAM0 initialised to deterministic garbage (seed x""ACE1"")";
+        elsif VRAM_INIT = "pattern" then
+            -- #91: a UNIQUE, non-zero word per address: word(a) = (a << 1) | 1.
+            -- Zero is invisible to a mis-addressed read (BENCH.md: "zero is a
+            -- plausible byte and hides a missing write"); this makes every
+            -- read of the wrong address a guaranteed, identifiable mismatch,
+            -- and the read value names the address actually delivered.
+            for i in 0 to vram_mem'length - 1 loop
+                vram_mem(i) := std_logic_vector(to_unsigned(i, 15)) & '1';
+            end loop;
+            report "VRAM0 initialised to unique pattern  word(a) = (a<<1)|1";
         else
             for i in 0 to vram_mem'length - 1 loop
                 vram_mem(i) := (others => '0');
@@ -584,11 +596,18 @@ begin
     -- ===================================================================
 
     -- Zero-latency shadow write: vram_mem is ground truth from this instant.
+    -- In "pattern" mode the game's boot VRAM-clear (a sweep of x0000 writes
+    -- over $0000..$617D) is SUPPRESSED so the unique pattern survives the
+    -- whole run -- the clear carries no information and the VDC's reads do
+    -- not feed CPU control flow (boot is byte-identical under zeros vs
+    -- garbage, #77/#84). Real non-zero draws still land.
     vram0_shadow_wr : process(CLK)
     begin
         if rising_edge(CLK) then
             if VRAM0_WE = '1' then
-                vram_mem(to_integer(unsigned(VRAM0_A(14 downto 0)))) := VRAM0_DO;
+                if VRAM_INIT /= "pattern" or VRAM0_DO /= x"0000" then
+                    vram_mem(to_integer(unsigned(VRAM0_A(14 downto 0)))) := VRAM0_DO;
+                end if;
             end if;
         end if;
     end process;
@@ -1063,6 +1082,104 @@ begin
                    " irqt_fetches=" & integer'image(irqt_fetches) &
                    " e231/e232_samples=" & integer'image(e231_hits) &
                    " final PC=" & to_hstring(cpu_pc);
+        end if;
+    end process;
+
+    -- ===================================================================
+    -- #91 CHECKER: at every huc6270 fetch-latch edge (DCK_CE='1' while a
+    -- read slot is open -- VRAM0_RD='1'), is the word the VDC is about to
+    -- take off RAM_DI the word a correct 1-cycle RAM would give for the
+    -- address it presented? Compare RAM_DI (VRAM0_DI) against the
+    -- zero-latency shadow vram_mem(VRAM0_A).
+    --
+    -- REF model  -> expect 0 mismatches (proves the checker + bench are
+    --               honest; BENCH.md: run the control).
+    -- SDRAM model-> the windowed, un-aligned return leaves stale/other-slot
+    --               data on RAM_DI at the latch edge => mismatches, and they
+    --               cluster by dot phase (a timing relationship, not noise).
+    -- ===================================================================
+    m91_checker : process(CLK)
+        variable exp   : std_logic_vector(15 downto 0);
+        variable got   : std_logic_vector(15 downto 0);
+        variable ph    : integer range 0 to 7;
+        variable nlog  : natural := 0;
+        variable a_exp : integer;
+        variable a_got : integer;
+    begin
+        if rising_edge(CLK) then
+            if vdc_clken = '1' and VRAM0_RD = '1' and RESET = '0' then
+                exp := vram_mem(to_integer(unsigned(VRAM0_A(14 downto 0))));
+                got := VRAM0_DI;
+                ph  := to_integer(vdc_dot_cnt);
+                m91_checks       <= m91_checks + 1;
+                m91_ph_chk(ph)   <= m91_ph_chk(ph) + 1;
+                if got /= exp then
+                    m91_mismatch     <= m91_mismatch + 1;
+                    m91_ph_mis(ph)   <= m91_ph_mis(ph) + 1;
+                    if m91_first_c = 0 then
+                        m91_first_c   <= cycle_ctr;
+                        m91_first_a   <= VRAM0_A(14 downto 0);
+                        m91_first_exp <= exp;
+                        m91_first_got <= got;
+                    end if;
+                    -- decode: with VRAM_INIT=pattern, word w == (a<<1)|1, so a
+                    -- word actually delivered names the address it came from.
+                    -- "delta" = how many words earlier that address was.
+                    if nlog < 24 then
+                        a_exp := to_integer(unsigned(VRAM0_A(14 downto 0)));
+                        if got(0) = '1' then
+                            a_got := to_integer(unsigned(got(15 downto 1)));
+                            report "M91 MISS  cyc=" & integer'image(cycle_ctr) &
+                                   " dot=" & integer'image(ph) &
+                                   " want_addr=$" & to_hstring(VRAM0_A(14 downto 0)) &
+                                   " got_addr=$" & to_hstring(got(15 downto 1)) &
+                                   " delta=" & integer'image(a_exp - a_got);
+                        else
+                            report "M91 MISS  cyc=" & integer'image(cycle_ctr) &
+                                   " dot=" & integer'image(ph) &
+                                   " want_addr=$" & to_hstring(VRAM0_A(14 downto 0)) &
+                                   " got=$" & to_hstring(got) & " (not a pattern word)";
+                        end if;
+                        nlog := nlog + 1;
+                    end if;
+                end if;
+            end if;
+
+            if sim_done then
+                report "M91 RESULT  model=" & RETURN_MODEL &
+                       " RET_LAT=" & integer'image(RET_LAT) &
+                       " SYNC_MOD=" & integer'image(SYNC_MOD) &
+                       "  fetch_latches=" & integer'image(m91_checks) &
+                       "  mismatches=" & integer'image(m91_mismatch);
+                for i in 0 to 7 loop
+                    report "M91 PHASE  dot=" & integer'image(i) &
+                           "  checks=" & integer'image(m91_ph_chk(i)) &
+                           "  mismatch=" & integer'image(m91_ph_mis(i));
+                end loop;
+                if m91_first_c /= 0 then
+                    report "M91 FIRST  cycle=" & integer'image(m91_first_c) &
+                           " A=$" & to_hstring(m91_first_a) &
+                           " expected=$" & to_hstring(m91_first_exp) &
+                           " got=$" & to_hstring(m91_first_got);
+                end if;
+            end if;
+        end if;
+    end process;
+
+    -- #91 slot-structure trace: every cycle in a small window, so the real
+    -- relationship of RAM_A / RAM_RD / DCK_CE / the latch can be read off.
+    -- Enable with -gTRACE_LO / -gTRACE_HI (cycle_ctr bounds); 0/0 = off.
+    m91_trace : process(CLK)
+    begin
+        if rising_edge(CLK) then
+            if TRACE_HI > 0 and cycle_ctr >= TRACE_LO and cycle_ctr <= TRACE_HI then
+                report "M91 TRC  cyc=" & integer'image(cycle_ctr) &
+                       " dot=" & integer'image(to_integer(vdc_dot_cnt)) &
+                       " clken=" & std_logic'image(vdc_clken) &
+                       " rd=" & std_logic'image(VRAM0_RD) &
+                       " A=$" & to_hstring(VRAM0_A) &
+                       " DI=$" & to_hstring(VRAM0_DI);
+            end if;
         end if;
     end process;
 

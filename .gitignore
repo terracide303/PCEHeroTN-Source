@@ -9,6 +9,8 @@ impl/
 sim/work/
 sim/work*/
 sim/*.log
+sim/*.out
+sim/m91_results.txt
 sim/vram_golden.txt
 *.pce
 *.ghw
