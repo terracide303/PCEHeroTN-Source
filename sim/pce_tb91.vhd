@@ -64,7 +64,16 @@ entity pce_tb91 is
         SYNC_MOD     : natural := 0;   -- sdram model: 0=off, else access starts
                                       -- only on a CLK where (cyc mod SYNC_MOD)=0
         TRACE_LO     : natural := 0;   -- per-cycle slot trace window (cycle_ctr)
-        TRACE_HI     : natural := 0
+        TRACE_HI     : natural := 0;
+        -- #88: a long boot-to-drawn-screen run. QUIET=1 silences the per-write /
+        -- per-HSYNC report flood (the dominant GHDL cost) and leaves a sparse
+        -- PROGRESS line every PROG_EVERY cycles carrying PC, VRAM write count and
+        -- the BAT ($0000..$07FF) non-zero-word count -- the thing #88 is waiting
+        -- to become non-zero. SNAP_EVERY>0 also writes sim/vram_snap_<cyc>.txt at
+        -- each boundary so a killed long run still leaves a trail.
+        QUIET      : natural := 0;
+        PROG_EVERY : natural := 500_000;
+        SNAP_EVERY : natural := 0
     );
 end entity pce_tb91;
 
@@ -215,6 +224,20 @@ architecture sim of pce_tb91 is
     signal m91_ph_chk   : phase_hist_t := (others => 0);
     signal m91_ph_mis   : phase_hist_t := (others => 0);
     type   natural_vector_t is array (natural range <>) of natural;
+
+    -- #94 reconciliation: split the fetch-latch count by whether the fetch
+    -- ADDRESS moved since the previous latch. tb_vram91.v (synthetic VDC) reads
+    -- a distinct address every read slot and reports ~99.7 % stale; the real VDC
+    -- in this bench's boot window scans only $0000/$0001, so a stale (previous-
+    -- access) latch still returns the correct word except at the address
+    -- transitions. If mismatch|addr-changed here is ~100 %, the two benches
+    -- agree on the mechanism and 12.7 % vs 99.7 % is purely address diversity.
+    signal m91_prev_a_v : std_logic := '0';
+    signal m91_prev_a   : std_logic_vector(14 downto 0) := (others => '0');
+    signal m91_chg      : natural := 0;   -- latches where addr /= previous latch addr
+    signal m91_chg_mis  : natural := 0;   -- ... and the latched word was stale
+    signal m91_same     : natural := 0;   -- latches where addr == previous latch addr
+    signal m91_same_mis : natural := 0;   -- ... and the latched word was stale (expect ~0)
 
     -- Deterministic "garbage" fill: a simple xorshift LFSR seeded fixed, so
     -- zeros vs garbage runs are reproducible and comparable (step 6).
@@ -396,7 +419,7 @@ begin
     begin
         wait until rising_edge(CLK);
         n := n + 1;
-        if n mod 1000 = 0 then
+        if n mod (1000 * (1 + QUIET * 99)) = 0 then
             report "HEALTH   PC=" & to_hstring(cpu_pc) &
                    " CPU_A=" & to_hstring(cpu_a) &
                    " ROM_A=" & to_hstring(ROM_A) &
@@ -680,12 +703,14 @@ begin
     begin
         if rising_edge(CLK) then
             if cpu_ce = '1' and cpu_wr_n = '0' and cpu_vdc0_sel_n = '0' then
+                if QUIET = 0 then
                 report "VDC WRITE  A=" & to_hstring(cpu_a(1 downto 0)) &
                        " AR=" & to_hstring(vdc_ar) &
                        " DI=" & to_hstring(cpu_do) &
                        " cycle=" & integer'image(cycle_ctr) &
                        " PC=" & to_hstring(cpu_pc) &
                        " @ " & time'image(now);
+                end if;
                 -- SIM_PLAN.md 2026-08-27 update, step 2: $05 (CR) is the
                 -- decisive register -- vblank IE (bit 3) and BG/SPR display
                 -- enables all live there. Tagged separately so it's a single
@@ -713,8 +738,8 @@ begin
         variable last_hde_end : unsigned(6 downto 0) := (others => '1');
     begin
         wait until rising_edge(CLK);
-        if vdc_hds_end_pos /= last_hds_end or vdc_hdisp_end_pos /= last_hdisp_end
-           or vdc_hde_end_pos /= last_hde_end then
+        if QUIET = 0 and (vdc_hds_end_pos /= last_hds_end or vdc_hdisp_end_pos /= last_hdisp_end
+           or vdc_hde_end_pos /= last_hde_end) then
             report "HTIMING  HDS_END_POS=" & integer'image(to_integer(vdc_hds_end_pos)) &
                    " HDISP_END_POS=" & integer'image(to_integer(vdc_hdisp_end_pos)) &
                    " HDE_END_POS=" & integer'image(to_integer(vdc_hde_end_pos)) &
@@ -743,7 +768,7 @@ begin
                    " = HDS_END_POS-2 at DOT_CNT=7, @ " & time'image(now);
             seen := true;
         end if;
-        if vdc_tile_cnt < last_tile_cnt then
+        if QUIET = 0 and vdc_tile_cnt < last_tile_cnt then
             report "TILE_CNT wrapped: " & integer'image(to_integer(last_tile_cnt)) &
                    " -> " & integer'image(to_integer(vdc_tile_cnt)) &
                    " @ " & time'image(now);
@@ -756,11 +781,11 @@ begin
         variable last_vdisp : std_logic := '1';
     begin
         wait until rising_edge(CLK);
-        if vdc_vdisp /= last_vdisp then
+        if QUIET = 0 and vdc_vdisp /= last_vdisp then
             report "VDISP    " & std_logic'image(last_vdisp) & " -> " &
                    std_logic'image(vdc_vdisp) & " @ " & time'image(now);
-            last_vdisp := vdc_vdisp;
         end if;
+        last_vdisp := vdc_vdisp;
     end process;
 
     -- 5 & 6: IRQ_VBL and IRQ_N (VDC0's, which is what reaches the CPU when
@@ -1143,6 +1168,20 @@ begin
                         nlog := nlog + 1;
                     end if;
                 end if;
+
+                -- #94: bucket this latch by whether the fetch address moved
+                -- since the previous fetch-latch.
+                if m91_prev_a_v = '1' then
+                    if VRAM0_A(14 downto 0) /= m91_prev_a then
+                        m91_chg <= m91_chg + 1;
+                        if got /= exp then m91_chg_mis <= m91_chg_mis + 1; end if;
+                    else
+                        m91_same <= m91_same + 1;
+                        if got /= exp then m91_same_mis <= m91_same_mis + 1; end if;
+                    end if;
+                end if;
+                m91_prev_a   <= VRAM0_A(14 downto 0);
+                m91_prev_a_v <= '1';
             end if;
 
             if sim_done then
@@ -1162,6 +1201,10 @@ begin
                            " expected=$" & to_hstring(m91_first_exp) &
                            " got=$" & to_hstring(m91_first_got);
                 end if;
+                report "M91 RECON  addr_changed=" & integer'image(m91_chg) &
+                       " of_which_stale=" & integer'image(m91_chg_mis) &
+                       "   addr_same=" & integer'image(m91_same) &
+                       " of_which_stale=" & integer'image(m91_same_mis);
             end if;
         end if;
     end process;
@@ -1179,6 +1222,72 @@ begin
                        " rd=" & std_logic'image(VRAM0_RD) &
                        " A=$" & to_hstring(VRAM0_A) &
                        " DI=$" & to_hstring(VRAM0_DI);
+            end if;
+        end if;
+    end process;
+
+    -- #88: sparse boot-progress line. Every PROG_EVERY cycles report where the
+    -- CPU is, how much VRAM has been written, and -- the thing #88 waits for --
+    -- how many words in the BAT region ($0000..$07FF) and the tile/CG region
+    -- ($0800..$7FFF) are non-zero. SNAP_EVERY>0 also writes a non-zero-word
+    -- dump to sim/vram_snap_<cyc>.txt at each boundary so a long run that is
+    -- killed still leaves intermediate evidence.
+    prog88 : process(CLK)
+        variable wr_cnt : natural := 0;
+        variable wr_lo  : integer := 32768;
+        variable wr_hi  : integer := -1;
+        variable a      : integer;
+        variable bat_nz : natural;
+        variable cg_nz  : natural;
+        variable last_prog : natural := 0;
+        variable last_snap : natural := 0;
+        file     fh : text;
+        variable ln : line;
+        variable st : file_open_status;
+        variable w  : std_logic_vector(15 downto 0);
+    begin
+        if rising_edge(CLK) then
+            if VRAM0_WE = '1' then
+                a := to_integer(unsigned(VRAM0_A(14 downto 0)));
+                wr_cnt := wr_cnt + 1;
+                if a < wr_lo then wr_lo := a; end if;
+                if a > wr_hi then wr_hi := a; end if;
+            end if;
+
+            if PROG_EVERY > 0 and cycle_ctr - last_prog >= PROG_EVERY then
+                last_prog := cycle_ctr;
+                bat_nz := 0;
+                for i in 0 to 2047 loop
+                    if vram_mem(i) /= x"0000" then bat_nz := bat_nz + 1; end if;
+                end loop;
+                cg_nz := 0;
+                for i in 2048 to 32767 loop
+                    if vram_mem(i) /= x"0000" then cg_nz := cg_nz + 1; end if;
+                end loop;
+                report "PROGRESS cyc=" & integer'image(cycle_ctr) &
+                       " PC=" & to_hstring(cpu_pc) &
+                       " vram_writes=" & integer'image(wr_cnt) &
+                       " wr_range=$" & to_hstring(to_unsigned(wr_lo mod 65536, 16)) &
+                       "..$" & to_hstring(to_unsigned((wr_hi mod 65536 + 65536) mod 65536, 16)) &
+                       " BAT_nz=" & integer'image(bat_nz) & "/2048" &
+                       " CG_nz=" & integer'image(cg_nz) & "/30720";
+            end if;
+
+            if SNAP_EVERY > 0 and cycle_ctr - last_snap >= SNAP_EVERY then
+                last_snap := cycle_ctr;
+                file_open(st, fh, "sim/vram_snap_" & integer'image(cycle_ctr) & ".txt", WRITE_MODE);
+                if st = OPEN_OK then
+                    for i in 0 to 32767 loop
+                        w := vram_mem(i);
+                        if w /= x"0000" then
+                            write(ln, string'("$") & to_hstring(to_unsigned(i, 16)) &
+                                      string'(": ") & to_hstring(w));
+                            writeline(fh, ln);
+                        end if;
+                    end loop;
+                    file_close(fh);
+                    report "SNAP     wrote sim/vram_snap_" & integer'image(cycle_ctr) & ".txt";
+                end if;
             end if;
         end if;
     end process;

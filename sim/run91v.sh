@@ -8,8 +8,10 @@ set -e
 cd "$(dirname "$0")/.."
 PATH="/c/iverilog/bin:$PATH"
 P2_BUSY="${P2_BUSY:-1}"; REFR_OFF="${REFR_OFF:-0}"; SD="${SYNC_DELAY:-3}"; DC="${DOT_CLKRAM:-12}"
+RH="${RD_HOLD:-1}"
 iverilog -g2012 -I rtl -o sim/vram91.vvp \
   -Ptb_vram91.DOT_CLKRAM=$DC -Ptb_vram91.SYNC_DELAY=$SD \
   -Ptb_vram91.P2_BUSY=$P2_BUSY -Ptb_vram91.REFR_OFF=$REFR_OFF \
+  -Ptb_vram91.RD_HOLD=$RH \
   sim/tb_vram91.v rtl/pce_sdram_ctrl.v source/nanomig/sdram.sv sim/sdram_model.v
 vvp sim/vram91.vvp

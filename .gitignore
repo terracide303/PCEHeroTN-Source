@@ -12,6 +12,7 @@ sim/*.log
 sim/*.out
 sim/m91_results.txt
 sim/vram_golden.txt
+sim/vram_snap_*.txt
 *.pce
 *.ghw
 *.vcd

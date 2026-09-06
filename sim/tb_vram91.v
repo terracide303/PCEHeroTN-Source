@@ -40,6 +40,13 @@ module tb_vram91;
     parameter integer WARMUP     = 256;
     parameter integer P2_BUSY    = 1;
     parameter integer REFR_OFF   = 0;
+    // #94 reconciliation knob: hold each read address for RD_HOLD consecutive
+    // read slots before advancing. 1 = a distinct address every slot (default,
+    // ~99.7 % stale). 8 mimics pce_tb91's boot window, where the real VDC's
+    // fetch address advances only ~1-in-8 latches -> the rate should fall to
+    // ~1/RD_HOLD, since only an address CHANGE turns a stale latch into a
+    // wrong word.
+    parameter integer RD_HOLD    = 1;
 
     // ---- clocks: 43.2 / 86.4 MHz, 2:1 (clocks.v) ------------------------
     reg clk_sys = 0, clk_ram = 0, rstn = 0;
@@ -101,6 +108,9 @@ module tb_vram91;
     reg [14:0] prev2_rd_addr = 0;
 
     integer n_latch = 0, n_mis = 0, n_delta1 = 0;
+    // #94 reconciliation: split by whether the read address moved vs the
+    // previous read-latch (same bucketing as pce_tb91's M91 RECON line).
+    integer n_chg = 0, n_chg_mis = 0, n_same = 0, n_same_mis = 0;
     integer ph_chk [0:7];
     integer ph_mis [0:7];
     integer dh_init;
@@ -120,6 +130,15 @@ module tb_vram91;
             if (prev_rd_vld && committed[prev_rd_addr]) begin
                 n_latch = n_latch + 1;
                 ph_chk[prev_dot_ix] = ph_chk[prev_dot_ix] + 1;
+                if (prev2_rd_vld) begin
+                    if (prev2_rd_addr !== prev_rd_addr) begin
+                        n_chg = n_chg + 1;
+                        if (vram_dout !== shadow[prev_rd_addr]) n_chg_mis = n_chg_mis + 1;
+                    end else begin
+                        n_same = n_same + 1;
+                        if (vram_dout !== shadow[prev_rd_addr]) n_same_mis = n_same_mis + 1;
+                    end
+                end
                 if (vram_dout !== shadow[prev_rd_addr]) begin
                     n_mis = n_mis + 1;
                     ph_mis[prev_dot_ix] = ph_mis[prev_dot_ix] + 1;
@@ -156,10 +175,10 @@ module tb_vram91;
                     prev_rd_vld <= 1'b0;
                 end else if ((dot_ix == 1 || dot_ix == 5 || dot_ix == 7) && wr_ptr > 0) begin
                     vdc_we   <= 1'b0;  vdc_rd <= 1'b1;
-                    vdc_addr <= wr_addr_of(rd_ptr % wr_ptr);
+                    vdc_addr <= wr_addr_of((rd_ptr / RD_HOLD) % wr_ptr);
                     rd_ptr <= rd_ptr + 1;
                     prev_rd_vld  <= 1'b1;
-                    prev_rd_addr <= wr_addr_of(rd_ptr % wr_ptr);
+                    prev_rd_addr <= wr_addr_of((rd_ptr / RD_HOLD) % wr_ptr);
                     prev_dot_ix  <= dot_ix[2:0];
                 end else begin
                     vdc_we <= 1'b0; vdc_rd <= 1'b0;
@@ -276,6 +295,11 @@ module tb_vram91;
         $display("   read-latches      : %0d", n_latch);
         $display("   mismatches        : %0d", n_mis);
         $display("   ... == prev read  : %0d   (delta=1, the #91 signature)", n_delta1);
+        if (n_chg + n_same > 0)
+            $display("   RECON  addr_changed=%0d of_which_stale=%0d   addr_same=%0d of_which_stale=%0d  (RD_HOLD=%0d)",
+                     n_chg, n_chg_mis, n_same, n_same_mis, RD_HOLD);
+        else
+            $display("   RECON  n/a -- sparse BG schedule, no adjacent-dot read pair; use the RD_HOLD sweep (rate = 1/RD_HOLD).  (RD_HOLD=%0d)", RD_HOLD);
         if (n_latch > 0)
             $display("   mismatch rate     : %0d.%02d %%",
                      (10000*n_mis)/n_latch / 100, (10000*n_mis)/n_latch % 100);

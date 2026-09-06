@@ -22,6 +22,9 @@ SYNC_MOD="${SYNC_MOD:-0}"
 SIM_CYCLES="${SIM_CYCLES:-5000000}"
 ROM_PATH="${ROM_PATH:-roms/game.pce}"
 VRAM_INIT="${VRAM_INIT:-pattern}"
+QUIET="${QUIET:-0}"
+PROG_EVERY="${PROG_EVERY:-500000}"
+SNAP_EVERY="${SNAP_EVERY:-0}"
 
 echo "== analyze =="
 "$GHDL" -a --std=08 -frelaxed -fsynopsys --workdir="$WORK" \
@@ -52,5 +55,8 @@ echo "== run  RETURN_MODEL=$RETURN_MODEL RET_LAT=$RET_LAT SYNC_MOD=$SYNC_MOD SIM
   -gSYNC_MOD="$SYNC_MOD" \
   -gTRACE_LO="${TRACE_LO:-0}" \
   -gTRACE_HI="${TRACE_HI:-0}" \
+  -gQUIET="$QUIET" \
+  -gPROG_EVERY="$PROG_EVERY" \
+  -gSNAP_EVERY="$SNAP_EVERY" \
   -gSIM_CYCLES="$SIM_CYCLES" \
   --ieee-asserts=disable --max-stack-alloc=0
