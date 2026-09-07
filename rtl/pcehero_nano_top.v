@@ -609,7 +609,7 @@ pce_top pce (
 // zeroing VRAM in SDRAM from the loader costs no block RAM and no timing. That
 // is a CHANGE though, and the diagnostic below is a MEASUREMENT. Measure
 // first: find out where the interrupt dies before altering anything else.
-localparam VRAM_BRAM = 0;
+localparam VRAM_BRAM = 1;
 
 wire [15:0] vram_dout;
 wire [15:0] vram_dout_sdram;
