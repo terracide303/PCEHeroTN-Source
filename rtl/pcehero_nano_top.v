@@ -987,13 +987,16 @@ wire        hdmi_resync;
 
 // #106: the raster rolls vertically on route B -- the HDMI generator free-runs
 // at 59.94 Hz against the PCE's ~58.9 Hz (clk_sys 42.1875). pce_video's resync
-// (snap the HDMI generator's reset when it drifts off the source frame) is
-// rebuilt: a toggle CDC that can't be missed + a RESYNC_GUARD-line drift band
-// so a steady rate mismatch doesn't reset every frame (the plain RESYNC=1 that
-// killed the signal in build 6e7b417). On route B this holds the picture with a
-// small periodic hop near the top; when #105 matches the rates it fires only on
-// real jitter. See rtl/pce_video.v and docs/PORT_PLAN.md #106.
-pce_video #(.RESYNC(1)) video (
+// path was rebuilt (toggle CDC + RESYNC_GUARD drift band) but RESYNC-by-reset
+// is a dead end while the clocks are this far apart: route B drifts ~9 HDMI
+// lines/frame, so the guard forces a generator reset every ~3 frames and the
+// sink never gets enough clean frames to lock -> NO SIGNAL on hardware (builds
+// 0x8CB7 and 0xB31C, both). Held at RESYNC=0 (rolling but a picture) until #105
+// wins the real clock back -- then the drift is <1 line/frame and RESYNC=1 is
+// safe -- or #106 switches to line-repeat/drop drift absorption that never
+// resets the HDMI core. The rebuilt path stays in rtl/pce_video.v, inert at
+// RESYNC=0. See docs/PORT_PLAN.md #106.
+pce_video video (
     .clk_sys     (clk_sys),
     .video_ce    (o_video_ce),
     .video_r     (o_video_r),
