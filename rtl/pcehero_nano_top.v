@@ -123,7 +123,13 @@ wire clk_sys, clk_ram, clk_pixel, clk_pixel_x5, pll_locked;
 // 86.4 MHz shifted 270 deg -- the SDRAM CHIP's clock pin, not the logic.
 wire clk_ram_sdram;
 
-clocks clocks_inst (
+// #104: clocks_slow (rtl/clocks_slow.v) in place of the protected rtl/clocks.v
+// -- same module but 27*25/8 = 84.375 MHz -> clk_sys 42.1875, a frequency route
+// B already meets (#103 measured 42.451 vs a 43.2 floor). Instance/internal
+// names unchanged so pcehero.sdc's get_pins paths still resolve. Revert = this
+// line back to `clocks`, build_nano.tcl back to rtl/clocks.v, WRAM_SDRAM and
+// VRAM_BRAM back to 0, pcehero.sdc clk_ram back to 16/5.
+clocks_slow clocks_inst (
     .clkin_27m    (ex_clk_27m),
     .clk_sys      (clk_sys),
     .clk_ram      (clk_ram),
@@ -434,7 +440,11 @@ wire       w_dbg_vdc_initdone;
 // (@build LIVE TASK, docs/SDRAM_PORT.md). Declared here (not by the client
 // instance further down) because the pce_top generic and EXT_RAM_DI need it,
 // and Gowin rejects a localparam forward reference (ERROR EX3884).
-localparam WRAM_SDRAM = 0;
+//
+// #104: set to 1 (with VRAM_BRAM = 1 below and clocks_slow above) to build the
+// route-B "look" bitstream -- VRAM in block RAM at 42.1875 MHz. Revert to 0 to
+// restore the functional baseline.
+localparam WRAM_SDRAM = 1;
 
 wire        wram_active, wram_rdy;
 wire [22:0] wc_ram_addr;
@@ -662,7 +672,14 @@ pce_top #(.USE_INTERNAL_RAM(WRAM_SDRAM ? 0 : 1)) pce (
 // zeroing VRAM in SDRAM from the loader costs no block RAM and no timing. That
 // is a CHANGE though, and the diagnostic below is a MEASUREMENT. Measure
 // first: find out where the interrupt dies before altering anything else.
-localparam VRAM_BRAM = 0;
+//
+// #104: set to 1 (with WRAM_SDRAM = 1 above and clocks_slow) to build the
+// route-B "look" bitstream. The 46/46 BSRAM + CPU->VDC-CE timing failure the
+// note above describes is real -- #104's answer to it is to drop clk_sys to
+// 42.1875 MHz (a frequency the design meets), NOT to strip the cone. The
+// permanent fix (pipeline the CPU->VDC register CE cone) is #103's remaining
+// work. Revert to 0 for the functional baseline.
+localparam VRAM_BRAM = 1;
 
 // **#101 EXPERIMENT: un-gate the VDC VRAM read from `sync`.** Default 0 => the
 // bitstream is byte-identical to a build against source/nanomig/sdram.sv. 1 =>

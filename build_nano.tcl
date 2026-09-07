@@ -73,7 +73,12 @@ add_file rtl/pce_sdram_ctrl.v
 # default 0 = byte-identical bitstream). Set by pcehero_nano_top.v localparam
 # UNGATE_VDC_SYNC. To revert: restore `add_file source/nanomig/sdram.sv` here.
 add_file rtl/sdram_ungated.sv       ;# GPLv3, adaptation of source/nanomig/sdram.sv -- see its header
-add_file rtl/clocks.v
+# #104: clocks_slow.v (27*25/8 = 84.375 MHz -> clk_sys 42.1875) in place of the
+# protected rtl/clocks.v, so route B (WRAM_SDRAM=1 + VRAM_BRAM=1) builds at a
+# clock it meets. To revert: restore `add_file rtl/clocks.v` here and flip the
+# two localparams in pcehero_nano_top.v. rtl/clocks.v is untouched -- the
+# reference build (build_rom.tcl) still uses it at 86.4/43.2.
+add_file rtl/clocks_slow.v
 add_file rtl/init_pkg.vhd  ;# generated -- tools/hex2vhdl.py
 add_file rtl/dpram.vhd
 add_file rtl/vram_bram.vhd ;# #96: VRAM-as-BSRAM wrapper, only elaborated when VRAM_BRAM=1

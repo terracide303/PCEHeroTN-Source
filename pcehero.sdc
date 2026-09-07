@@ -16,16 +16,20 @@
 
 create_clock -name ex_clk_27m -period 37.037 -waveform {0 18.518} [get_ports {ex_clk_27m}]
 
-# 27 MHz * 16 / 5 = 86.4 MHz -- SDRAM
+# #104: 27 MHz * 25 / 8 = 84.375 MHz -- SDRAM. Was 16/5 = 86.4. clocks_slow.v
+# (rtl/) drops the core PLL so route B (VRAM in block RAM + work RAM to SDRAM)
+# builds at a clock it meets -- #103 measured that build at 42.451 MHz against
+# the old 43.2 floor. Revert together with build_nano.tcl (rtl/clocks.v) and
+# the two pcehero_nano_top.v localparams. rtl/clocks.v / build_rom.tcl keep 16/5.
 # Flattened to one line per statement -- Gowin's SDC reader does not splice
 # backslash-newline continuations the way standard Tcl/SDC does; it read each
 # physical line as its own statement and choked on the trailing '\' as a
 # syntax error (found 2026-08-24, Windows side, while rebuilding after this
 # file was first added).
-create_generated_clock -name clk_ram -source [get_ports {ex_clk_27m}] -master_clock ex_clk_27m -multiply_by 16 -divide_by 5 [get_pins {clocks_inst/rpll_inst/CLKOUT}]
+create_generated_clock -name clk_ram -source [get_ports {ex_clk_27m}] -master_clock ex_clk_27m -multiply_by 25 -divide_by 8 [get_pins {clocks_inst/rpll_inst/CLKOUT}]
 
-# 86.4 / 2 = 43.2 MHz -- the PC Engine core. A CLKDIV off clk_ram, so these
-# two are phase-locked and their crossings are real paths, not CDC.
+# #104: 84.375 / 2 = 42.1875 MHz -- the PC Engine core (was 43.2). A CLKDIV off
+# clk_ram, so these two are phase-locked and their crossings are real paths, not CDC.
 create_generated_clock -name clk_sys -source [get_pins {clocks_inst/rpll_inst/CLKOUT}] -master_clock clk_ram -divide_by 2 [get_pins {clocks_inst/clkdiv_inst/CLKOUT}]
 
 # 27 MHz * 5 = 135 MHz -- the HDMI serialiser
@@ -49,10 +53,11 @@ set_clock_groups -asynchronous -group [get_clocks {clk_sys clk_ram}] -group [get
 # EM638325 -6/-7 grade at CAS Latency=3 (docs/datasheets/EM638325_Rev-3.2.pdf,
 # Table 16) -- the conservative (looser-margin) end of the two grades this
 # board could carry, and CL=3 is the case this design instantiates.
-# 270 deg of an 11.574 ns period (1/86.4MHz) = 8.681 ns. -edges {1 2 3} keeps
-# the generated clock at the master's own edges (not halved, as -edges {1 3 5}
-# would give); -edge_shift delays all three by that amount -- the standard SDC
-# idiom for a same-frequency phase-shifted clock when -phase is not available.
-create_generated_clock -name clk_ram_sdram -source [get_pins {clocks_inst/rpll_inst/CLKOUT}] -master_clock clk_ram -edges {1 2 3} -edge_shift {8.681 8.681 8.681} [get_pins {clocks_inst/rpll_inst/CLKOUTP}]
+# #104: 270 deg of an 11.852 ns period (1/84.375MHz) = 8.889 ns (was 8.681 at
+# 86.4). -edges {1 2 3} keeps the generated clock at the master's own edges (not
+# halved, as -edges {1 3 5} would give); -edge_shift delays all three by that
+# amount -- the standard SDC idiom for a same-frequency phase-shifted clock when
+# -phase is not available.
+create_generated_clock -name clk_ram_sdram -source [get_pins {clocks_inst/rpll_inst/CLKOUT}] -master_clock clk_ram -edges {1 2 3} -edge_shift {8.889 8.889 8.889} [get_pins {clocks_inst/rpll_inst/CLKOUTP}]
 set_input_delay -clock clk_ram_sdram -max 5.4 [get_ports {IO_sdram_dq[*]}]
 set_input_delay -clock clk_ram_sdram -min 2.5 [get_ports {IO_sdram_dq[*]}]
