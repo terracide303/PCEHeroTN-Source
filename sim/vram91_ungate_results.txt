@@ -1,0 +1,77 @@
+== #101 -- un-gate the VDC read from `sync` and measure the stale-fetch count.
+   sim/tb_vram91.v (real pce_sdram_ctrl + real-shaped sdram FSM, synthetic
+   huc6270-latch-contract VDC).  SYNC_DELAY=3, P2_BUSY=1 unless noted.
+   2026-09-07 @design.
+
+WHAT WAS CHANGED (experiment knob UNGATE, default 0 = no change):
+  The `sync` gate on the chipset (VDC) read turned out to be IN SERIES across
+  TWO modules -- un-gating either one alone does nothing:
+
+    1. rtl/pce_sdram_ctrl.v:497  -- `ch_cs` to the SDRAM is asserted only
+       `if (sync)`. Until it rises, sdram.sv never sees `cs`.
+    2. source/nanomig/sdram.sv STATE_RAS -- advances to STATE_RAS_WAIT_0 and
+       issues CMD_ACTIVE only `if (sync_i)`.
+
+  UNGATE=1 lifts BOTH: ch_cs asserts as soon as a VDC request is pending (not
+  mid-yield), and STATE_RAS launches on `cs`. LEFT GATED (one variable): the
+  refresh-counter decrement (sdram.sv, still `sync_i` only -- the #101 card's
+  refresh-timebase trap) and the CPU/p2 port (still `sync_i`).
+  sim/sdram_ungated91.sv is a sim-only modified COPY; source/nanomig/sdram.sv
+  is untouched. At UNGATE=0 the copy reproduces vram91_phase_results.txt
+  exactly (below).
+
+RESULT (mismatch = the VDC latched a stale word; delta=1 = it latched the
+        PREVIOUS fetch's word, the #91 signature):
+
+  dot clock      ADDR_PHASE   UNGATE=0 (baseline)     UNGATE=1 (both gates off)
+  -----------    ----------   --------------------    -------------------------
+  7.16 MHz (12)  0            0 / 8903      PASS       0 / 8903      PASS
+  7.16 MHz (12)  1            8877 / 8903   FAIL       0 / 8903      PASS  <---
+  5.37 MHz (16)  1            (same regime) FAIL       0 / 8903      PASS  <---
+  10.74 MHz (8)  1            --                       8817 / 8819   FAIL
+
+  ADDR_PHASE is where the VDC read reaches the controller relative to its
+  dot's sync edge: 0 = before it (the faithful real-huc6270 case), 1 = at/after
+  it (the shipped `vram_addr_r` + mid-dot-arrival case = #91 delta=1).
+
+ROBUSTNESS of the UNGATE=1 / 7.16 MHz PASS:
+  RD_HOLD   1, 2, 4, 8              -> 0 / 8903 all      (address-change density)
+  ADDR_PHASE 0, 1, 2               -> 0 / 8903 all      (was 8877 at phase 1)
+  SYNC_DELAY 3, 4                  -> 0 / 8903 all
+  (RD_HOLD, ADDR_PHASE=3, SYNC_DELAY=2, P2_BUSY=0 each collapse the bench's
+   read schedule to 0 latches -- not measurements, excluded.)
+
+WHAT THIS SHOWS
+  - At BOTH standard PCE dot clocks (5.37 and 7.16 MHz), un-gating the VDC
+    read from `sync` takes the stale-fetch count from 99.70 % to ZERO. The
+    delta=1 fault is a "the request must beat its dot's sync edge to launch"
+    problem, and removing the wait removes it -- the #91/#94 phase experiment
+    predicted exactly this ("the fix must GUARANTEE the read reaches
+    pce_sdram_ctrl before the sync edge"; un-gating means there is no edge to
+    beat).
+  - 10.74 MHz (DOT_CLKRAM=8, the 512-pixel mode) still FAILS: the SDRAM access
+    is ~11 clk_ram and the dot is 8, so even launched immediately the word is
+    not back by the next dot edge. That is a THROUGHPUT limit (route D / faster
+    SDRAM clock territory), a different constraint from the delta=1 launch
+    timing this experiment fixes.
+
+WHAT THIS CANNOT SHOW  (same scope caveat as vram91_phase_results.txt)
+  - The VDC here is the synthetic latch-contract model, not the real
+    rtl/huc6270.vhd (GHDL-mcode cannot co-sim Verilog). This proves the
+    CONTROLLER can return the word in time when un-gated; it does not pin the
+    real huc6270 RAM_A comb delay / video_ce FF chain / clock-tree phase.
+  - Nothing here says the hardware un-gate is SAFE. sync_i also spaces DQ-bus
+    turnaround between ports and interlocks refresh; whether STATE_RAS can
+    leave on `cs` without those is the open upstream question (route E, #98). And the
+    change now touches TWO modules, one of them the borrowed sdram.sv.
+
+NEXT
+  - Sim half of #101 is answered: stale -> 0 at 5.37/7.16 MHz, still fails at
+    10.74. Per the card, the hardware trial becomes a CONFIRMATION rather than
+    a question -- but it needs (a) an upstream developer on whether the sdram.sv STATE_RAS
+    sync gate is load-bearing, since the un-gate is no longer ~10 lines in one
+    file but a two-module change including borrowed RTL, and (b) a bitstream.
+  - Build recipe:
+      iverilog -g2012 -I rtl -o sim/vram91_ungate.vvp \
+        -Ptb_vram91.DOT_CLKRAM=12 -Ptb_vram91.ADDR_PHASE=1 -Ptb_vram91.UNGATE=1 \
+        sim/tb_vram91.v rtl/pce_sdram_ctrl.v sim/sdram_ungated91.sv sim/sdram_model.v

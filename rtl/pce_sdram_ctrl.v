@@ -141,7 +141,14 @@ module pce_sdram_ctrl #(
     // 20 > the 9-clk access cycle and slower than the slowest real dot
     // (16 clk = 5.37 MHz), so a live dot clock is never fought. #86.
     // sim/tb_sync.v raises it to disable the failsafe for the sync-death case.
-    parameter FAILSAFE_CLKRAM = 20
+    parameter FAILSAFE_CLKRAM = 20,
+    // #101 EXPERIMENT KNOB, default 0 = no behaviour change. When 1, the chipset
+    // (VDC) read is un-gated from `sync`: `ch_cs` asserts as soon as a request
+    // is pending (here), and sdram.sv's STATE_RAS launches CMD_ACTIVE on `cs`
+    // without waiting for its sync edge (forwarded below). The refresh time base
+    // and the CPU/p2 port stay sync-gated. sim/tb_vram91.v drives it; the real
+    // build never sets it. See PCEHeroTN #101.
+    parameter UNGATE_CHIPSET = 0
 ) (
     input  wire        clk_27m,      // clk_sys, 43.2 MHz -- name kept from memory_ctrl
     input  wire        clk_108m,     // clk_ram, 86.4 MHz -- the controller's logic
@@ -283,7 +290,8 @@ sdram #(
     // loses data, and refresh has already been silently off once here.
     .SYNC_CLOCK_SPEED (5_370_000),
     .CHIP48_BURST     (1),   // single wide CPU read -- see C_RD1
-    .SYNC_DELAY       (SYNC_DELAY)
+    .SYNC_DELAY       (SYNC_DELAY),
+    .UNGATE_CHIPSET   (UNGATE_CHIPSET)   // #101
 ) ram (
     .clk       (clk_108m),
     .reset_n   (bus_reset_n),
@@ -494,7 +502,11 @@ always @(posedge clk_108m or negedge bus_reset_n) begin
         vram_dout   <= 16'd0;
         yield_next  <= 1'b0;
     end else begin
-        if (sync) begin
+        // #101: the guard widens to also fire between syncs when the knob is on
+        // and a chipset request is pending and we are not mid-yield. At
+        // UNGATE_CHIPSET=0 this is exactly `if (sync)`.
+        if (sync || (UNGATE_CHIPSET && !yield_next && !ch_cs
+                     && (vram_rd || vram_write))) begin
             if (yield_next) begin
                 // This sync belongs to the CPU. ch_cs is already low, and not
                 // re-asserting it is what actually hands the slot over.

@@ -40,6 +40,12 @@ module tb_vram91;
     parameter integer WARMUP     = 256;
     parameter integer P2_BUSY    = 1;
     parameter integer REFR_OFF   = 0;
+    // #101: un-gate the chipset (VDC) read launch from sync_i in the SDRAM FSM.
+    // 0 = the shipped source/nanomig/sdram.sv behaviour (needs sim/sdram_ungated91.sv
+    //     built in, which is byte-identical at UNGATE=0). 1 = the experiment:
+    //     the VDC read launches CMD_ACTIVE as soon as `cs` is pending, without
+    //     waiting for its dot's sync edge. Refresh time base + p2 port stay gated.
+    parameter integer UNGATE     = 0;
     // #94 reconciliation knob: hold each read address for RD_HOLD consecutive
     // read slots before advancing. 1 = a distinct address every slot (default,
     // ~99.7 % stale). 8 mimics pce_tb91's boot window, where the real VDC's
@@ -252,7 +258,7 @@ module tb_vram91;
     wire [10:0] sdram_addr; wire [1:0] sdram_ba; wire [3:0] sdram_dqm;
     wire [31:0] sdram_dq;
 
-    pce_sdram_ctrl #(.SYNC_DELAY(SYNC_DELAY)) dut (
+    pce_sdram_ctrl #(.SYNC_DELAY(SYNC_DELAY), .UNGATE_CHIPSET(UNGATE)) dut (   // #101
         .clk_27m (clk_sys), .clk_108m (clk_ram), .clk_sdram (clk_ram),
         .bus_reset_n (rstn),
         .ram_din16 (16'd0), .ram_wword (1'b0),
@@ -336,8 +342,8 @@ module tb_vram91;
         repeat (8*DOT_CLKRAM) @(posedge clk_ram);
 
         $display("============================================================");
-        $display(" tb_vram91  DOT_CLKRAM=%0d SYNC_DELAY=%0d P2_BUSY=%0d REFR_OFF=%0d ADDR_PHASE=%0d VADDR_BYPASS=%0d",
-                 DOT_CLKRAM, SYNC_DELAY, P2_BUSY, REFR_OFF, ADDR_PHASE, VADDR_BYPASS);
+        $display(" tb_vram91  DOT_CLKRAM=%0d SYNC_DELAY=%0d P2_BUSY=%0d REFR_OFF=%0d ADDR_PHASE=%0d VADDR_BYPASS=%0d UNGATE=%0d",
+                 DOT_CLKRAM, SYNC_DELAY, P2_BUSY, REFR_OFF, ADDR_PHASE, VADDR_BYPASS, UNGATE);
         $display("   writes issued     : %0d", wr_ptr);
         $display("   read-latches      : %0d", n_latch);
         $display("   mismatches        : %0d", n_mis);
