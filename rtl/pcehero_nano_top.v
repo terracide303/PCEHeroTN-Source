@@ -985,7 +985,16 @@ wire [9:0]  tmds_internal [2:0];
 wire [23:0] rgb;
 wire        hdmi_resync;
 
-pce_video video (
+// #106: RESYNC = 1 -- genlock the HDMI timing generator to the PC Engine frame
+// by pulsing its reset on drift. pce_video's own header: leave it OFF until the
+// VDC is programmed by a real ROM and runs at ~60 Hz, or the resync fires every
+// frame and the sink never locks. Route B (#103) met that condition on
+// 2026-09-07 -- the game runs, real graphics -- but the raster rolls vertically
+// because with RESYNC = 0 the HDMI generator free-runs at 59.94 Hz against the
+// PCE's ~58.9 Hz (clk_sys 42.1875) and the displayed frame drifts continuously.
+// The resync pulse is drift-gated (fires only when cx/cy != 0 at source frame
+// start) and self-correcting. Candidate fix for #106; needs an @build synth.
+pce_video #(.RESYNC(1)) video (
     .clk_sys     (clk_sys),
     .video_ce    (o_video_ce),
     .video_r     (o_video_r),
