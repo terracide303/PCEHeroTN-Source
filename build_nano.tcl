@@ -72,6 +72,7 @@ add_file source/nanomig/sdram.sv   ;# GPLv3, unmodified -- see source/nanomig/RE
 add_file rtl/clocks.v
 add_file rtl/init_pkg.vhd  ;# generated -- tools/hex2vhdl.py
 add_file rtl/dpram.vhd
+add_file rtl/vram_bram.vhd ;# #96: VRAM-as-BSRAM wrapper, only elaborated when VRAM_BRAM=1
 add_file rtl/dprom.vhd     ;# read-only, for the 24-bit volume table
 add_file rtl/pce_top_extram.vhd
 add_file rtl/huc6270.vhd   ;# overrides source/mister -- Gowin case-expression fix

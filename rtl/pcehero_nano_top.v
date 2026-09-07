@@ -609,7 +609,7 @@ pce_top pce (
 // zeroing VRAM in SDRAM from the loader costs no block RAM and no timing. That
 // is a CHANGE though, and the diagnostic below is a MEASUREMENT. Measure
 // first: find out where the interrupt dies before altering anything else.
-localparam VRAM_BRAM = 1;
+localparam VRAM_BRAM = 0;
 
 wire [15:0] vram_dout;
 wire [15:0] vram_dout_sdram;
@@ -643,16 +643,23 @@ end
 
 generate
 if (VRAM_BRAM) begin : g_vram_bram
-    // 32768 x 16. Uninitialised, exactly like real hardware at power-up --
-    // every game clears VRAM before using it.
-    (* syn_ramstyle = "block_ram" *)
-    reg [15:0] vram_mem [0:32767];
-    reg [15:0] vram_q;
-    always @(posedge clk_sys) begin
-        if (o_vram0_we) vram_mem[o_vram0_a[14:0]] <= o_vram0_do;
-        vram_q <= vram_mem[o_vram0_a[14:0]];
-    end
-    assign vram_dout = vram_q;
+    // #96 (2026-09-07): reference-shaped VRAM. rtl/vram_bram.vhd wraps the
+    // vendor-neutral dpram (rtl/dpram.vhd) -- the same BSRAM entity
+    // source/mister's pce_top wires VRAM0 to, and the one every VRAM_BRAM = 0
+    // build packs cleanly (20/46). Replaces an inferred
+    // `reg [15:0] vram_mem [0:32767]` whose attribute-form
+    // `(* syn_ramstyle *)` gowinsynthesis ignores -- the 2026-09-07
+    // measurement built it partly from fabric (~6400 LUT4 / ~2500 reg over
+    // baseline, @build). 32768 x 16, uninitialised like real hardware,
+    // one synchronous port, one-clock read latency, write-first (matches the
+    // reference read-during-write contract; the old array was read-first).
+    vram_bram vram0_bram (
+        .clk  (clk_sys),
+        .addr (o_vram0_a[14:0]),
+        .din  (o_vram0_do),
+        .we   (o_vram0_we),
+        .dout (vram_dout)
+    );
 end else begin : g_vram_sdram
     assign vram_dout = vram_dout_sdram;
 end
