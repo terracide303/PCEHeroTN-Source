@@ -50,21 +50,27 @@ module pce_video #(
     parameter BORDER_BARS = 1,
 
     // Align the HDMI timing generator to the source by pulsing its reset.
-    // **OFF by default, and that is deliberate.**
+    // **OFF by default** -- other builds (build_rom etc.) leave it 0.
     //
-    // Turning this on cost a build. With the VDC unprogrammed its frame rate
-    // is whatever its reset defaults give -- not 60 Hz -- so the two never
-    // agree, the resync fires every frame, the HDMI counters restart
-    // mid-frame, and the sink never locks. The screen goes black and even the
-    // colour bars disappear.
-    //
-    // Free-running costs tearing, which is a picture. Resyncing against a
-    // source that does not match the sink costs the whole signal.
-    //
-    // Turn it on only once the VDC is programmed by a real ROM and actually
-    // runs at 60 Hz -- and even then, gate it so it fires on a drift rather
-    // than on every frame.
-    parameter RESYNC = 0
+    // #106 history: a *plain* RESYNC=1 (reset whenever cx/cy != 0 at source
+    // frame start) fired on every frame and cost the whole HDMI signal, twice --
+    // once with an unprogrammed VDC (2026-09-07 before this rewrite) and once
+    // with the game running on route B's ~1.7%-slow clock. Two bugs, both fixed
+    // here:
+    //   1. src_frame_start crossed clk_sys->clk_pixel as a ~1-clk_sys pulse
+    //      (~24 ns) sampled by a 37 ns clk_pixel -- narrower than the sample
+    //      period, so it was missed on a random ~1/3 of frames. Now a TOGGLE
+    //      that flips once per source frame: a level, cannot be missed.
+    //   2. no drift tolerance -- ANY misalignment reset the generator, so a
+    //      steady frame-rate mismatch reset it every frame and no frame ever
+    //      completed. Now gated by RESYNC_GUARD: resync only when the HDMI
+    //      generator is more than RESYNC_GUARD lines from a frame boundary at
+    //      source frame start. RESYNC_GUARD MUST exceed the per-frame drift
+    //      (~9 HDMI lines/frame on route B's 42.1875 MHz clk_sys) or alternate
+    //      frames still never complete. Once #105 lands (clk_sys back to
+    //      ~43.4) the drift is <1 line/frame and this fires only on real jitter.
+    parameter RESYNC       = 0,
+    parameter RESYNC_GUARD = 20
 ) (
     // --- source side, PC Engine clock ---------------------------------------
     input  wire        clk_sys,
@@ -79,6 +85,8 @@ module pce_video #(
     input  wire        clk_pixel,
     input  wire [9:0]  cx,
     input  wire [9:0]  cy,
+    input  wire [9:0]  frame_height,  // total lines incl. blanking (525 @ 480p);
+                                      // the cy wrap point, for the resync guard
     output reg  [23:0] rgb,
 
     // Pulses when the two timing generators have drifted apart. Feed to the
@@ -102,7 +110,7 @@ reg       wr_sel = 0;
 reg [9:0] wr_x   = 0;
 reg       hbl_d  = 1;
 reg       vbl_d  = 1;
-reg       src_frame_start = 0;
+reg       fs_toggle = 0;      // flips once per source frame; a level, not a pulse
 
 always @(posedge clk_sys) begin
     hbl_d <= video_hbl;
@@ -117,9 +125,11 @@ always @(posedge clk_sys) begin
         wr_x <= wr_x + 1'b1;
     end
 
-    // Falling edge of vertical blanking is the start of a frame. Held for one
-    // clk_sys cycle; the reader samples it across the domain below.
-    src_frame_start <= (vbl_d && !video_vbl);
+    // Falling edge of vertical blanking is the start of a frame. Flip a toggle
+    // rather than emitting a pulse -- clk_sys is faster than clk_pixel, so a
+    // 1-cycle pulse can be missed by the reader's sampler; a level cannot.
+    if (vbl_d && !video_vbl)
+        fs_toggle <= ~fs_toggle;
 end
 
 // ---------------------------------------------------------------------------
@@ -173,26 +183,42 @@ always @(posedge clk_pixel) begin
 end
 
 // ---------------------------------------------------------------------------
-// Resync, after MSXHeroTN's v9958_top.
+// Resync, after MSXHeroTN's v9958_top -- rebuilt for #106.
 //
-// When the source says "new frame" but the HDMI generator is not at the top of
-// its frame, the two have drifted. Pulsing the library's reset returns it to
-// (0,0) and they are aligned again. Self-correcting: if they never drift this
-// never fires.
+// The source frame start (fs_toggle) crosses clk_sys -> clk_pixel through a
+// two-flop synchroniser; a flip of the synced toggle is "a new source frame
+// just started" on this side. It is a level crossing, so unlike the old
+// 1-clk_sys pulse it cannot be dropped by the slower clk_pixel sampler.
 //
-// src_frame_start crosses from clk_sys, so it is caught with a two-stage
-// synchroniser and edge-detected on this side -- a single clk_sys pulse is
-// wider than a clk_pixel period (43.2 MHz against 27 MHz), so it cannot be
-// missed.
+// On that event, look at where the HDMI generator is. If cy is within
+// RESYNC_GUARD lines of a frame boundary -- near the top (cy small) or near the
+// wrap (cy close to frame_height) -- the two are aligned closely enough, do
+// nothing. Only if it has drifted further than that do we pulse the generator's
+// synchronous reset, snapping cx/cy back to (0,0). One clk_pixel pulse; the
+// hdmi module ORs it into its reset.
+//
+// The guard is what stops a steady frame-rate mismatch from resetting every
+// frame (which truncates every frame and kills the signal -- the #106 failure).
+// It must be wider than the per-frame drift. It also means a persistent
+// mismatch shows as a small periodic vertical hop of up to ~RESYNC_GUARD lines
+// near the top of the picture, every (RESYNC_GUARD / drift-per-frame) frames --
+// cosmetic, confined to the top, and it goes away when #105 matches the rates.
+localparam [9:0] GUARD = RESYNC_GUARD;   // 10-bit copy of the parameter
 reg fs_meta = 0, fs_sync = 0, fs_d = 0;
 always @(posedge clk_pixel) begin
-    fs_meta <= src_frame_start;
+    fs_meta <= fs_toggle;
     fs_sync <= fs_meta;
     fs_d    <= fs_sync;
 
     hdmi_resync <= 1'b0;
-    if (RESYNC != 0 && fs_sync && !fs_d) begin
-        if (cx != 10'd0 || cy != 10'd0)
+    if (RESYNC != 0 && (fs_sync ^ fs_d)) begin
+        // A new source frame started. Resync only if the HDMI generator has
+        // drifted more than GUARD lines from BOTH boundaries -- i.e. cy is
+        // neither near the top nor near the wrap. All unsigned; frame_height
+        // is a constant 525 at 480p so frame_height - GUARD never underflows,
+        // and the frame_height > 2*GUARD test makes that explicit.
+        if (frame_height > (GUARD << 1)
+            && cy > GUARD && cy < (frame_height - GUARD))
             hdmi_resync <= 1'b1;
     end
 end

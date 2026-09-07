@@ -986,16 +986,14 @@ wire [23:0] rgb;
 wire        hdmi_resync;
 
 // #106: the raster rolls vertically on route B -- the HDMI generator free-runs
-// at 59.94 Hz against the PCE's ~58.9 Hz (clk_sys 42.1875) and the frame drifts.
-// pce_video's RESYNC=1 (pulse the HDMI generator's reset on drift) was tried
-// 2026-09-07 (build 6e7b417 / 0x8CB7) and made it WORSE -- NO HDMI signal:
-// with a ~1.7% rate mismatch the drift gate (cx/cy != 0) trips every frame, the
-// hdmi counters restart before a frame completes, the sink drops sync. Plus a
-// CDC bug: src_frame_start is a ~23.7 ns clk_sys pulse sampled by the 37 ns
-// clk_pixel, so hdmi_resync fires erratically. RESYNC stays 0 until #106 has
-// (a) a proper CDC handshake for src_frame_start and (b) drift hysteresis --
-// or #105 lands first and the frame rates match. See docs/PORT_PLAN.md #106.
-pce_video video (
+// at 59.94 Hz against the PCE's ~58.9 Hz (clk_sys 42.1875). pce_video's resync
+// (snap the HDMI generator's reset when it drifts off the source frame) is
+// rebuilt: a toggle CDC that can't be missed + a RESYNC_GUARD-line drift band
+// so a steady rate mismatch doesn't reset every frame (the plain RESYNC=1 that
+// killed the signal in build 6e7b417). On route B this holds the picture with a
+// small periodic hop near the top; when #105 matches the rates it fires only on
+// real jitter. See rtl/pce_video.v and docs/PORT_PLAN.md #106.
+pce_video #(.RESYNC(1)) video (
     .clk_sys     (clk_sys),
     .video_ce    (o_video_ce),
     .video_r     (o_video_r),
@@ -1007,6 +1005,7 @@ pce_video video (
     .clk_pixel   (clk_pixel),
     .cx          (cx),
     .cy          (cy),
+    .frame_height(frame_height),   // #106: cy wrap point for the resync guard
     .rgb         (rgb),
     .hdmi_resync (hdmi_resync)
 );
