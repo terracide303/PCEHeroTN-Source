@@ -68,7 +68,10 @@ add_file rtl/rom_loader.v
 add_file rtl/flash_reader.v
 add_file rtl/pce_video.v
 add_file rtl/pce_sdram_ctrl.v
-add_file source/nanomig/sdram.sv   ;# GPLv3, unmodified -- see source/nanomig/README.md
+# #101: rtl/sdram_ungated.sv is source/nanomig/sdram.sv + one knob (UNGATE_CHIPSET,
+# default 0 = byte-identical bitstream). Set by pcehero_nano_top.v localparam
+# UNGATE_VDC_SYNC. To revert: restore `add_file source/nanomig/sdram.sv` here.
+add_file rtl/sdram_ungated.sv       ;# GPLv3, adaptation of source/nanomig/sdram.sv -- see its header
 add_file rtl/clocks.v
 add_file rtl/init_pkg.vhd  ;# generated -- tools/hex2vhdl.py
 add_file rtl/dpram.vhd

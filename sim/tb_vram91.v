@@ -41,8 +41,8 @@ module tb_vram91;
     parameter integer P2_BUSY    = 1;
     parameter integer REFR_OFF   = 0;
     // #101: un-gate the chipset (VDC) read launch from sync_i in the SDRAM FSM.
-    // 0 = the shipped source/nanomig/sdram.sv behaviour (needs sim/sdram_ungated91.sv
-    //     built in, which is byte-identical at UNGATE=0). 1 = the experiment:
+    // 0 = the shipped source/nanomig/sdram.sv behaviour (compile rtl/sdram_ungated.sv
+    //     in place of it -- byte-identical at UNGATE=0). 1 = the experiment:
     //     the VDC read launches CMD_ACTIVE as soon as `cs` is pending, without
     //     waiting for its dot's sync edge. Refresh time base + p2 port stay gated.
     parameter integer UNGATE     = 0;

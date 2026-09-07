@@ -16,9 +16,11 @@ WHAT WAS CHANGED (experiment knob UNGATE, default 0 = no change):
   mid-yield), and STATE_RAS launches on `cs`. LEFT GATED (one variable): the
   refresh-counter decrement (sdram.sv, still `sync_i` only -- the #101 card's
   refresh-timebase trap) and the CPU/p2 port (still `sync_i`).
-  sim/sdram_ungated91.sv is a sim-only modified COPY; source/nanomig/sdram.sv
-  is untouched. At UNGATE=0 the copy reproduces vram91_phase_results.txt
-  exactly (below).
+  rtl/sdram_ungated.sv is a modified COPY -- source/nanomig/sdram.sv is
+  UNTOUCHED, and adaptation-in-rtl is the vendoring rule (source/nanomig/
+  README.md). Both the bench and build_nano.tcl compile the copy in place of
+  the vendored file; at UNGATE=0 it reproduces vram91_phase_results.txt exactly
+  (below).
 
 RESULT (mismatch = the VDC latched a stale word; delta=1 = it latched the
         PREVIOUS fetch's word, the #91 signature):
@@ -74,4 +76,4 @@ NEXT
   - Build recipe:
       iverilog -g2012 -I rtl -o sim/vram91_ungate.vvp \
         -Ptb_vram91.DOT_CLKRAM=12 -Ptb_vram91.ADDR_PHASE=1 -Ptb_vram91.UNGATE=1 \
-        sim/tb_vram91.v rtl/pce_sdram_ctrl.v sim/sdram_ungated91.sv sim/sdram_model.v
+        sim/tb_vram91.v rtl/pce_sdram_ctrl.v rtl/sdram_ungated.sv sim/sdram_model.v

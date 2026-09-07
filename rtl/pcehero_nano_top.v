@@ -611,6 +611,17 @@ pce_top pce (
 // first: find out where the interrupt dies before altering anything else.
 localparam VRAM_BRAM = 0;
 
+// **#101 EXPERIMENT: un-gate the VDC VRAM read from `sync`.** Default 0 => the
+// bitstream is byte-identical to a build against source/nanomig/sdram.sv. 1 =>
+// the chipset read launches CMD_ACTIVE as soon as it is pending instead of
+// waiting for its dot's sync edge -- sim/vram91_ungate_results.txt measured
+// that at 0/8903 stale (was 8877/8903 = the #91 delta=1 garble) at 5.37 and
+// 7.16 MHz; 10.74 MHz still fails on throughput. The refresh time base and the
+// CPU port stay sync-gated. Reversible: set this back to 0 (identical bitstream)
+// or point build_nano.tcl back at source/nanomig/sdram.sv. Forwarded to
+// pce_sdram_ctrl -> rtl/sdram_ungated.sv (.UNGATE_CHIPSET).
+localparam UNGATE_VDC_SYNC = 0;
+
 wire [15:0] vram_dout;
 wire [15:0] vram_dout_sdram;
 
@@ -813,7 +824,8 @@ wire rfsh_n = |rfsh_cnt[6:3];
 
 pce_sdram_ctrl #(
     .SYNC_DELAY       (3),    // #86: the pick -- one dot-cycle of window margin
-    .FAILSAFE_CLKRAM  (20)    // #86: free-run sync only while VIDEO_CE is quiet
+    .FAILSAFE_CLKRAM  (20),   // #86: free-run sync only while VIDEO_CE is quiet
+    .UNGATE_CHIPSET   (UNGATE_VDC_SYNC)   // #101, default 0 = no change
 ) memory (
     .clk_27m      (clk_sys),      // the sequencer is phase-driven, not
     .clk_108m     (clk_ram),      // ratio-driven -- see docs/INTEGRATION.md
