@@ -52,19 +52,44 @@
 // and sim/pce_tb.vhd's #84 golden staying clean. Then @build for timing with
 // VRAM_BRAM = 1 + USE_INTERNAL_RAM = 0.
 //
-// UNTESTED ON HARDWARE. No Gowin build has run against this file.
+// #103 REOPENED 2026-09-07 -- built (#104, clocks_slow, clk_sys 42.1875) and it
+// did NOT boot: static border, black active area, no tiles. Root cause: W_REL
+// released on !(ext_rd | ext_wr), but the real HuC6280 holds CPU_MCYCLE (hence
+// EXT_RAM_RD/WR) continuously across back-to-back work-RAM cycles -- zero-page
+// opcode+operand, stack bursts, and RMW (INC $zp) which writes the SAME address
+// twice in the same direction. The strobes never fell, the FSM jammed in W_REL:
+// wram_rdy stuck high (CPU un-stalled, reading the previous byte), `active`
+// stuck high with ram_req low -> pce_sdram_ctrl's p2 mux locked away from
+// rom_loader -> next ROM miss deadlocked the CPU. rom_loader itself never hits
+// this: it re-arms in S_RUN on a cache-tag compare, not on rom_rd deasserting.
+//
+// FIX: W_REL now releases on the `cpu_ce` pulse (HuC6280 CPU_CE, brought out of
+// pce_top_extram.vhd as EXT_RAM_CPU_CE) -- the edge on which the CPU has latched
+// CPU_DI and stepped to its next memory cycle. It fires once per completed cycle
+// regardless of whether the strobes or the address change, so RMW re-arms too.
+// Same clock domain (clk_sys), no CDC.
+//
+// UNTESTED ON HARDWARE since the fix. Re-build (#103 step 5) + re-flash owed.
 //
 
 module wram_sdram #(
     // Bank 1, byte address. bits[22:21] = 01 select the bank in
     // pce_sdram_ctrl / sdram.sv (same convention as ROM at 0 / VRAM at
     // 0x300000). 8 KB window -> ext_a[12:0].
-    parameter [22:0] WRAM_BASE = 23'h200000
+    parameter [22:0] WRAM_BASE = 23'h200000,
+    // TEST-ONLY. 1 restores the #103 pre-fix W_REL exit (release on the
+    // EXT_RAM strobes dropping) so sim/tb_wram.v can reproduce the jam as a
+    // negative control. MUST be 0 in every build -- pcehero_nano_top.v leaves
+    // it defaulted.
+    parameter        WREL_LEGACY = 0
 ) (
     input  wire        clk,          // clk_sys (43.2 MHz) - same as rom_loader
     input  wire        rstn,
     input  wire        loading,      // hold idle through the ROM copy
     input  wire        mem_ready,    // SDRAM init done
+    input  wire        cpu_ce,       // HuC6280 CPU_CE (EXT_RAM_CPU_CE): one clk
+                                     // pulse per completed CPU memory cycle.
+                                     // W_REL releases on it - see the header.
 
     // CPU EXT_RAM interface, from pce_top_extram.vhd (USE_INTERNAL_RAM = 0).
     // ext_ce / ext_rd / ext_wr are LEVELS held for the whole memory cycle -
@@ -143,13 +168,15 @@ module wram_sdram #(
                     st <= W_REL;
                 end
 
-            // wram_rdy is high again here. The CPU sees WAIT_N high at its next
-            // end-of-cycle check, latches CPU_DI (= ext_di on a read), pulses
-            // CPU_CE and advances microcode - which drops MCYCLE and hence
-            // ext_rd / ext_wr. Wait for that so the still-high level cannot
-            // re-trigger W_IDLE on the very next edge.
+            // wram_rdy is high again here, so WAIT_N releases; on the next CPU
+            // end-of-cycle check the HuC6280 latches CPU_DI (= ext_di on a
+            // read) and pulses CPU_CE. Release on that pulse, NOT on ext_rd /
+            // ext_wr falling: back-to-back work-RAM cycles (zero page, stack,
+            // RMW) hold the strobes high continuously and would jam the FSM
+            // here (#103). cpu_ce fires once per completed cycle regardless of
+            // strobe/address, so a same-address RMW second access re-arms too.
             W_REL:
-                if (!(ext_rd | ext_wr))
+                if (WREL_LEGACY ? !(ext_rd | ext_wr) : cpu_ce)
                     st <= W_IDLE;
 
             default: st <= W_IDLE;

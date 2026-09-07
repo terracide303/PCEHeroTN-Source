@@ -447,6 +447,7 @@ wire       w_dbg_vdc_initdone;
 localparam WRAM_SDRAM = 1;
 
 wire        wram_active, wram_rdy;
+wire        wram_cpu_ce;              // #103: HuC6280 CPU_CE from the pce instance
 wire [22:0] wc_ram_addr;
 wire [7:0]  wc_ram_din;
 wire        wc_ram_req, wc_ram_write;
@@ -527,6 +528,7 @@ pce_top #(.USE_INTERNAL_RAM(WRAM_SDRAM ? 0 : 1)) pce (
     .EXT_RAM_CE       (o_ext_ram_ce),
     .EXT_RAM_RD       (o_ext_ram_rd),
     .EXT_RAM_WR       (o_ext_ram_wr),
+    .EXT_RAM_CPU_CE   (wram_cpu_ce),   // #103: W_REL release for wram_sdram
     .AC_EN            (1'd0),
     .ADRAM_A          (o_adram_a),
     .ADRAM_DI         (o_adram_di),
@@ -859,6 +861,7 @@ wram_sdram wram (
     .ext_a     (o_ext_ram_a),
     .ext_do    (o_ext_ram_do),
     .ext_di    (wram_ext_di),
+    .cpu_ce    (wram_cpu_ce),   // #103: release W_REL on the CPU's advance
     .wram_rdy  (wram_rdy),
     .ram_addr  (wc_ram_addr),
     .ram_din   (wc_ram_din),

@@ -1,28 +1,53 @@
-// **The CPU work-RAM path, in simulation.**  (#103)
+// **The CPU work-RAM path, in simulation — at real HuC6280 bus cadence.**  (#103)
 //
-// Real rtl/wram_sdram.v + real rtl/pce_sdram_ctrl.v + real source/nanomig/sdram.sv
+// Real rtl/wram_sdram.v + real rtl/pce_sdram_ctrl.v + real rtl/sdram_ungated.sv
 // + real rtl/rom_loader.v on the SAME (muxed) CPU port, against sim/sdram_model.v
 // and sim/flash_model.v with the real game image.
 //
-// The bench answers three things:
-//   1. EVERY BYTE THE CPU WRITES TO WORK RAM READS BACK  - the #103 self-check.
-//   2. wram_rdy stalls correctly: HIGH at reset, LOW only while an access is
+// WHY THIS BENCH WAS REBUILT (#103 reopened, 2026-09-07)
+// -----------------------------------------------------
+// The first version drove a synthetic access: assert ext_*, wait, **drop the
+// strobes**, assert the next. The real HuC6280 never gives that gap — CPU_MCYCLE
+// (hence EXT_RAM_RD/WR) is held continuously across back-to-back work-RAM cycles
+// (zero-page opcode+operand, stack bursts, RMW). wram_sdram's old W_REL released
+// on `!(ext_rd | ext_wr)`, so on hardware it jammed in W_REL on the first
+// back-to-back pair, locked the p2 mux away from rom_loader, and deadlocked the
+// CPU — static border, black screen (#104). The old bench passed anyway.
+//
+// This bench now models the HuC6280 memory-cycle engine (HUC6280.vhd:91-108 +
+// core-advance = internal CE & CPU_RDY): a 0..5 clk_sys counter that pulses
+// `cpu_ce` and steps to the next cycle only when WAIT_N (= wram_rdy & the
+// loader's rom_rdy) is high, holding ext_a / ext_do / ext_rd / ext_wr rock
+// steady across consecutive work-RAM cycles with NO gap. `cpu_ce` is fed to the
+// DUT, which is exactly the fix: W_REL releases on the CPU's advance, not on the
+// strobes.
+//
+// NEGATIVE CONTROL: run with -Ptb_wram.WREL_LEGACY=1 and the DUT reverts to the
+// pre-fix W_REL exit — the bench must then FAIL (W_REL stuck / mux locked),
+// reproducing #104's non-boot below hardware. -Ptb_wram.WREL_LEGACY=0 (default)
+// must PASS. sim/run_wram.sh runs both.
+//
+// The bench answers:
+//   1. EVERY BYTE THE CPU WRITES TO WORK RAM READS BACK — including runs of
+//      back-to-back accesses and same-address RMW (the #103 misses).
+//   2. wram_rdy stalls correctly: HIGH at reset, LOW while an access is
 //      outstanding, HIGH again once data is valid.
 //   3. ROM fetches through rom_loader still return the right bytes while
-//      work-RAM traffic shares the port (the serial-sharing claim).
+//      work-RAM traffic shares the port.
+//   4. wram_sdram never jams: W_REL is never held more than a few clk_sys.
 //
 // Build / run:  sh sim/run_wram.sh   (iverilog/vvp on PATH, C:\iverilog\bin here)
 `timescale 1ns/1ps
 
 module tb_wram;
-    // Small ROM so the flash copy finishes fast; the work-RAM path is the
-    // subject, the copy just has to really happen so rom_loader reaches S_RUN.
-    localparam [23:0] ROM_BYTES = 24'h000800;   // 2 KB
-    localparam integer NOPS     = 400;          // work-RAM ops
-    localparam [21:0]  EXT_BASE = 22'h1C0000;   // pce_top_extram EXT_RAM_A for $F8-$FB
+    // 1 => DUT keeps the #103 pre-fix W_REL exit (release on the strobes
+    // dropping). Sim negative control only; the shipped build never sets it.
+    parameter WREL_LEGACY = 0;
+
+    localparam [23:0] ROM_BYTES = 24'h000800;   // 2 KB, so the flash copy is quick
+    localparam [21:0] EXT_BASE  = 22'h1C0000;   // pce_top_extram EXT_RAM_A for $F8-$FB
 
     // ---- X-PROPAGATION SEED (sdram.sv ack/p2_ack have no reset) -----------
-    // Real flops power up defined; the model does not. Seed in the BENCH only.
     initial begin
         ctrl.ram.ack    = 1'b0;
         ctrl.ram.p2_ack = 1'b0;
@@ -32,7 +57,7 @@ module tb_wram;
     always #11.574 clk_sys = ~clk_sys;   // 43.2 MHz
     always #5.787  clk_ram = ~clk_ram;   // 86.4 MHz
 
-    // dot strobe -> pce_sdram_ctrl.video_ce -> `sync`.  ~7.16 MHz = 1 in 6.
+    // dot strobe -> pce_sdram_ctrl.video_ce.  ~7.16 MHz = 1 in 6.
     reg dot_ce = 0; integer dc = 0;
     always @(posedge clk_sys) begin
         dc <= dc + 1;
@@ -69,11 +94,13 @@ module tb_wram;
     reg         ext_ce = 0, ext_rd = 0, ext_wr = 0;
     reg  [21:0] ext_a  = 0;
     reg  [7:0]  ext_do = 0;
+    reg         cpu_ce = 0;              // modelled HuC6280 CE pulse -> DUT
 
-    wram_sdram wdut (
+    wram_sdram #(.WREL_LEGACY(WREL_LEGACY)) wdut (
         .clk(clk_sys), .rstn(rstn), .loading(loading), .mem_ready(mem_ready),
         .ext_ce(ext_ce), .ext_rd(ext_rd), .ext_wr(ext_wr),
-        .ext_a(ext_a), .ext_do(ext_do), .ext_di(ext_di), .wram_rdy(wram_rdy),
+        .ext_a(ext_a), .ext_do(ext_do), .ext_di(ext_di),
+        .cpu_ce(cpu_ce), .wram_rdy(wram_rdy),
         .ram_addr(wc_addr), .ram_din(wc_din), .ram_req(wc_req),
         .ram_write(wc_write), .ram_dout(ram_dout), .ram_busy(ram_busy),
         .active(wc_active)
@@ -131,106 +158,253 @@ module tb_wram;
 
     // ---- scoreboard ---------------------------------------------------
     reg [7:0] wram_exp [0:8191];
-    reg       valid  [0:8191];
+    reg       valid    [0:8191];
     integer   i;
     initial for (i = 0; i < 8192; i = i + 1) valid[i] = 1'b0;
 
     integer rd_checked = 0, rd_bad = 0;
     integer rom_checked = 0, rom_bad = 0;
     integer rdy_bad = 0;
+    integer wr_done  = 0;
     integer wd = 0;
 
-    // ---- watchdog ---------------------------------------------------
+    // ---- W_REL / jam watchdogs (the #103 mechanism, named) -----------
+    localparam [2:0] W_IDLE = 3'd0, W_REL = 3'd3;
+    integer wrel_stuck = 0;      // consecutive clk_sys with DUT st == W_REL
+    integer stall_len  = 0;      // consecutive clk_sys the CPU engine is frozen
+    reg     failed = 0;
+
+    always @(posedge clk_sys) begin
+        if (wdut.st == W_REL) wrel_stuck <= wrel_stuck + 1; else wrel_stuck <= 0;
+        if (wrel_stuck > 40 && !failed) begin
+            failed <= 1;
+            $display("FAIL  #103 JAM: wram_sdram stuck in W_REL for >40 clk_sys -- W_REL never saw the CPU advance. This is the #104 non-boot.");
+        end
+        if (stall_len > 20000 && !failed) begin
+            failed <= 1;
+            $display("FAIL  #103 JAM: CPU engine frozen >20000 clk_sys (WAIT_N low forever) -- p2 mux locked away from rom_loader.");
+        end
+    end
+
+    // ---- global watchdog -------------------------------------------
     always @(posedge clk_sys) begin
         wd <= wd + 1;
-        if (wd > 6_000_000) begin
-            $display("FAIL  watchdog: bench did not finish");
-            $display("RESULT rd_checked=%0d rd_bad=%0d rom_checked=%0d rom_bad=%0d rdy_bad=%0d",
-                     rd_checked, rd_bad, rom_checked, rom_bad, rdy_bad);
+        if (wd > 12_000_000 || failed) begin
+            $display("============================================================");
+            $display("RESULT WREL_LEGACY=%0d rd_checked=%0d rd_bad=%0d rom_checked=%0d rom_bad=%0d rdy_bad=%0d wr_done=%0d",
+                     WREL_LEGACY, rd_checked, rd_bad, rom_checked, rom_bad, rdy_bad, wr_done);
+            if (!failed && rd_bad == 0 && rom_bad == 0 && rdy_bad == 0
+                && rd_checked > 0 && rom_checked > 0)
+                $display("PASS  work-RAM read-after-write coherent at real CPU cadence; ROM fetch unaffected; no W_REL jam");
+            else
+                $display("FAIL  see lines above%s", failed ? " (jam watchdog)" : "");
             $finish;
         end
     end
 
-    // ---- a HuC6280-style stalled byte access to work RAM -----------
-    // Drives ext_* stable, waits out the wram_rdy stall exactly as the CPU
-    // freezes on WAIT_N, then releases and lets W_REL fall back to W_IDLE.
-    task automatic wram_access(input do_wr, input [12:0] off, input [7:0] wdata);
-        integer g;
+    // ================================================================
+    //  Scripted CPU cycle stream
+    // ================================================================
+    // kind: 0 = work-RAM write, 1 = work-RAM read, 2 = ROM fetch, 3 = gap
+    //       (internal CPU cycle, no bus access -- strobes DO drop here).
+    localparam K_WWR = 0, K_WRD = 1, K_ROM = 2, K_GAP = 3;
+    localparam integer MAXOP = 8192;
+    reg [1:0]  op_kind [0:MAXOP-1];
+    reg [12:0] op_off  [0:MAXOP-1];   // work-RAM offset (bytes)
+    reg [21:0] op_rom  [0:MAXOP-1];   // ROM address
+    reg [7:0]  op_dat  [0:MAXOP-1];
+    integer    n_ops = 0;
+
+    task push_wwr(input [12:0] off, input [7:0] d);
+        begin op_kind[n_ops]=K_WWR; op_off[n_ops]=off; op_dat[n_ops]=d; n_ops=n_ops+1; end
+    endtask
+    task push_wrd(input [12:0] off);
+        begin op_kind[n_ops]=K_WRD; op_off[n_ops]=off; n_ops=n_ops+1; end
+    endtask
+    task push_rom(input [21:0] a);
+        begin op_kind[n_ops]=K_ROM; op_rom[n_ops]=a; n_ops=n_ops+1; end
+    endtask
+    task push_gap; begin op_kind[n_ops]=K_GAP; n_ops=n_ops+1; end endtask
+
+    integer k, j;
+    reg [12:0] off;
+    task build_stream;
         begin
-            @(posedge clk_sys);
-            ext_a  <= EXT_BASE | {9'b0, off};
-            ext_do <= wdata;
-            ext_ce <= 1'b1;
-            ext_rd <= ~do_wr;
-            ext_wr <=  do_wr;
-            // wait for the FSM to accept (wram_rdy drops)
-            g = 0;
-            while (wram_rdy && g < 200) begin @(posedge clk_sys); g = g + 1; end
-            if (wram_rdy) begin
-                $display("FAIL  wram_rdy never dropped for %s off=%0h",
-                         do_wr ? "WR" : "RD", off);
-                rdy_bad = rdy_bad + 1;
+            n_ops = 0;
+
+            // (0) isolated ROM fetches -- baseline the shared-port claim
+            push_rom(22'h000010); push_rom(22'h000044); push_rom(22'h0006c0);
+
+            // (1) back-to-back work-RAM WRITES across the whole 8 KB, NO gaps
+            //     -- the exact case the old bench never produced.
+            for (k = 0; k < 512; k = k + 1)
+                push_wwr((k*16) & 13'h1FFF, ((k*16) & 8'hFF) ^ 8'hA5);
+            // read every one straight back, still back-to-back
+            for (k = 0; k < 512; k = k + 1)
+                push_wrd((k*16) & 13'h1FFF);
+
+            // (2) tight write/read-after-write pairs, zero gap
+            for (k = 0; k < 300; k = k + 1) begin
+                off = (k*7) & 13'h1FFF;
+                push_wwr(off, k[7:0] ^ 8'h3C);
+                push_wrd(off);
             end
-            // wait for completion (wram_rdy back high)
-            while (!wram_rdy) @(posedge clk_sys);
-            @(negedge clk_sys);                 // sample away from the edge
-            if (do_wr) begin
-                wram_exp[off] <= wdata;
-                valid[off]  <= 1'b1;
-            end else if (valid[off]) begin
-                rd_checked = rd_checked + 1;
-                if (ext_di !== wram_exp[off]) begin
-                    rd_bad = rd_bad + 1;
-                    $display("FAIL  RD off=%0h got=%02h exp=%02h (t=%0t)",
-                             off, ext_di, wram_exp[off], $time);
-                end
+
+            // (3) RMW: two consecutive WRITES to the SAME address, same
+            //     direction (6502 read-modify-write does a dummy write then
+            //     the real write) -- address compare alone would not re-arm.
+            for (k = 0; k < 120; k = k + 1) begin
+                off = 13'h0000 + ((k*3) & 13'h01FF);   // zero page
+                push_wwr(off, 8'hFF);                   // dummy write
+                push_wwr(off, k[7:0] ^ 8'h5A);          // real write
+                push_wrd(off);                          // must read the 2nd
             end
-            // release; W_REL waits for ext_rd/ext_wr to fall
-            ext_ce <= 1'b0;
-            ext_rd <= 1'b0;
-            ext_wr <= 1'b0;
-            repeat (3) @(posedge clk_sys);
+
+            // (4) zero-page / stack hammer: long runs of consecutive accesses
+            //     in $0000-$01FF, ROM fetches folded in (the port mux under
+            //     back-to-back pressure).
+            for (k = 0; k < 900; k = k + 1) begin
+                off = (($random) & 13'h01FF);
+                push_wwr(off, $random);
+                push_wrd(off);
+                if (k % 4 == 0) push_rom($random & (ROM_BYTES-1));
+                if (k % 9 == 0) push_gap;              // occasional internal cycle
+            end
+
+            // (5) randomised RW over the full 8 KB, interleaved ROM + gaps
+            for (k = 0; k < 1200; k = k + 1) begin
+                off = (($random) & 13'h1FFF);
+                push_wwr(off, $random);
+                push_wrd(off);
+                if (k % 3 == 0) push_rom($random & (ROM_BYTES-1));
+                if (k % 5 == 0) push_wrd(($random) & 13'h1FFF);
+            end
+
+            // (6) final sweep read of everything still valid
+            for (k = 0; k < 512; k = k + 1)
+                push_wrd((k*16) & 13'h1FFF);
         end
     endtask
 
-    // ---- a ROM fetch through rom_loader (shares the port) ----------
-    task automatic rom_fetch(input [21:0] a);
-        integer g;
+    // ================================================================
+    //  Modelled HuC6280 memory-cycle engine
+    // ================================================================
+    // HUC6280.vhd:91-108 -- CPU_CLK_CNT 0..5; at 5, if WAIT_N high the cycle
+    // completes (CE pulse, counter -> 0), else it holds. Core advances on
+    // CE & RDY; no VDC here so RDY = 1. ext_* are LEVELS held for the whole
+    // cycle and, across consecutive bus cycles, never drop.
+    localparam integer CYC = 5;
+    wire wait_n = wram_rdy & rom_rdy_ldr;   // ROM_RDY -> WAIT_N, CPU_PAUSE_EN=0
+
+    integer  op_ptr   = 0;
+    reg [1:0] cur_kind = K_GAP;
+    reg [12:0] cur_off = 0;
+    reg [21:0] cur_rom = 0;
+    reg [7:0]  cur_dat = 0;
+    reg        cur_saw_rdy_low = 0;
+    reg [4:0]  mc_cnt = 0;
+    reg        run = 0;
+    reg        done = 0;
+
+    // drive the bus levels from the current cycle descriptor
+    always @(*) begin
+        ext_ce = run & ((cur_kind == K_WWR) | (cur_kind == K_WRD));
+        ext_wr = run & (cur_kind == K_WWR);
+        ext_rd = run & (cur_kind == K_WRD);
+        ext_a  = EXT_BASE | {9'b0, cur_off};
+        ext_do = cur_dat;
+        rom_rd = run & (cur_kind == K_ROM);
+        rom_a  = cur_rom;
+    end
+
+    task load_op(input integer p);
         begin
-            @(posedge clk_sys);
-            rom_a <= a;
-            rom_rd <= 1'b1;
-            // let the address propagate and the loader react (drop rdy on a miss)
-            @(posedge clk_sys); @(posedge clk_sys);
-            g = 0;
-            // wait until the loader says THIS address's byte is ready
-            while (!(rom_rdy_ldr && rom_hit && rom_a == a) && g < 400) begin
-                @(posedge clk_sys); g = g + 1;
+            cur_kind = op_kind[p];
+            cur_off  = op_off[p];
+            cur_rom  = op_rom[p];
+            cur_dat  = op_dat[p];
+            cur_saw_rdy_low = 0;
+        end
+    endtask
+
+    // check the cycle that just completed, then update the scoreboard
+    task check_completed;
+        begin
+            case (cur_kind)
+            K_WWR: begin
+                wram_exp[cur_off] <= cur_dat;
+                valid[cur_off]    <= 1'b1;
+                wr_done = wr_done + 1;
+                if (!cur_saw_rdy_low) begin
+                    rdy_bad = rdy_bad + 1;
+                    $display("FAIL  WR off=%0h completed with no wram_rdy stall (t=%0t)", cur_off, $time);
+                end
             end
-            @(negedge clk_sys);
-            if (rom_rdy_ldr && rom_hit && rom_a == a) begin
-                rom_checked = rom_checked + 1;
-                if (rom_do !== img_ref[a]) begin
+            K_WRD: begin
+                if (valid[cur_off]) begin
+                    rd_checked = rd_checked + 1;
+                    if (ext_di !== wram_exp[cur_off]) begin
+                        rd_bad = rd_bad + 1;
+                        $display("FAIL  RD off=%0h got=%02h exp=%02h (t=%0t)",
+                                 cur_off, ext_di, wram_exp[cur_off], $time);
+                    end
+                end
+                if (!cur_saw_rdy_low) begin
+                    rdy_bad = rdy_bad + 1;
+                    $display("FAIL  RD off=%0h completed with no wram_rdy stall (t=%0t)", cur_off, $time);
+                end
+            end
+            K_ROM: begin
+                if (rom_hit) begin
+                    rom_checked = rom_checked + 1;
+                    if (rom_do !== img_ref[cur_rom]) begin
+                        rom_bad = rom_bad + 1;
+                        $display("FAIL  ROM a=%05h got=%02h exp=%02h (t=%0t)",
+                                 cur_rom, rom_do, img_ref[cur_rom], $time);
+                    end
+                end else begin
                     rom_bad = rom_bad + 1;
-                    $display("FAIL  ROM a=%05h got=%02h exp=%02h",
-                             a, rom_do, img_ref[a]);
+                    $display("FAIL  ROM a=%05h never hit (t=%0t)", cur_rom, $time);
+                end
+            end
+            default: ; // K_GAP: nothing
+            endcase
+        end
+    endtask
+
+    always @(posedge clk_sys) begin
+        cpu_ce <= 1'b0;
+        if (!run) begin
+            mc_cnt <= 0;
+        end else if (!done) begin
+            if (wram_rdy == 1'b0) cur_saw_rdy_low <= 1'b1;
+            if (mc_cnt == CYC) begin
+                if (wait_n) begin
+                    // this cycle completes: CPU latches data and advances
+                    cpu_ce <= 1'b1;
+                    mc_cnt <= 0;
+                    stall_len <= 0;
+                    check_completed;
+                    if (op_ptr + 1 >= n_ops) begin
+                        done <= 1'b1;
+                    end else begin
+                        op_ptr <= op_ptr + 1;
+                        load_op(op_ptr + 1);
+                    end
+                end else begin
+                    stall_len <= stall_len + 1;   // frozen on WAIT_N
                 end
             end else begin
-                $display("FAIL  ROM fetch a=%05h never ready  ldr.state=%0d rdy=%b hit=%b fetching=%b busy=%b wc_active=%b ldr_req=%b",
-                         a, ldr.state, rom_rdy_ldr, rom_hit, ldr.fetching, ram_busy, wc_active, ldr_req);
-                rom_bad = rom_bad + 1;
+                mc_cnt <= mc_cnt + 1'b1;
             end
-            rom_rd <= 1'b0;
-            repeat (2) @(posedge clk_sys);
         end
-    endtask
+    end
 
-    // ---- stimulus -------------------------------------------------
-    integer k, t;
-    reg [12:0] off;
-    reg [7:0]  dat;
+    // ---- run control --------------------------------------------------
+    integer t;
     initial begin
         rstn = 0;
+        build_stream;
         repeat (40) @(posedge clk_ram);
         rstn = 1;
 
@@ -239,7 +413,7 @@ module tb_wram;
         while (!mem_ready && t < 400000) begin @(posedge clk_ram); t = t + 1; end
         if (!mem_ready) begin $display("FAIL  sdram never became ready"); $finish; end
 
-        // wram_rdy must be HIGH before any access (low-at-reset freezes the CPU)
+        // wram_rdy must be HIGH at idle after reset
         @(negedge clk_sys);
         if (!wram_rdy) begin
             $display("FAIL  wram_rdy low at idle after reset");
@@ -250,52 +424,28 @@ module tb_wram;
         t = 0;
         while (loading && t < 2000000) begin @(posedge clk_sys); t = t + 1; end
         if (loading) begin $display("FAIL  loader never left `loading`"); $finish; end
-        $display("INFO  copy done: rom_ok=%b sdram_ok=%b", rom_ok, sdram_ok);
+        $display("INFO  copy done: rom_ok=%b sdram_ok=%b  n_ops=%0d", rom_ok, sdram_ok, n_ops);
 
-        // sanity: ROM fetches with NO work-RAM traffic yet (baseline the
-        // shared-port claim against)
+        // start the CPU engine on the first scripted cycle
         repeat (20) @(posedge clk_sys);
-        rom_fetch(22'h000010);
-        rom_fetch(22'h000044);
-        rom_fetch(22'h0006c0);
-        $display("INFO  isolated ROM fetches: rom_checked=%0d rom_bad=%0d", rom_checked, rom_bad);
+        @(negedge clk_sys);
+        load_op(0);
+        op_ptr = 0;
+        run = 1;
 
-        // 1) write a known pattern across the 8 KB, read every one back
-        for (k = 0; k < 512; k = k + 1) begin
-            off = (k * 16) & 13'h1FFF;
-            wram_access(1'b1, off, off[7:0] ^ 8'hA5);
-        end
-        for (k = 0; k < 512; k = k + 1) begin
-            off = (k * 16) & 13'h1FFF;
-            wram_access(1'b0, off, 8'h00);
-        end
+        // wait for the engine to walk the whole stream
+        t = 0;
+        while (!done && t < 11_000_000) begin @(posedge clk_sys); t = t + 1; end
 
-        // 2) randomised read/write/read-back interleaved with ROM fetches,
-        //    hammering zero page + stack ($0000-$01FF -> off 0..1FF) the way
-        //    a real boot does, so repeats and the port mux get exercised.
-        for (k = 0; k < NOPS; k = k + 1) begin
-            off = ($random % 2) ? ($random & 13'h01FF)        // zp/stack
-                                : ($random & 13'h1FFF);       // anywhere in 8K
-            dat = $random;
-            wram_access(1'b1, off, dat);
-            wram_access(1'b0, off, 8'h00);                    // immediate RAW
-            if (k % 3 == 0) rom_fetch($random & (ROM_BYTES - 1));
-            if (k % 7 == 0) wram_access(1'b0, ($random & 13'h1FFF), 8'h00);
-        end
-
-        // 3) a final sweep read of everything still valid
-        for (k = 0; k < 512; k = k + 1) begin
-            off = (k * 16) & 13'h1FFF;
-            wram_access(1'b0, off, 8'h00);
-        end
-
+        repeat (50) @(posedge clk_sys);
         $display("============================================================");
-        $display("RESULT rd_checked=%0d rd_bad=%0d rom_checked=%0d rom_bad=%0d rdy_bad=%0d",
-                 rd_checked, rd_bad, rom_checked, rom_bad, rdy_bad);
-        if (rd_bad == 0 && rom_bad == 0 && rdy_bad == 0 && rd_checked > 0 && rom_checked > 0)
-            $display("PASS  work-RAM read-after-write coherent; ROM fetch unaffected");
+        $display("RESULT WREL_LEGACY=%0d rd_checked=%0d rd_bad=%0d rom_checked=%0d rom_bad=%0d rdy_bad=%0d wr_done=%0d",
+                 WREL_LEGACY, rd_checked, rd_bad, rom_checked, rom_bad, rdy_bad, wr_done);
+        if (!failed && rd_bad == 0 && rom_bad == 0 && rdy_bad == 0
+            && rd_checked > 0 && rom_checked > 0 && done)
+            $display("PASS  work-RAM read-after-write coherent at real CPU cadence; ROM fetch unaffected; no W_REL jam");
         else
-            $display("FAIL  see lines above");
+            $display("FAIL  see lines above%s", (!done) ? " (stream did not finish)" : "");
         $finish;
     end
 endmodule

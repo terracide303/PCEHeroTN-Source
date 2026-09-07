@@ -108,6 +108,13 @@ entity pce_top is
 		EXT_RAM_CE  : out std_logic;
 		EXT_RAM_RD  : out std_logic;
 		EXT_RAM_WR  : out std_logic;
+		-- #103: the raw HuC6280 CE pulse, out for the SDRAM work-RAM client
+		-- (rtl/wram_sdram.v). The EXT_RAM_RD/WR strobes stay high across
+		-- back-to-back work-RAM cycles (CPU_PRE_RD/WR = CPU_MCYCLE & ...), so
+		-- the client cannot use them to tell one access from the next; CPU_CE
+		-- fires exactly once per completed memory cycle. Wire off an existing
+		-- internal signal -- no datapath effect. See docs/PORT_PLAN.md Stage 3.
+		EXT_RAM_CPU_CE : out std_logic;
 		AC_EN       : in  std_logic;
 
 		-- ADPCM DRAM
@@ -467,6 +474,10 @@ port map(
 JOY_OUT <= CPU_IO_DO(1 downto 0);
 
 CPU_CLKEN <= CPU_CE when rising_edge( CLK );
+
+-- #103: same-cycle CPU_CE out to the SDRAM work-RAM client. CPU_CLKEN above is
+-- the 1-CLK-delayed copy; wram_sdram's W_REL release needs the undelayed pulse.
+EXT_RAM_CPU_CE <= CPU_CE;
 
 VIDEO_CE <= VDC_CLKEN;
 VIDEO_VS <= not VS_N;
