@@ -9,6 +9,13 @@
 -- without any diagnostic competing for FPGA placement, and with the one
 -- experiment hardware cannot run: the same boot with VRAM zeroed vs garbage.
 --
+-- FIDELITY CEILING (#95, docs/SIM_NOTES.md 2026-09-07): a free-running boot on
+-- this bench is trustworthy only to ~cyc 4M. After that the main line is stuck
+-- in the $E233-$E239 ROM self-loop -- $E228 JMP ($3292) through work RAM the
+-- boot left at $0000 (the #77 class, not an RTL fault) -- and only the vblank
+-- ISR keeps drawing. The #88 golden (R-Type II "R" emblem) is everything this
+-- bench assembles; the full title never comes up in pure VHDL.
+--
 -- Simulates logic, not implementation. No timing violations, no
 -- metastability, no Fmax -- see docs/SIM_PLAN.md's ground rules.
 --
