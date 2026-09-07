@@ -409,7 +409,60 @@ wire       w_dbg_vdc_wstb;
 wire [4:0] w_dbg_vdc_armax;
 wire       w_dbg_vdc_initdone;
 
-pce_top pce (
+// ---------------------------------------------------------------------------
+// **#103: the CPU 8 KB work RAM, served from SDRAM.**
+//
+// WRAM_SDRAM = 0 (default): work RAM stays in the four on-chip blocks
+// (pce_top_extram USE_INTERNAL_RAM = 1) and everything here is inert --
+// EXT_RAM_SEL is constant 0, so wram's FSM never leaves idle: wram_active = 0,
+// wram_rdy = 1, and the p2-port mux passes rom_loader straight through. The
+// bitstream is unchanged.
+//
+// WRAM_SDRAM = 1: USE_INTERNAL_RAM = 0, the four blocks are freed (#100: that
+// is what lets VRAM_BRAM = 1 close on this board), and rtl/wram_sdram.v serves
+// the $F8-$FB zero-page/stack accesses off pce_sdram_ctrl's CPU port -- the
+// write-capable sibling of rom_loader's read-only ROM client. wram_rdy is
+// ANDed into ROM_RDY (-> HuC6280 WAIT_N) so a work-RAM access stalls the CPU
+// exactly as a ROM cache miss does. Proven in sim: sim/tb_wram.v (real
+// wram_sdram + real pce_sdram_ctrl + real sdram + rom_loader on the shared
+// port) -- rd_checked=1426 rd_bad=0, rom_checked=137 rom_bad=0, rdy_bad=0.
+//
+// The two masters on the CPU port are serial, never concurrent: a work-RAM
+// cycle has ROM_RD low (rom_loader idle in S_RUN), and a ROM cache miss stalls
+// the CPU so no work-RAM cycle can start. `wram_active` is a static selector,
+// not an arbiter. To ship it: set WRAM_SDRAM = 1 here and VRAM_BRAM = 1 below
+// (@build LIVE TASK, docs/SDRAM_PORT.md). Declared here (not by the client
+// instance further down) because the pce_top generic and EXT_RAM_DI need it,
+// and Gowin rejects a localparam forward reference (ERROR EX3884).
+localparam WRAM_SDRAM = 0;
+
+wire        wram_active, wram_rdy;
+wire [22:0] wc_ram_addr;
+wire [7:0]  wc_ram_din;
+wire        wc_ram_req, wc_ram_write;
+wire [7:0]  wram_ext_di;
+
+wire        rom_rdy_ldr;
+wire [22:0] ldr_ram_addr;
+wire [7:0]  ldr_ram_din;
+wire        ldr_ram_req, ldr_ram_write;
+wire        ldr_ram_wword;
+wire [15:0] ldr_ram_din16;
+
+// The muxed CPU/ROM port that feeds pce_sdram_ctrl. Names kept so the `memory`
+// instance and every debug tap downstream are unchanged.
+wire [22:0] ram_addr   = wram_active ? wc_ram_addr  : ldr_ram_addr;
+wire [7:0]  ram_din    = wram_active ? wc_ram_din   : ldr_ram_din;
+wire        ram_req    = wram_active ? wc_ram_req   : ldr_ram_req;
+wire        ram_write  = wram_active ? wc_ram_write : ldr_ram_write;
+wire        ram_wword  = wram_active ? 1'b0 : ldr_ram_wword;   // wram byte-masks
+wire [15:0] ram_din16  = ldr_ram_din16;
+// ROM_RDY -> HuC6280 WAIT_N: low while EITHER master has an access outstanding.
+wire        rom_rdy    = rom_rdy_ldr & wram_rdy;
+
+// #103: USE_INTERNAL_RAM follows the WRAM_SDRAM knob. 1 = the four on-chip
+// work-RAM blocks; 0 = freed, work RAM served from SDRAM by rtl/wram_sdram.v.
+pce_top #(.USE_INTERNAL_RAM(WRAM_SDRAM ? 0 : 1)) pce (
 .RESET            (core_reset),
     .COLD_RESET       (cold_reset),
     .CLK              (clk_sys),
@@ -460,7 +513,7 @@ pce_top pce (
     .CD_EN            (1'd0),
     .EXT_RAM_A        (o_ext_ram_a),
     .EXT_RAM_DO       (o_ext_ram_do),
-    .EXT_RAM_DI       (8'd0),
+    .EXT_RAM_DI       (wram_ext_di),   // #103: SDRAM-backed work RAM (inert at WRAM_SDRAM=0)
     .EXT_RAM_CE       (o_ext_ram_ce),
     .EXT_RAM_RD       (o_ext_ram_rd),
     .EXT_RAM_WR       (o_ext_ram_wr),
@@ -678,12 +731,13 @@ endgenerate
 
 wire [7:0]  ram_dout;
 wire        ram_busy;
-wire [22:0] ram_addr;
-wire [7:0]  ram_din;
-wire        ram_req, ram_write;
 wire [7:0]  rom_do;
 wire        rom_hit;
-wire        rom_rdy, loading, rom_ok, sdram_ok;
+wire        loading, rom_ok, sdram_ok;
+// #103: rom_rdy_ldr, the ldr_ram_* / wc_ram_* nets, the p2-port mux, rom_rdy
+// and localparam WRAM_SDRAM are all declared up near the pce_top instance
+// (that instance's generic + EXT_RAM_DI need them, and Gowin forbids a
+// localparam forward reference).
 wire        verified_out;   // reached the verify: flash read + full copy done
 wire [3:0]  ldr_state;      // rom_loader's state
 wire [2:0]  mem_cstate;     // pce_sdram_ctrl's state -- the untested read path
@@ -710,8 +764,9 @@ wire        mem_p2ack;
 // this port, it is the first read pce_sdram_ctrl ever performs, and the loader
 // hangs in it on hardware. Checking the original beat three rounds of reasoning
 // about the handshake.
-wire rom_match, any_bad, first_ok, scan_done, ram_wword, verify_ran;
-wire [15:0] ram_din16;
+wire rom_match, any_bad, first_ok, scan_done, verify_ran;
+// ram_wword / ram_din16 / ldr_ram_wword / ldr_ram_din16 are declared with the
+// #103 p2-port mux, up near the pce_top instance.
 wire [7:0] first_byte_rd;
 wire [2:0] bad_blk;
 wire [3:0] bad_cnt;
@@ -754,12 +809,12 @@ rom_loader #(.WORD_WRITE(0)) loader (
     .mspi_cs    (mspi_cs),
     .mspi_mosi  (mspi_mosi),
     .mspi_miso  (mspi_miso),
-    .ram_addr   (ram_addr),
-    .ram_din    (ram_din),
-    .ram_din16  (ram_din16),
-    .ram_wword  (ram_wword),
-    .ram_req    (ram_req),
-    .ram_write  (ram_write),
+    .ram_addr   (ldr_ram_addr),
+    .ram_din    (ldr_ram_din),
+    .ram_din16  (ldr_ram_din16),
+    .ram_wword  (ldr_ram_wword),
+    .ram_req    (ldr_ram_req),
+    .ram_write  (ldr_ram_write),
     .ram_dout   (ram_dout),
     .ram_busy   (ram_busy),
     .rom_a      (o_rom_a),
@@ -767,10 +822,34 @@ rom_loader #(.WORD_WRITE(0)) loader (
     .rom_clken  (o_rom_clken),
     .rom_do     (rom_do),
     .rom_hit    (rom_hit),
-    .rom_rdy    (rom_rdy),
+    .rom_rdy    (rom_rdy_ldr),
     .loading    (loading),
     .rom_ok     (rom_ok),
     .sdram_ok   (sdram_ok)
+);
+
+// #103: the work-RAM SDRAM client. Inert at WRAM_SDRAM = 0 (EXT_RAM_SEL is
+// constant 0 with USE_INTERNAL_RAM = 1, so its FSM never leaves idle:
+// wram_active = 0, wram_rdy = 1). See the localparam note above.
+wram_sdram wram (
+    .clk       (clk_sys),
+    .rstn      (rst_cnt[17]),
+    .loading   (loading),
+    .mem_ready (mem_ready),
+    .ext_ce    (o_ext_ram_ce),
+    .ext_rd    (o_ext_ram_rd),
+    .ext_wr    (o_ext_ram_wr),
+    .ext_a     (o_ext_ram_a),
+    .ext_do    (o_ext_ram_do),
+    .ext_di    (wram_ext_di),
+    .wram_rdy  (wram_rdy),
+    .ram_addr  (wc_ram_addr),
+    .ram_din   (wc_ram_din),
+    .ram_req   (wc_ram_req),
+    .ram_write (wc_ram_write),
+    .ram_dout  (ram_dout),
+    .ram_busy  (ram_busy),
+    .active    (wram_active)
 );
 
 // ---------------------------------------------------------------------------
