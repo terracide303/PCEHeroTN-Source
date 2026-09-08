@@ -54,7 +54,33 @@
 //   keep up the fix is a wider front porch in pce_scandoubler (regresses the
 //   #106/#28 geometry) -- not this module.
 //
-// UNTESTED ON HARDWARE.  Sim: sim/tb_pce_scandoubler.v (rung 3, #34).
+// DI_ENABLE (#34 bisect, 2026-09-08)
+// ----------------------------------
+// Builds 0xB675 / 0xC0EB / 0x2642 still lose HDMI lock on Dennis's TV (0x2642,
+// the de/hsync skew fix, only softened it: "sometimes I see a PART of the game
+// running").  DI_ENABLE=0 collapses this module to BARE DVI -- video + control
+// periods only, exactly what the known-good 0x3A37 build emits -- but still
+// through this module's rebuilt cx and the hs_q/vs_q skew fix.  A stable picture
+// with DI_ENABLE=0 puts the remaining glitch in the guard / preamble / island
+// insertion; a still-broken one puts it in the cx reconstruction or the encoder
+// drive.  Default 1 (full data-island path).
+//
+// RGB / MODE ALIGNMENT (#34, 2026-09-08 -- rung-2 diff vs the 0x3A37 bare path)
+// ---------------------------------------------------------------------------
+// hdl-util's true_hdmi_output registers `mode` TWICE off cx (cx -> guard/
+// video_data_period -> mode) but `video_data` only ONCE off `rgb` -- it relies
+// on the caller pre-delaying `rgb` by one clk_pixel relative to cx (a framebuffer
+// read latency, in its usual use).  pce_scandoubler hands us `rgb` ALIGNED with
+// the raster position cx tracks, not one ahead, so `tmds_video_data` landed one
+// clk_pixel BEFORE `tmds_mode` -- the first active pixel of every line went out
+// as a control symbol and one blank pixel as video.  0x3A37's bare path
+// (`mode = de?1:0`, `video_data = rgb`, both combinational into tmds_channel)
+// has them aligned.  Fix: register `rgb` once on entry (`rgb_q`) so
+// `tmds_video_data` lands with `tmds_mode`.  Sync-token phase is left as-is --
+// 0x3A37 runs it one ahead of video and is fine on a TV (a 1-px horizontal
+// shift), it is mode-vs-video that breaks TMDS decode.
+//
+// UNTESTED ON HARDWARE.  Sim: sim/tb_hdmi_di.v (rung 3, #34).
 //
 
 module pce_hdmi_di #(
@@ -64,6 +90,9 @@ module pce_hdmi_di #(
     parameter integer V_ACT_START = 38,    // first active output line (scandoubler V_ACT_START)
     parameter integer V_ACT_LINES = 480,   // active output lines (scandoubler V_ACT_H)
     parameter integer DI_PACKETS  = 1,     // packets alongside per line -- see budget above
+    parameter integer DI_ENABLE   = 1,     // 0 = bare DVI (no guard/preamble/island;
+                                           // mode collapses to video_data_period?1:0),
+                                           // through the rebuilt cx + skew fix only (#34)
 
     // packet_picker / ACR maths.  VIDEO_RATE = the real clk_pixel frequency.
     parameter real    VIDEO_RATE  = 28_125_000.0,
@@ -111,6 +140,7 @@ module pce_hdmi_di #(
     reg        hs_qd = 1'b1, vs_qd = 1'b1;
     reg [11:0] cx = 12'd0;
     reg [11:0] cy = 12'd0;
+    reg [23:0] rgb_q = 24'd0;           // rgb re-registered to land with tmds_mode (see header)
 
     wire line_start  = hs_qd & ~hs_q;   // de-phase hsync 1->0  == start of line
     wire frame_start = vs_qd & ~vs_q;   // de-phase vsync 1->0  == start of frame
@@ -118,6 +148,7 @@ module pce_hdmi_di #(
     always @(posedge clk_pixel) begin
         hs_q <= hsync;  hs_qd <= hs_q;
         vs_q <= vsync;  vs_qd <= vs_q;
+        rgb_q <= rgb;
 
         if (reset) begin
             cx <= 12'd0;
@@ -145,8 +176,8 @@ module pce_hdmi_di #(
             video_guard    <= 1'b0;
             video_preamble <= 1'b0;
         end else begin
-            video_guard    <= this_line_active && (cx >= VG_LO) && (cx < H_ACT_LO);
-            video_preamble <= this_line_active && (cx >= VP_LO) && (cx < VG_LO);
+            video_guard    <= (DI_ENABLE != 0) && this_line_active && (cx >= VG_LO) && (cx < H_ACT_LO);
+            video_preamble <= (DI_ENABLE != 0) && this_line_active && (cx >= VP_LO) && (cx < VG_LO);
         end
     end
 
@@ -164,7 +195,7 @@ module pce_hdmi_di #(
     localparam integer DI_PER_HI  = H_ACT_HI + 10 + N_PKT*32;
     localparam integer DI_GRD2_HI = DI_PER_HI + 2;
 
-    wire di_inst = (N_PKT > 0) && (cx >= DI_PER_LO) && (cx < DI_PER_HI);
+    wire di_inst = (DI_ENABLE != 0) && (N_PKT > 0) && (cx >= DI_PER_LO) && (cx < DI_PER_HI);
     // one pulse at the head of each 32-tick packet slot (== hdl-util's
     // `5'(cx + screen_width + 22) == 0`, evaluated with screen_width = H_ACT_HI)
     wire packet_enable = di_inst && (((cx + H_ACT_HI + 22) & 12'h01f) == 12'd0);
@@ -178,10 +209,10 @@ module pce_hdmi_di #(
             data_island_preamble <= 1'b0;
             data_island_period   <= 1'b0;
         end else begin
-            data_island_guard    <= (N_PKT > 0) &&
+            data_island_guard    <= (DI_ENABLE != 0) && (N_PKT > 0) &&
                 (( (cx >= DI_GRD_LO)  && (cx < DI_PER_LO) ) ||
                  ( (cx >= DI_PER_HI)  && (cx < DI_GRD2_HI) ));
-            data_island_preamble <= (N_PKT > 0) && (cx >= DI_PRE_LO) && (cx < DI_GRD_LO);
+            data_island_preamble <= (DI_ENABLE != 0) && (N_PKT > 0) && (cx >= DI_PRE_LO) && (cx < DI_GRD_LO);
             data_island_period   <= di_inst;
         end
     end
@@ -248,7 +279,7 @@ module pce_hdmi_di #(
                          data_island_period   ? 3'd3 :
                          video_guard          ? 3'd2 :
                          video_data_period    ? 3'd1 : 3'd0;
-            tmds_video_data <= rgb;
+            tmds_video_data <= rgb_q;   // re-registered on entry -> lands with tmds_mode (#34)
             tmds_control_data <= { {1'b0, data_island_preamble},
                                    {1'b0, video_preamble || data_island_preamble},
                                    {vs_q, hs_q} };  // ctrl3,ctrl2, ctrl1,ctrl0, vsync,hsync

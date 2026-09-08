@@ -32,6 +32,11 @@
 `timescale 1ns/1ps
 
 module tb_hdmi_di;
+    // 1 = full data-island path (default rung 3).  0 = the #34 bisect: bare DVI
+    // through the rebuilt cx + skew fix only.  Overridden per run:
+    //   iverilog -Ptb_hdmi_di.TB_DI_ENABLE=0 ...
+    parameter integer TB_DI_ENABLE = 1;
+
     localparam integer LINE   = 910;
     localparam integer H_LO   = 95,  H_HI = 815;
     localparam integer HS_W   = 64;
@@ -90,6 +95,7 @@ module tb_hdmi_di;
     pce_hdmi_di #(
         .LINE(LINE), .H_ACT_LO(H_LO), .H_ACT_HI(H_HI),
         .V_ACT_START(VA_LO), .V_ACT_LINES(VA_LINES), .DI_PACKETS(1),
+        .DI_ENABLE(TB_DI_ENABLE),
         .VIDEO_RATE(28_125_000.0), .AUDIO_RATE(48_000), .AUDIO_BIT_WIDTH(16),
         .VIDEO_ID_CODE(2)
     ) dut (
@@ -115,11 +121,29 @@ module tb_hdmi_di;
         vs_sr <= {vs_sr[0], vsync};
     end
 
-    // 1. mode range
+    // 1. mode range -- 0..4 with the DI path, only 0/1 (bare DVI) with DI_ENABLE=0
+    localparam [2:0] MODE_MAX = TB_DI_ENABLE ? 3'd4 : 3'd1;
     always @(posedge clk_pixel)
-        if (arm && di_mode > 3'd4) begin
-            $display("FAIL  tmds_mode=%0d out of range (px=%0d ly=%0d)", di_mode, px, ly); pass=0;
+        if (arm && di_mode > MODE_MAX) begin
+            $display("FAIL  tmds_mode=%0d out of range (max %0d) (px=%0d ly=%0d)", di_mode, MODE_MAX, px, ly); pass=0;
         end
+
+    // 3b. RGB / MODE ALIGNMENT (#34).  The RGB emitted while mode==video must be
+    //     the pixel that was active when `de` was high for it -- i.e. rgb delayed
+    //     the same 2 clk_pixel that `de`->video_data_period->mode is delayed.
+    //     Before the rgb_q fix, tmds_video_data led tmds_mode by one -> the first
+    //     active pixel of every line went out as control and one blank as video.
+    reg [23:0] rgb_a1 = 0, rgb_a2 = 0;
+    integer vdata_bad = 0;
+    always @(posedge clk_pixel) begin
+        rgb_a1 <= rgb;  rgb_a2 <= rgb_a1;
+        if (arm && di_mode == 3'd1 && di_video !== rgb_a2) begin
+            vdata_bad = vdata_bad + 1;
+            if (vdata_bad <= 5)
+                $display("FAIL  mode=video: di_video=%h != rgb(2 ago)=%h (px=%0d ly=%0d)",
+                         di_video, rgb_a2, px, ly);
+        end
+    end
 
     // 2. local raster lock: dut.cx must equal the true raster position
     integer cx_bad = 0;
@@ -176,7 +200,7 @@ module tb_hdmi_di;
     //    (de lags the sync edges by 1 in pce_scandoubler; pce_hdmi_di absorbs it)
     integer vg_run=0, vg_runs=0, vg_bad=0;
     reg [2:0] mode_d = 3'd0;
-    always @(posedge clk_pixel) if (arm) begin
+    always @(posedge clk_pixel) if (arm && TB_DI_ENABLE) begin
         mode_d <= di_mode;
         if (dut.video_guard && !(dut.cx >= H_LO-1 && dut.cx <= H_LO)) begin
             $display("FAIL  video_guard(reg) at cx=%0d (want {%0d,%0d}) ly=%0d",
@@ -207,7 +231,7 @@ module tb_hdmi_di;
 
     // 6. packet_enable once per line, inside di_inst
     integer pe_line=0, pe_bad=0, lines_cnt=0;
-    always @(posedge clk_pixel) if (arm) begin
+    always @(posedge clk_pixel) if (arm && TB_DI_ENABLE) begin
         if (dut.packet_enable) begin
             pe_line = pe_line + 1;
             if (!dut.di_inst) begin
@@ -259,9 +283,10 @@ module tb_hdmi_di;
         wait (frames == 5); arm = 0;
         @(posedge clk_pixel);
 
-        $display("==== pce_hdmi_di (#34 rung 3) ====");
+        $display("==== pce_hdmi_di (#34 rung 3)  DI_ENABLE=%0d ====", TB_DI_ENABLE);
         $display("armed %0d clk_pixel cycles / 3 frames", pix_cyc - arm_cyc);
         $display("cx-lock errors=%0d", cx_bad);
+        $display("rgb/mode align errors=%0d", vdata_bad);
         $display("DI periods=%0d  width!=32:%0d  di_inst misplaced:%0d", di_runs, di_wbad, diinst_bad);
         $display("video guards=%0d  bad=%0d", vg_runs, vg_bad);
         $display("lines=%0d  packet_enable errors=%0d", lines_cnt, pe_bad);
@@ -276,19 +301,30 @@ module tb_hdmi_di;
         end
 
         if (cx_bad != 0)        begin $display("FAIL  local raster not locked"); pass=0; end
-        if (di_runs < 100)      begin $display("FAIL  too few DI periods"); pass=0; end
-        if (di_wbad != 0 || diinst_bad != 0) begin $display("FAIL  DI window"); pass=0; end
-        if (vg_runs < 100)      begin $display("FAIL  too few video guards"); pass=0; end
-        if (vg_bad != 0)        begin $display("FAIL  video guard"); pass=0; end
-        if (pe_bad != 0)        begin $display("FAIL  packet_enable cadence"); pass=0; end
+        if (vdata_bad != 0)     begin $display("FAIL  rgb not aligned to mode"); pass=0; end
         if (tick_wide != 0)     begin $display("FAIL  aud_tick > 1 tick wide"); pass=0; end
         if (tick_edges < aud_trans-2 || tick_edges > aud_trans+2)
                                 begin $display("FAIL  aud_tick count != clk_audio transitions"); pass=0; end
         if (sync_bad != 0)      begin $display("FAIL  sync pass-through"); pass=0; end
+        if (TB_DI_ENABLE) begin
+            if (di_runs < 100)      begin $display("FAIL  too few DI periods"); pass=0; end
+            if (di_wbad != 0 || diinst_bad != 0) begin $display("FAIL  DI window"); pass=0; end
+            if (vg_runs < 100)      begin $display("FAIL  too few video guards"); pass=0; end
+            if (vg_bad != 0)        begin $display("FAIL  video guard"); pass=0; end
+            if (pe_bad != 0)        begin $display("FAIL  packet_enable cadence"); pass=0; end
+        end else begin
+            if (di_runs != 0 || vg_runs != 0) begin
+                $display("FAIL  DI_ENABLE=0 but saw %0d DI periods / %0d guards", di_runs, vg_runs); pass=0;
+            end
+        end
 
         $display("============================================================");
-        if (pass) $display("PASS  #34 rung 3: cx locked; DI in the front porch, N=1 x 32; guards 2-wide before video; 1 packet/line; clk_audio 48 kHz");
-        else      $display("FAIL  see lines above");
+        if (pass && TB_DI_ENABLE)
+            $display("PASS  #34 rung 3: cx locked; rgb aligned to mode; DI in the front porch, N=1 x 32; guards 2-wide before video; 1 packet/line; clk_audio 48 kHz");
+        else if (pass)
+            $display("PASS  #34 rung 3 (DI_ENABLE=0 bisect): cx locked; rgb aligned to mode; mode only ever 0/1 (bare DVI); no guard/preamble/island; clk_audio 48 kHz");
+        else
+            $display("FAIL  see lines above");
         $finish;
     end
 

@@ -1056,6 +1056,12 @@ pce_hdmi_di #(
     .LINE(910), .H_ACT_LO(95), .H_ACT_HI(815),
     .V_ACT_START(38), .V_ACT_LINES(480),
     .DI_PACKETS(1),
+    // #34 BISECT (2026-09-08): 0 = bare DVI through the rebuilt cx + the hs_q/vs_q
+    // skew fix + the rgb_q alignment fix, NO guard/preamble/data-island.  If the
+    // picture is stable like 0x3A37, the remaining 0x2642 glitch is in the DI
+    // insertion; if it still flickers, it is the cx rebuild / encoder drive.
+    // Restore to 1 once the bisect has answered.
+    .DI_ENABLE(0),
     .VIDEO_RATE(28_125_000.0), .AUDIO_RATE(48_000), .AUDIO_BIT_WIDTH(16),
     .VIDEO_ID_CODE(2)
 ) hdmi_di (

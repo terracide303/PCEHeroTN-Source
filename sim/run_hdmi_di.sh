@@ -17,6 +17,14 @@ set -e
 cd "$(dirname "$0")/.."
 export PATH="/c/iverilog/bin:$PATH"
 
+GREP='PASS|FAIL|====|----|periods|guards|lines|clk_audio|cx-lock|align'
+
+# 1) full data-island path (default rung 3)
 iverilog -g2012 -Wall -o sim/hdmi_di.vvp \
     sim/tb_hdmi_di.v rtl/pce_hdmi_di.v sim/hdmi_pkt_stub.v
-vvp sim/hdmi_di.vvp | grep -E 'PASS|FAIL|====|----|periods|guards|lines|clk_audio|cx-lock' || true
+vvp sim/hdmi_di.vvp | grep -E "$GREP" || true
+
+# 2) the #34 bisect: DI_ENABLE=0 -> bare DVI through the rebuilt cx + skew fix
+iverilog -g2012 -Wall -Ptb_hdmi_di.TB_DI_ENABLE=0 -o sim/hdmi_di_dvi.vvp \
+    sim/tb_hdmi_di.v rtl/pce_hdmi_di.v sim/hdmi_pkt_stub.v
+vvp sim/hdmi_di_dvi.vvp | grep -E "$GREP" || true
