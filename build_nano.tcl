@@ -68,6 +68,7 @@ add_file rtl/rom_loader.v
 add_file rtl/wram_sdram.v   ;# 103: CPU work RAM -> SDRAM client (inert at WRAM_SDRAM=0)
 add_file rtl/flash_reader.v
 add_file rtl/pce_scandoubler.v   ;# #106: console-timed video -> bare DVI encoder
+add_file rtl/pce_hdmi_di.v        ;# #34: data-island layer on the scandoubler raster (audio + InfoFrames)
 add_file rtl/pce_video.v         ;# #106: no longer instantiated by pcehero_nano_top; kept in the list
 add_file rtl/pce_sdram_ctrl.v
 # #101: rtl/sdram_ungated.sv is source/nanomig/sdram.sv + one knob (UNGATE_CHIPSET,

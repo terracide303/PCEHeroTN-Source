@@ -1012,25 +1012,85 @@ pce_scandoubler scandoubler (
     .vsync     (sd_vsync)
 );
 
-// Bare DVI: mode = video(1) inside the DE window, control(0) in blanking; the
-// {vsync,hsync} control token rides channel 0, exactly hdmi.sv's DVI branch.
-// tmds_internal[0]=Blue(+sync) [1]=Green [2]=Red; sd_rgb = {R[23:16],G[15:8],B[7:0]}.
-wire [2:0] tmds_mode = sd_de ? 3'd1 : 3'd0;
+// ---------------------------------------------------------------------------
+// #34: HDMI AUDIO FRONT-END.  48 kHz clk_audio as a PHASE ACCUMULATOR, never an
+// integer divide -- an integer divide runs the stream fast and sinks drop a
+// chunk of audio every few seconds (NanoMig's note).  The sample word is
+// latched ONE clk_pixel after the clk_audio edge: the hdmi packet path latches
+// it on that edge, so updating it on the edge too races data against clock and
+// the samples come out noisy.  The PSG output is two's complement; HDMI L-PCM
+// wants OFFSET BINARY -- flip the sign bit (the "signed-PCM trap",
+// PARTS_CATALOGUE.md / the #34 card).  o_psg_sl/sr are signed 16-bit.
+localparam integer      AUD_ACC_W = 25;              // > clog2(clk_pixel + 48k)
+localparam [AUD_ACC_W-1:0] AUD_INC = 25'd57266;      // round(48000 * 2**25 / 28_125_000)
+                                                    // -- MSB of a 25-bit acc has
+                                                    //    posedges at ~48 kHz
+reg  [AUD_ACC_W-1:0] aud_acc    = {AUD_ACC_W{1'b0}};
+reg                  clk_audio  = 1'b0;
+reg                  aud_tick   = 1'b0;
+reg  [15:0]          aud_word_l = 16'h8000;   // offset-binary midscale = silence
+reg  [15:0]          aud_word_r = 16'h8000;
+always @(posedge clk_pixel) begin
+    aud_acc   <= aud_acc + AUD_INC;
+    clk_audio <= aud_acc[AUD_ACC_W-1];
+    aud_tick  <= (clk_audio != aud_acc[AUD_ACC_W-1]);   // 1 clk_pixel after each edge
+    if (aud_tick) begin
+        aud_word_l <= {~o_psg_sl[15], o_psg_sl[14:0]};
+        aud_word_r <= {~o_psg_sr[15], o_psg_sr[14:0]};
+    end
+end
+
+// ---------------------------------------------------------------------------
+// #34: DATA-ISLAND LAYER.  rtl/pce_hdmi_di.v rebuilds a line-locked pixel
+// position from the scandoubler's pipelined de/hsync/vsync and drives the three
+// tmds_channel encoders with the full HDMI mode set + the TERC4 packet stream
+// (stock hdl-util packet_picker / packet_assembler inside it).  Replaces the
+// bare DVI `mode = de?1:0`.  tmds_internal[0]=Blue(+sync) [1]=Green [2]=Red;
+// sd_rgb = {R[23:16],G[15:8],B[7:0]} so channel i takes bits [i*8+7:i*8].
+wire [2:0]  di_mode;
+wire [23:0] di_video;
+wire [5:0]  di_control;
+wire [11:0] di_island;
+
+pce_hdmi_di #(
+    .LINE(910), .H_ACT_LO(95), .H_ACT_HI(815),
+    .V_ACT_START(38), .V_ACT_LINES(480),
+    .DI_PACKETS(1),
+    .VIDEO_RATE(28_125_000.0), .AUDIO_RATE(48_000), .AUDIO_BIT_WIDTH(16),
+    .VIDEO_ID_CODE(2)
+) hdmi_di (
+    .clk_pixel   (clk_pixel),
+    .clk_audio   (clk_audio),
+    .reset       (1'b0),                  // clk_pixel video path is never reset
+                                          // (same rule as pce_scandoubler) --
+                                          // FF/BSRAM power-up initial values only
+    .rgb         (sd_rgb),
+    .de          (sd_de),
+    .hsync       (sd_hsync),
+    .vsync       (sd_vsync),
+    .audio_word_l(aud_word_l),
+    .audio_word_r(aud_word_r),
+    .aspect_16_9 (1'b0),                   // 4:3  (#109)
+    .tmds_mode        (di_mode),
+    .tmds_video_data  (di_video),
+    .tmds_control_data(di_control),
+    .tmds_island_data (di_island)
+);
 
 tmds_channel #(.CN(0)) tmds0 (
-    .clk_pixel(clk_pixel), .video_data(sd_rgb[7:0]),
-    .data_island_data(4'd0), .control_data({sd_vsync, sd_hsync}),
-    .mode(tmds_mode), .tmds(tmds_internal[0])
+    .clk_pixel(clk_pixel), .video_data(di_video[7:0]),
+    .data_island_data(di_island[3:0]), .control_data(di_control[1:0]),
+    .mode(di_mode), .tmds(tmds_internal[0])
 );
 tmds_channel #(.CN(1)) tmds1 (
-    .clk_pixel(clk_pixel), .video_data(sd_rgb[15:8]),
-    .data_island_data(4'd0), .control_data(2'b00),
-    .mode(tmds_mode), .tmds(tmds_internal[1])
+    .clk_pixel(clk_pixel), .video_data(di_video[15:8]),
+    .data_island_data(di_island[7:4]), .control_data(di_control[3:2]),
+    .mode(di_mode), .tmds(tmds_internal[1])
 );
 tmds_channel #(.CN(2)) tmds2 (
-    .clk_pixel(clk_pixel), .video_data(sd_rgb[23:16]),
-    .data_island_data(4'd0), .control_data(2'b00),
-    .mode(tmds_mode), .tmds(tmds_internal[2])
+    .clk_pixel(clk_pixel), .video_data(di_video[23:16]),
+    .data_island_data(di_island[11:8]), .control_data(di_control[5:4]),
+    .mode(di_mode), .tmds(tmds_internal[2])
 );
 
 // Power-on reset for the serialiser only. tmds_channel has no reset port and

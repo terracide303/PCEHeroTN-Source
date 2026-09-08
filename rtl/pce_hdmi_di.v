@@ -1,0 +1,252 @@
+//
+// pce_hdmi_di.v - #34: the HDMI data-island layer for the console-timed
+// scandoubler.  clk_pixel domain only.
+//
+// WHY THIS EXISTS
+// ---------------
+// #106 replaced hdl-util/hdmi's free-running 480p generator with
+// rtl/pce_scandoubler.v feeding a BARE DVI encoder (3x tmds_channel, mode =
+// de?1:0).  DVI carries video + control periods only: no data-island period, so
+// no audio and no InfoFrames.  This module puts the data-island path back
+// WITHOUT giving up the console-timed raster: it watches the scandoubler's
+// pipelined de/hsync/vsync, rebuilds a line-locked pixel position, and drives
+// the three tmds_channel encoders with the full HDMI mode set (video /
+// video-guard / island / island-guard / control) and the TERC4 packet stream.
+//
+// The packet path -- packet_picker + packet_assembler + the audio-sample / ACR
+// / InfoFrame builders -- is the STOCK hdl-util/hdmi code, instantiated
+// unchanged.  Only the timing block from hdmi.sv's `true_hdmi_output` generate
+// is ported here, with every cx/cy comparison rewritten for the scandoubler's
+// geometry.
+//
+// GEOMETRY (clk_pixel, one output line = LINE ticks, from pce_scandoubler):
+//   cx [0, 64)         hsync pulse                 -> control
+//   cx [64, 95)        back porch                  -> control  (+ nothing)
+//   cx [85, 93)        video preamble  (H_ACT_LO-10 .. -2)
+//   cx [93, 95)        video guard     (H_ACT_LO-2  .. H_ACT_LO)
+//   cx [95, 815)       active, de high (H_ACT_LO .. H_ACT_HI) -> video
+//   cx [815, 823)      DI preamble     (H_ACT_HI .. +8)
+//   cx [823, 825)      DI leading guard
+//   cx [825, 825+32*N) DI period, N packets alongside  -> island
+//   cx [.. +2)         DI trailing guard
+//   cx [.. 910)        front porch                 -> control
+//
+// hdl-util's `true_hdmi_output` puts BOTH guard bands at the end of the line
+// ([frame_width-10, frame_width)) because its active window starts at cx=0 with
+// no back porch.  Ours has a 95-tick back porch, so the VIDEO preamble+guard
+// are moved to sit immediately before H_ACT_LO (spec 5.2.2.1 -- the video guard
+// band must be the two character-times right before the video data period).
+// The DATA-ISLAND preamble/guard/period port directly: hdl-util's
+// "after screen_width" region is our 95-tick front porch [815, 910).
+//
+// cx is rebuilt locally, zeroed on the FALLING edge of the pipelined `hsync`
+// (which is low for cx in [0,64), so its 1->0 edge is the line start in the
+// same pipeline phase as de/rgb) and set to 1 that cycle so it tracks the real
+// pipelined position with no skew.  cy is zeroed on the falling edge of `vsync`
+// and counts lines -- only used for coarse line-band gating and video_field_end.
+//
+// DI PACKET BUDGET (hdl-util's own conservative formula):
+//   ((910-815) - 2 Vguard - 8 Vpreamble - 12 control - 2 DIguard - 2 DIstart
+//    - 8 DIpreamble) / 32 = 1 packet alongside per line.
+//   Audio load = 48000 / (28_125_000/910) ~= 1.55 samples/line; packet_picker
+//   buffers 4 samples per audio-sample packet, so 1 packet/line sustains it.
+//   Rung 3 (#34) checks this in sim/tb_pce_scandoubler.v.  If 1/line cannot
+//   keep up the fix is a wider front porch in pce_scandoubler (regresses the
+//   #106/#28 geometry) -- not this module.
+//
+// UNTESTED ON HARDWARE.  Sim: sim/tb_pce_scandoubler.v (rung 3, #34).
+//
+
+module pce_hdmi_di #(
+    parameter integer LINE        = 910,   // pce_scandoubler OLINE
+    parameter integer H_ACT_LO    = 95,    // first active cx  (scandoubler H_ACT_START)
+    parameter integer H_ACT_HI    = 815,   // one past last active cx  (H_ACT_START + H_ACT_W)
+    parameter integer V_ACT_START = 38,    // first active output line (scandoubler V_ACT_START)
+    parameter integer V_ACT_LINES = 480,   // active output lines (scandoubler V_ACT_H)
+    parameter integer DI_PACKETS  = 1,     // packets alongside per line -- see budget above
+
+    // packet_picker / ACR maths.  VIDEO_RATE = the real clk_pixel frequency.
+    parameter real    VIDEO_RATE  = 28_125_000.0,
+    parameter integer AUDIO_RATE  = 48_000,
+    parameter integer AUDIO_BIT_WIDTH = 16,
+    parameter integer VIDEO_ID_CODE  = 2,          // 720x480 4:3, hint only (AVI InfoFrame)
+    parameter [8*8-1:0]  VENDOR_NAME  = { "PCEHero", 8'd0 },
+    parameter [8*16-1:0] PRODUCT_DESCRIPTION = { "Tang Nano 20K", 24'd0 }
+) (
+    input  wire        clk_pixel,
+    input  wire        clk_audio,     // ~2*AUDIO_RATE square wave, from the top-level phase accumulator
+    input  wire        reset,         // sync, active high -- power-on only
+
+    // pipelined pce_scandoubler outputs (all clk_pixel, mutually aligned)
+    input  wire [23:0] rgb,
+    input  wire        de,
+    input  wire        hsync,         // high in active, low during the pulse
+    input  wire        vsync,         // high in active, low during the pulse
+
+    // 16-bit OFFSET-BINARY samples (top level flips the sign bit of the PSG's
+    // two's-complement output -- the "signed-PCM trap", PARTS_CATALOGUE.md / #34)
+    input  wire [AUDIO_BIT_WIDTH-1:0] audio_word_l,
+    input  wire [AUDIO_BIT_WIDTH-1:0] audio_word_r,
+    input  wire        aspect_16_9,   // 0 = 4:3 (#109)
+
+    // to the three tmds_channel encoders (slice in the parent)
+    output reg  [2:0]  tmds_mode,
+    output reg  [23:0] tmds_video_data,
+    output reg  [5:0]  tmds_control_data,
+    output reg  [11:0] tmds_island_data
+);
+
+    // ---- local raster position, phase-locked to the pipelined outputs -------
+    reg [11:0] cx = 12'd0;
+    reg [11:0] cy = 12'd0;
+    reg        hsync_d = 1'b1;
+    reg        vsync_d = 1'b1;
+
+    wire line_start  = hsync_d & ~hsync;   // pipelined hsync 1->0  == start of line
+    wire frame_start = vsync_d & ~vsync;   // pipelined vsync 1->0  == start of frame
+
+    always @(posedge clk_pixel) begin
+        hsync_d <= hsync;
+        vsync_d <= vsync;
+
+        if (reset) begin
+            cx <= 12'd0;
+            cy <= 12'd0;
+        end else if (line_start) begin
+            cx <= 12'd1;                    // real position is 0 this cycle; catch up
+            cy <= frame_start ? 12'd0 : (cy + 12'd1);
+        end else begin
+            cx <= (cx == LINE-1) ? 12'd0 : (cx + 12'd1);
+            if (frame_start) cy <= 12'd0;
+        end
+    end
+
+    // ---- line-band gates ---------------------------------------------------
+    wire this_line_active = (cy >= V_ACT_START) && (cy < V_ACT_START + V_ACT_LINES);
+
+    // ---- video preamble + guard : the two/eight ticks before H_ACT_LO -----
+    localparam integer VG_LO = H_ACT_LO - 2;    // 93
+    localparam integer VP_LO = H_ACT_LO - 10;   // 85
+
+    reg video_guard   = 1'b0;
+    reg video_preamble = 1'b0;
+    always @(posedge clk_pixel) begin
+        if (reset) begin
+            video_guard    <= 1'b0;
+            video_preamble <= 1'b0;
+        end else begin
+            video_guard    <= this_line_active && (cx >= VG_LO) && (cx < H_ACT_LO);
+            video_preamble <= this_line_active && (cx >= VP_LO) && (cx < VG_LO);
+        end
+    end
+
+    // ---- data-island window : hdl-util's block, screen_width -> H_ACT_HI ---
+    // max_num_packets_alongside per hdmi.sv:5.2.3.1, then clamp to DI_PACKETS.
+    localparam integer MAX_PKT =
+        ((LINE - H_ACT_HI) - 2 /*Vguard*/ - 8 /*Vpreamble*/ - 12 /*control*/
+         - 2 /*DI guard*/ - 2 /*DI start guard*/ - 8 /*DI preamble*/) / 32;
+    localparam integer N_PKT = (DI_PACKETS < MAX_PKT) ? DI_PACKETS
+                             : (MAX_PKT < 0) ? 0 : MAX_PKT;
+
+    localparam integer DI_PRE_LO  = H_ACT_HI;              // 815
+    localparam integer DI_GRD_LO  = H_ACT_HI + 8;          // 823
+    localparam integer DI_PER_LO  = H_ACT_HI + 10;         // 825
+    localparam integer DI_PER_HI  = H_ACT_HI + 10 + N_PKT*32;
+    localparam integer DI_GRD2_HI = DI_PER_HI + 2;
+
+    wire di_inst = (N_PKT > 0) && (cx >= DI_PER_LO) && (cx < DI_PER_HI);
+    // one pulse at the head of each 32-tick packet slot (== hdl-util's
+    // `5'(cx + screen_width + 22) == 0`, evaluated with screen_width = H_ACT_HI)
+    wire packet_enable = di_inst && (((cx + H_ACT_HI + 22) & 12'h01f) == 12'd0);
+
+    reg data_island_guard    = 1'b0;
+    reg data_island_preamble = 1'b0;
+    reg data_island_period   = 1'b0;
+    always @(posedge clk_pixel) begin
+        if (reset) begin
+            data_island_guard    <= 1'b0;
+            data_island_preamble <= 1'b0;
+            data_island_period   <= 1'b0;
+        end else begin
+            data_island_guard    <= (N_PKT > 0) &&
+                (( (cx >= DI_GRD_LO)  && (cx < DI_PER_LO) ) ||
+                 ( (cx >= DI_PER_HI)  && (cx < DI_GRD2_HI) ));
+            data_island_preamble <= (N_PKT > 0) && (cx >= DI_PRE_LO) && (cx < DI_GRD_LO);
+            data_island_period   <= di_inst;
+        end
+    end
+
+    // ---- video data period : the scandoubler's own `de`, already aligned ---
+    reg video_data_period = 1'b0;
+    always @(posedge clk_pixel)
+        video_data_period <= reset ? 1'b0 : de;
+
+    // ---- packet path : STOCK hdl-util/hdmi --------------------------------
+    wire video_field_end = (cx == H_ACT_HI - 1) &&
+                           (cy == V_ACT_START + V_ACT_LINES - 1);
+
+    wire [AUDIO_BIT_WIDTH-1:0] audio_sample_word [1:0];
+    assign audio_sample_word[0] = audio_word_l;
+    assign audio_sample_word[1] = audio_word_r;
+
+    wire [23:0] header;
+    wire [55:0] sub [3:0];
+    wire [4:0]  packet_pixel_counter;
+    wire [8:0]  packet_data;
+
+    packet_picker #(
+        .VIDEO_ID_CODE   (VIDEO_ID_CODE),
+        .VIDEO_RATE      (VIDEO_RATE),
+        .IT_CONTENT      (1'b1),
+        .AUDIO_RATE      (AUDIO_RATE),
+        .AUDIO_BIT_WIDTH (AUDIO_BIT_WIDTH),
+        .VENDOR_NAME     (VENDOR_NAME),
+        .PRODUCT_DESCRIPTION (PRODUCT_DESCRIPTION),
+        .SOURCE_DEVICE_INFORMATION (8'h00)
+    ) packet_picker (
+        .clk_pixel           (clk_pixel),
+        .clk_audio           (clk_audio),
+        .reset               (reset),
+        .video_field_end     (video_field_end),
+        .packet_enable       (packet_enable),
+        .packet_pixel_counter(packet_pixel_counter),
+        .audio_sample_word   (audio_sample_word),
+        .aspect_16_9         (aspect_16_9),
+        .header              (header),
+        .sub                 (sub)
+    );
+
+    packet_assembler packet_assembler (
+        .clk_pixel         (clk_pixel),
+        .reset             (reset),
+        .data_island_period(data_island_period),
+        .header            (header),
+        .sub               (sub),
+        .packet_data       (packet_data),
+        .counter           (packet_pixel_counter)
+    );
+
+    // ---- mode + data mux : hdl-util true_hdmi_output, verbatim shape ------
+    always @(posedge clk_pixel) begin
+        if (reset) begin
+            tmds_mode         <= 3'd2;
+            tmds_video_data   <= 24'd0;
+            tmds_control_data <= 6'd0;
+            tmds_island_data  <= 12'd0;
+        end else begin
+            tmds_mode <= data_island_guard    ? 3'd4 :
+                         data_island_period   ? 3'd3 :
+                         video_guard          ? 3'd2 :
+                         video_data_period    ? 3'd1 : 3'd0;
+            tmds_video_data <= rgb;
+            tmds_control_data <= { {1'b0, data_island_preamble},
+                                   {1'b0, video_preamble || data_island_preamble},
+                                   {vsync, hsync} };  // ctrl3,ctrl2, ctrl1,ctrl0, vsync,hsync
+            tmds_island_data[11:4] <= packet_data[8:1];
+            tmds_island_data[3]    <= (cx != 0);
+            tmds_island_data[2]    <= packet_data[0];
+            tmds_island_data[1:0]  <= {vsync, hsync};
+        end
+    end
+
+endmodule
