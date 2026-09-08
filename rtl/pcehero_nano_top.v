@@ -1003,6 +1003,7 @@ pce_scandoubler scandoubler (
     .vs        (o_video_vs),
     .hbl       (o_video_hbl),
     .vbl       (o_video_vbl),
+    .dcc       (o_video_dcc),   // #28: dot-clock -> horizontal resample
 
     .clk_pixel (clk_pixel),
     .rgb       (sd_rgb),

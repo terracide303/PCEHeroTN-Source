@@ -1,66 +1,72 @@
-// **#106: the console-timed DUAL-CLOCK scandoubler (rtl/pce_scandoubler.v).**
+// **#106 + #28: the console-timed DUAL-CLOCK scandoubler (rtl/pce_scandoubler.v).**
 //
-// The failed genlock approaches reset source/hdmi/hdmi.sv's raster counter; the
-// first scandoubler put the whole encoder on clk_sys and failed timing.
-// pce_scandoubler now splits: line-buffer WRITE on clk_sys, read + raster +
-// encode on a separate clk_pixel = clk_sys * 2/3 (frequency-locked). This bench
-// feeds a synthetic PC Engine stream and proves the property a rolling raster
-// violates: the output frame (clk_pixel) tracks the source field (clk_sys) with
-// ZERO accumulating drift, across the 262/263-line artifact-bit toggle and
-// across the 3:2 clock-domain crossing.
+// #106 (vertical roll): the output frame (clk_pixel) tracks the source field
+// (clk_sys) with ZERO accumulating drift across the 262/263 toggle and the 3:2
+// clock crossing -- the property a rolling raster violates.
 //
-// Geometry scaled ~9x so 24 frames run fast. Only the ratios matter:
-//   clk_pixel : clk_sys = 2 : 3   (28.125 : 42.1875 MHz)
-//   OLINE (clk_pixel) = source line (clk_sys) * 2/3 / 2
+// #28 (horizontal width): the dot-clock-aware resampler. huc6260 keeps the
+// active line a constant 2160-clk_sys window in every mode; only VIDEO_CE's
+// rate changes (every 8/6/4), so the active-dot count is ~270/360/540. The
+// resampler must map the FIXED output content window onto whatever count the
+// live mode has, so all three fill the same width and rd_dot sweeps the whole
+// dot span (v1 was hard-wired to 256 and cropped 320-dot R-Type II on the
+// right).
 //
-// Source model (huc6260.vhd, DOTCLOCK="00"):
-//   line = LINE clk_sys ticks;  field = NL lines, NL alternates NL_A <-> NL_B
-//   VIDEO_HS / VIDEO_VS active HIGH;  VIDEO_HBL / VIDEO_VBL 1 = blank
-//   VIDEO_CE one pulse every 8 clk_sys
+// Geometry scaled ~9x. clk_pixel : clk_sys = 2 : 3.
 //
 // Checks:
 //   1. FRAMES 1:1  -- one output vsync per source vsync.
-//   2. NO DRIFT    -- 3 * Sum(output-frame clk_pixel ticks) == 2 * Sum(source-
-//                     field clk_sys ticks) over the run, and every output frame
-//                     is OLINE*2*NL_A or OLINE*2*NL_B ticks.
-//   3. STABLE V    -- same number of active (DE) lines every frame.
-//   4. BOUNDED oy  -- per-frame zeroing happens (no runaway).
-//   5. V-DOUBLE    -- a sampled content pixel is identical on output line 2M
-//                     and 2M+1 (each source line shown twice).
+//   2. NO DRIFT    -- 3*Sum(output clk_pixel ticks) == 2*Sum(source clk_sys
+//                     ticks); every output frame OLINE*2*{NL_A,NL_B} ticks.
+//   3. STABLE V    -- constant active DE-line count per frame.
+//   4. BOUNDED oy  -- per-frame zeroing happens.
+//   5. V-DOUBLE    -- content pixel identical on output lines 2M and 2M+1.
+//   6. DCC SWEEP   -- for each of the three dot-clock modes, rd_dot runs 0 at
+//                     the left of the content window to ~n_dots-1 at the right,
+//                     and the content window itself does not move or resize.
 //
 // Run:  sh sim/run_pce_scandoubler.sh
 `timescale 1ns/1ps
 
 module tb_pce_scandoubler;
-    // ---- scaled geometry ---------------------------------------------
-    localparam integer LINE  = 300;         // source line, clk_sys ticks (div by 3)
-    localparam integer OLINE = (LINE*2/3)/2; // 100  clk_pixel ticks / output line
-    localparam integer HACT0 = 40, HACTW = 200;   // source active H
-    localparam integer VACT0 = 4,  VACTH = 20;    // source active V (lines)
-    localparam integer HS0   = 4,  HSW   = 16;    // source hsync
-    localparam integer VSL   = 2;                 // source vsync lines
+    // ---- scaled geometry -------------------------------------------
+    localparam integer LINE  = 300;          // source line, clk_sys ticks (div by 3)
+    localparam integer OLINE = (LINE*2/3)/2;  // 100 clk_pixel ticks / output line
+    localparam integer HACT0 = 30, HACTW = 192;   // source active H (div by 8,6,4)
+    localparam integer VACT0 = 4,  VACTH = 20;
+    localparam integer HS0   = 4,  HSW   = 16;
+    localparam integer VSL   = 2;
     localparam integer NL_A  = 28, NL_B = 29;
 
-    // clk_pixel : clk_sys = 2 : 3  ->  periods 30 : 20 ns
+    // module horizontal params
+    localparam integer HCS   = 10, HCW = 80;      // content window in the output line
+    localparam integer ND0   = HACTW/8;           // 24
+    localparam integer ND1   = HACTW/6;           // 32
+    localparam integer ND2   = HACTW/4;           // 48
+
     reg clk_sys   = 0; always #10 clk_sys   = ~clk_sys;
     reg clk_pixel = 0; always #15 clk_pixel = ~clk_pixel;
 
-    // ---- synthetic PC Engine (clk_sys) -----------------------------
+    // ---- synthetic PC Engine (clk_sys) ---------------------------
     integer h_cnt = 0, v_cnt = 0, nl = NL_A;
     reg [2:0] sr = 0, sg = 0, sb = 0;
     reg       ce = 0, hs = 0, vs = 0, hbl = 1, vbl = 1;
+    reg [1:0] dcc = 2'b01;                    // current dot-clock mode
     integer   dotidx = 0;
+    integer   ce_div;
+    always @(*) ce_div = (dcc == 2'b00) ? 8 : (dcc == 2'b01) ? 6 : 4;
 
     always @(posedge clk_sys) begin
         if (h_cnt == LINE-1) begin
             h_cnt <= 0;
             if (v_cnt == nl-1) begin
                 v_cnt <= 0;
-                nl    <= (nl == NL_A) ? NL_B : NL_A;   // artifact-bit toggle
+                nl    <= (nl == NL_A) ? NL_B : NL_A;
             end else v_cnt <= v_cnt + 1;
         end else h_cnt <= h_cnt + 1;
 
-        ce  <= (h_cnt[2:0] == 3'b000);
+        // dot strobe: one pulse every ce_div clk_sys, phase-aligned to the line
+        ce  <= (h_cnt % ce_div == 0);
         hs  <= (h_cnt >= HS0) && (h_cnt < HS0 + HSW);
         vs  <= (v_cnt < VSL);
         hbl <= !((h_cnt >= HACT0) && (h_cnt < HACT0 + HACTW));
@@ -68,7 +74,7 @@ module tb_pce_scandoubler;
 
         if (h_cnt == LINE-1)
             dotidx <= 0;
-        else if ((h_cnt[2:0] == 3'b000) && (h_cnt >= HACT0) && (h_cnt < HACT0 + HACTW))
+        else if ((h_cnt % ce_div == 0) && (h_cnt >= HACT0) && (h_cnt < HACT0 + HACTW))
             dotidx <= dotidx + 1;
 
         sr <= v_cnt[2:0];
@@ -76,26 +82,27 @@ module tb_pce_scandoubler;
         sb <= 3'b101;
     end
 
-    // ---- DUT ------------------------------------------------------
+    // ---- DUT -----------------------------------------------------
     wire [23:0] rgb;
     wire        de, hsync, vsync;
 
     pce_scandoubler #(
         .OLINE(OLINE), .HS_WIDTH(6), .VS_LINES_OUT(4),
-        .H_ACT_START(10), .H_ACT_W(80),
-        .V_ACT_START(4),  .V_ACT_H(40),
-        .H_CONTENT_START(20), .V_CONTENT_START(6),
-        .SRC_W(20), .SRC_H(20),
-        .LBUF_DEPTH(32), .LBUF_AW(5),
+        .H_ACT_START(4), .H_ACT_W(92),
+        .V_ACT_START(4), .V_ACT_H(40),
+        .H_CONT_START(HCS), .H_CONT_W(HCW),
+        .V_CONTENT_START(6), .SRC_H(20),
+        .LBUF_DEPTH(64), .LBUF_AW(6),
+        .NDOT0(ND0), .NDOT1(ND1), .NDOT2(ND2),
         .BORDER_BARS(0)
     ) dut (
         .clk_sys(clk_sys), .ce(ce), .r(sr), .g(sg), .b(sb),
-        .hs(hs), .vs(vs), .hbl(hbl), .vbl(vbl),
+        .hs(hs), .vs(vs), .hbl(hbl), .vbl(vbl), .dcc(dcc),
         .clk_pixel(clk_pixel),
         .rgb(rgb), .de(de), .hsync(hsync), .vsync(vsync)
     );
 
-    // ---- observers ---------------------------------------------
+    // ---- #106 observers ---------------------------------------
     integer cyc_sys = 0;  always @(posedge clk_sys)   cyc_sys <= cyc_sys + 1;
     integer cyc_pix = 0;  always @(posedge clk_pixel) cyc_pix <= cyc_pix + 1;
 
@@ -103,7 +110,6 @@ module tb_pce_scandoubler;
     wire    src_fs = vs & ~vs_d;
     integer measuring = 0;
 
-    // source field length (clk_sys)
     integer src_edges = 0, last_src = -1, src_sum = 0, src_frames = 0;
     always @(posedge clk_sys) begin
         vs_d <= vs;
@@ -117,7 +123,6 @@ module tb_pce_scandoubler;
         end
     end
 
-    // output frame length (clk_pixel), DE-line count, oy
     reg     vsync_d = 1, de_d = 0;
     integer out_edges = 0, last_out = -1, out_sum = 0, out_frames = 0, out_bad = 0;
     integer de_lines = 0, de_lines_prev = -1, de_bad = 0;
@@ -126,8 +131,7 @@ module tb_pce_scandoubler;
         vsync_d <= vsync;
         de_d    <= de;
         if (dut.oy > oy_max) oy_max = dut.oy;
-
-        if (vsync_d & ~vsync) begin           // output vsync falling edge
+        if (vsync_d & ~vsync) begin
             out_edges = out_edges + 1;
             if (measuring && last_out >= 0) begin
                 out_sum    = out_sum + (cyc_pix - last_out);
@@ -145,9 +149,9 @@ module tb_pce_scandoubler;
         if (de & ~de_d) de_lines = de_lines + 1;
     end
 
-    // V-double spot check: rgb at a fixed content X on output lines 2M and 2M+1
+    // V-double
     integer vdbl_checks = 0, vdbl_bad = 0, prev_oy = -1;
-    integer probe_ox = 20 + 2*5;              // H_CONTENT_START + 2*dot5
+    integer probe_ox = HCS + 20;
     reg [23:0] line_rgb; reg have_line = 0;
     always @(posedge clk_pixel) begin
         if (measuring && de && dut.ox == probe_ox && dut.oy >= 8 && dut.oy < 40) begin
@@ -159,56 +163,75 @@ module tb_pce_scandoubler;
         end
     end
 
-    // ---- sequence ----------------------------------------------
+    // ---- #28 DCC sweep: rd_dot at the left / right of the content window ----
     integer i;
     reg pass = 1;
+    integer rd_at_left = -1, rd_at_right = -1;
+    always @(posedge clk_pixel) begin
+        if (dut.oy > 8 && dut.oy < 30) begin
+            if (dut.ox == HCS)          rd_at_left  <= dut.rd_dot;   // first content pixel
+            if (dut.ox == HCS + HCW - 1) rd_at_right <= dut.rd_dot;  // last content pixel
+        end
+    end
+
+    task check_mode;
+        input [1:0] m;
+        input integer ndot;
+        begin
+            dcc = m;
+            rd_at_left = -1; rd_at_right = -1;
+            repeat (6) @(posedge src_fs);          // let the mode settle + capture
+            $display("  dcc=%02b ndot=%0d : rd_dot left=%0d right=%0d (want 0 .. ~%0d)",
+                     m, ndot, rd_at_left, rd_at_right, ndot-1);
+            if (rd_at_left != 0) begin
+                $display("FAIL  dcc=%02b left rd_dot=%0d, want 0", m, rd_at_left); pass = 0;
+            end
+            if (rd_at_right < ndot-3 || rd_at_right > ndot-1) begin
+                $display("FAIL  dcc=%02b right rd_dot=%0d, want ~%0d (full width not swept)",
+                         m, rd_at_right, ndot-1); pass = 0;
+            end
+        end
+    endtask
     initial begin
-        for (i = 0; i < 4; i = i + 1) @(posedge src_fs);   // warm-up
+        dcc = 2'b01;
+        for (i = 0; i < 4; i = i + 1) @(posedge src_fs);
         @(posedge clk_sys);
         measuring = 1; last_src = -1; last_out = -1;
 
-        for (i = 0; i < 24; i = i + 1) @(posedge src_fs);  // measure 24 fields
-        repeat (OLINE*6) @(posedge clk_pixel);
+        // #106 timing run (dcc 01)
+        for (i = 0; i < 24; i = i + 1) @(posedge src_fs);
+        repeat (OLINE*4) @(posedge clk_pixel);
 
-        $display("==== pce_scandoubler (dual-clock) ====");
-        $display("src vs edges=%0d  out vsync edges=%0d", src_edges, out_edges);
-        $display("src frames=%0d src_sum=%0d (clk_sys) | out frames=%0d out_sum=%0d (clk_pixel)",
-                 src_frames, src_sum, out_frames, out_sum);
-        $display("drift check: 3*out_sum=%0d  vs  2*src_sum=%0d", 3*out_sum, 2*src_sum);
-        $display("out frame len out-of-set count=%0d", out_bad);
-        $display("DE-lines/frame=%0d  (mismatch count=%0d)", de_lines_prev, de_bad);
-        $display("oy_max=%0d  (expect < %0d)", oy_max, 2*NL_B + 2);
+        $display("==== pce_scandoubler (#106 + #28) ====");
+        $display("src vs=%0d out vsync=%0d | 3*out_sum=%0d  2*src_sum=%0d",
+                 src_edges, out_edges, 3*out_sum, 2*src_sum);
+        $display("out frame len bad=%0d | DE-lines/frame=%0d bad=%0d | oy_max=%0d (<%0d)",
+                 out_bad, de_lines_prev, de_bad, oy_max, 2*NL_B+2);
         $display("V-double checks=%0d bad=%0d", vdbl_checks, vdbl_bad);
 
-        if (out_frames < 20 || out_edges < 20) begin
-            $display("FAIL  too few output frames (%0d)", out_frames); pass = 0;
-        end
-        // exact ratio: 3*out_sum should equal 2*src_sum; allow +/-3 for the
-        // frame-count window landing a cycle differently on each clock.
+        if (out_frames < 20) begin $display("FAIL  too few output frames"); pass = 0; end
         if ((3*out_sum - 2*src_sum) > 3 || (2*src_sum - 3*out_sum) > 3) begin
-            $display("FAIL  DRIFT: 3*out_sum=%0d != 2*src_sum=%0d", 3*out_sum, 2*src_sum); pass = 0;
+            $display("FAIL  DRIFT 3*out_sum=%0d != 2*src_sum=%0d", 3*out_sum, 2*src_sum); pass = 0;
         end
-        if (out_bad != 0) begin
-            $display("FAIL  %0d output frames not OLINE*2*{NL_A,NL_B} ticks", out_bad); pass = 0;
-        end
-        if (de_bad != 0 || de_lines_prev <= 0) begin
-            $display("FAIL  active DE-line count varies (%0d changes)", de_bad); pass = 0;
-        end
-        if (oy_max >= 2*NL_B + 2) begin
-            $display("FAIL  oy ran to %0d -- per-frame zeroing not happening", oy_max); pass = 0;
-        end
-        if (vdbl_checks < 5 || vdbl_bad != 0) begin
-            $display("FAIL  V-double: %0d checks, %0d mismatched", vdbl_checks, vdbl_bad); pass = 0;
-        end
+        if (out_bad != 0)              begin $display("FAIL  output frame len out of set"); pass = 0; end
+        if (de_bad != 0 || de_lines_prev <= 0) begin $display("FAIL  DE-line count varies"); pass = 0; end
+        if (oy_max >= 2*NL_B + 2)      begin $display("FAIL  oy runaway"); pass = 0; end
+        if (vdbl_checks < 5 || vdbl_bad != 0) begin $display("FAIL  V-double"); pass = 0; end
+
+        // #28 sweep, each dot-clock mode
+        $display("---- #28 dot-clock resampler ----");
+        check_mode(2'b00, ND0);
+        check_mode(2'b01, ND1);
+        check_mode(2'b10, ND2);
 
         $display("============================================================");
-        if (pass) $display("PASS  output frame tracks source field 1:1 across the 3:2 CDC, zero drift over the 262/263 toggle; stable DE lines; content doubled vertically");
+        if (pass) $display("PASS  #106 raster locked, zero drift; #28 resampler sweeps the full dot span at all three dot clocks");
         else      $display("FAIL  see lines above");
         $finish;
     end
 
     initial begin
-        #20_000_000;
+        #30_000_000;
         $display("FAIL  watchdog timeout (src_vs=%0d out_vs=%0d)", src_edges, out_edges);
         $finish;
     end

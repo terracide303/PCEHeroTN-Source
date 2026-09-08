@@ -57,9 +57,10 @@
 // ping-pong means the two sides never touch the same line -- exactly as the old
 // pce_video.v did it against the 27 MHz crystal.
 //
-// SCOPE: like the old pce_video.v this handles the common 256-dot mode. 320/512
-// wide modes are horizontally mis-scaled, not corrupted -- that is #28/#29, not
-// #106. #106 is the vertical roll.
+// SCOPE (#106 was the vertical roll -- fixed). Horizontal width now tracks the
+// dot clock via VIDEO_DCC + the resampler below (#28): 5.37 / 7.16 MHz modes
+// fill the same output window; the 10.74 MHz (512-wide) mode's last ~28 border
+// dots fall outside the 512-deep line buffer, as they did for pce_video.v.
 //
 // UNTESTED ON HARDWARE. Simulated in sim/tb_pce_scandoubler.v.
 //
@@ -75,17 +76,25 @@ module pce_scandoubler #(
     parameter H_ACT_START     = 95,
     parameter H_ACT_W         = 720,
     parameter V_ACT_START     = 38,
-    parameter V_ACT_H         = 480,
+    parameter V_ACT_H          = 480,
 
-    // Where the doubled source content sits inside the DE window. SRC_W source
-    // dots at 2x -> SRC_W*2 output pixels; the rest of DE is pillarbox.
-    parameter H_CONTENT_START = 199,
+    // The source content fills a FIXED output window [H_CONT_START, +H_CONT_W),
+    // regardless of dot-clock mode -- a real PC Engine fills the same screen
+    // width in all three modes (#28/#29). A per-mode resampler (below) maps that
+    // window onto the mode's active-dot count. Default = the whole DE window.
+    parameter H_CONT_START    = 95,
+    parameter H_CONT_W        = 720,
     parameter V_CONTENT_START = 40,
-    parameter SRC_W           = 256,
     parameter SRC_H           = 240,
 
     parameter LBUF_DEPTH      = 512,   // max source dots buffered per line
     parameter LBUF_AW         = 9,     // clog2(LBUF_DEPTH)
+
+    // Active-dot count per dot-clock mode (huc6260: 2160 clk_sys / {8,6,4}).
+    // NDOT2 is clamped to LBUF_DEPTH internally.
+    parameter NDOT0           = 270,   // dcc 00  - 5.37 MHz
+    parameter NDOT1           = 360,   // dcc 01  - 7.16 MHz
+    parameter NDOT2           = 540,   // dcc 1x  - 10.74 MHz
 
     // Fill the pillarbox with colour bars instead of black. Bring-up aid.
     parameter BORDER_BARS     = 0
@@ -100,6 +109,7 @@ module pce_scandoubler #(
     input  wire        vs,        // VIDEO_VS  - active HIGH
     input  wire        hbl,       // VIDEO_HBL - 1 = blanking
     input  wire        vbl,       // VIDEO_VBL - reserved
+    input  wire [1:0]  dcc,       // VIDEO_DCC - dot clock: 00=5.37 01=7.16 1x=10.74 MHz
 
     // --- sink side: clk_pixel (= clk_sys * 2/3, frequency-locked) --------
     input  wire        clk_pixel,
@@ -142,13 +152,17 @@ always @(posedge clk_sys) begin
 end
 
 // ---------------------------------------------------------------------------
-// clk_pixel: 2-FF synchronise the two toggles, then edge-detect.
+// clk_pixel: 2-FF synchronise the two toggles (edge-detected) and the 2-bit
+// dot-clock select (a level -- changes at most once per frame on a mode switch,
+// read only by the resampler, sampled thousands of clk_pixel after it settles).
 reg wsel_m = 1'b0, wsel_s = 1'b0, wsel_sd = 1'b0;
 reg fs_m   = 1'b0, fs_s   = 1'b0, fs_sd   = 1'b0;
+reg [1:0] dcc_m = 2'b0, dcc_s = 2'b0;
 
 always @(posedge clk_pixel) begin
     wsel_m <= wr_sel;   wsel_s <= wsel_m;   wsel_sd <= wsel_s;
     fs_m   <= fs_toggle; fs_s  <= fs_m;     fs_sd   <= fs_s;
+    dcc_m  <= dcc;       dcc_s <= dcc_m;
 end
 
 wire line_start_p  = wsel_s ^ wsel_sd;    // a new source line began (synced)
@@ -189,15 +203,46 @@ wire        v_pulse = (oy < VS_LINES_OUT);
 wire        in_h    = (ox >= H_ACT_START) && (ox < H_ACT_START + H_ACT_W);
 wire        in_v    = (oy >= V_ACT_START) && (oy < V_ACT_START + V_ACT_H);
 
-wire        in_cont = (ox >= H_CONTENT_START) && (ox < H_CONTENT_START + SRC_W*2)
+wire        in_cont = (ox >= H_CONT_START) && (ox < H_CONT_START + H_CONT_W)
                    && (oy >= V_CONTENT_START) && (oy < V_CONTENT_START + SRC_H*2);
-wire [11:0] cont_x  = ox - H_CONTENT_START;
-wire [LBUF_AW-1:0] rd_dot = cont_x[LBUF_AW:1];   // >>1 : 2x horizontal
+
+// ---------------------------------------------------------------------------
+// Dot-clock-aware horizontal resampler (#28). huc6260 keeps the active line a
+// constant 2160 clk_sys window in every mode; only VIDEO_CE's rate changes
+// (every 8 / 6 / 4 clk_sys), so the active-dot count is ~270 / 360 / 540.
+// Map the FIXED output window (H_CONT_W wide) onto that count with a fixed-
+// point step accumulator -- so all three modes fill the same screen width and
+// a mid-game mode switch neither jumps nor resizes the picture.
+//
+//   step = round(n_dots * 2^FRAC / H_CONT_W)   (elaboration-time constants)
+//   rd_dot = acc >> FRAC,  acc += step per output pixel, reset each line.
+//
+// n_dots is the mode's active-dot count, clamped to LBUF_DEPTH for the 10.74
+// MHz mode (512-wide games are out of scope, as they were for pce_video.v --
+// the last ~28 border dots fall outside the buffer).
+localparam integer FRAC   = 12;
+localparam integer NDOT2C = (NDOT2 > LBUF_DEPTH) ? LBUF_DEPTH : NDOT2;
+localparam integer STEP0  = (NDOT0  * (1 << FRAC) + H_CONT_W/2) / H_CONT_W;
+localparam integer STEP1  = (NDOT1  * (1 << FRAC) + H_CONT_W/2) / H_CONT_W;
+localparam integer STEP2  = (NDOT2C * (1 << FRAC) + H_CONT_W/2) / H_CONT_W;
+
+wire [21:0] step = (dcc_s == 2'b00) ? STEP0[21:0] :
+                   (dcc_s == 2'b01) ? STEP1[21:0] : STEP2[21:0];
+
+reg  [21:0] acc = 0;
+wire [LBUF_AW-1:0] rd_dot = acc[FRAC + LBUF_AW - 1 -: LBUF_AW];
 
 reg  [8:0]  pix;
 reg         de_d, in_cont_d;
 
 always @(posedge clk_pixel) begin
+    // acc restarts one pixel before the content window so rd_dot == 0 on the
+    // first content pixel, then walks the mode's dot span across H_CONT_W.
+    if (ox == H_CONT_START - 1)
+        acc <= 22'd0;
+    else if (ox >= H_CONT_START && ox < H_CONT_START + H_CONT_W)
+        acc <= acc + step;
+
     pix       <= linebuf[{rd_bank, rd_dot}];
     de_d      <= in_h && in_v;
     in_cont_d <= in_cont && in_h && in_v;
