@@ -96,18 +96,28 @@ module pce_hdmi_di #(
     output reg  [11:0] tmds_island_data
 );
 
-    // ---- local raster position, phase-locked to the pipelined outputs -------
+    // ---- align the sync inputs to `de`, THEN rebuild the raster position ----
+    // pce_scandoubler pipelines `de` by TWO clk_pixel from its raster counter
+    // (`de_d <= in_h && in_v; de <= de_d`) but `hsync`/`vsync` by only ONE
+    // (`hsync <= ~h_pulse`).  So at this module's inputs, `de` lags the sync
+    // edges by one tick.  If cx is rebuilt from the raw sync edges, the video
+    // guard band (keyed off cx) and the video data period (keyed off `de`) end
+    // up ONE tick apart -- a control period slips between guard and video and
+    // the HDMI sink loses lock (glitch / screen on-off).  Found on hardware,
+    // builds 0xB675 / 0xC0EB, 2026-09-08 (#34).  Fix: register hsync/vsync once
+    // so they share `de`'s phase, and derive cx/cy and the sync tokens from
+    // those registered copies.
+    reg        hs_q  = 1'b1, vs_q  = 1'b1;
+    reg        hs_qd = 1'b1, vs_qd = 1'b1;
     reg [11:0] cx = 12'd0;
     reg [11:0] cy = 12'd0;
-    reg        hsync_d = 1'b1;
-    reg        vsync_d = 1'b1;
 
-    wire line_start  = hsync_d & ~hsync;   // pipelined hsync 1->0  == start of line
-    wire frame_start = vsync_d & ~vsync;   // pipelined vsync 1->0  == start of frame
+    wire line_start  = hs_qd & ~hs_q;   // de-phase hsync 1->0  == start of line
+    wire frame_start = vs_qd & ~vs_q;   // de-phase vsync 1->0  == start of frame
 
     always @(posedge clk_pixel) begin
-        hsync_d <= hsync;
-        vsync_d <= vsync;
+        hs_q <= hsync;  hs_qd <= hs_q;
+        vs_q <= vsync;  vs_qd <= vs_q;
 
         if (reset) begin
             cx <= 12'd0;
@@ -241,11 +251,11 @@ module pce_hdmi_di #(
             tmds_video_data <= rgb;
             tmds_control_data <= { {1'b0, data_island_preamble},
                                    {1'b0, video_preamble || data_island_preamble},
-                                   {vsync, hsync} };  // ctrl3,ctrl2, ctrl1,ctrl0, vsync,hsync
+                                   {vs_q, hs_q} };  // ctrl3,ctrl2, ctrl1,ctrl0, vsync,hsync
             tmds_island_data[11:4] <= packet_data[8:1];
             tmds_island_data[3]    <= (cx != 0);
             tmds_island_data[2]    <= packet_data[0];
-            tmds_island_data[1:0]  <= {vsync, hsync};
+            tmds_island_data[1:0]  <= {vs_q, hs_q};
         end
     end
 

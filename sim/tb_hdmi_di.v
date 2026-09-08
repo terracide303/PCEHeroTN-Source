@@ -51,21 +51,24 @@ module tb_hdmi_di;
     wire hsync_c = !(px < HS_W);
     wire vsync_c = !(ly < VS_LINES);
 
-    reg        de = 0, hsync = 1, vsync = 1;
-    reg [23:0] rgb = 0;
+    // pce_scandoubler pipelines `de` (and `rgb`) by TWO clk_pixel from its
+    // raster counter, but `hsync`/`vsync` by only ONE -- model that skew here,
+    // it is exactly the bug pce_hdmi_di has to absorb (#34, hardware 0xC0EB).
+    reg        de = 0, de_1 = 0, hsync = 1, vsync = 1;
+    reg [23:0] rgb = 0, rgb_1 = 0;
     always @(posedge clk_pixel) begin
         if (px == LINE-1) begin
             px <= 0;
             if (ly == FRAME_LINES-1) begin ly <= 0; frames <= frames + 1; end
             else                          ly <= ly + 1;
         end else px <= px + 1;
-        de    <= de_c;                 // pipelined, like the scandoubler's outputs
-        hsync <= hsync_c;
-        vsync <= vsync_c;
-        rgb   <= {8'h20, px[7:0], ly[7:0]};
+        de_1  <= de_c;    de  <= de_1;                        // delayed 2
+        hsync <= hsync_c; vsync <= vsync_c;                   // delayed 1
+        rgb_1 <= {8'h20, px[7:0], ly[7:0]}; rgb <= rgb_1;     // delayed 2, with de
     end
-    // true raster position that de/hsync currently represent (one behind px)
-    wire [11:0] px_true = (px == 0) ? (LINE-1) : (px - 1);
+    // true raster position that `de` (and pce_hdmi_di's rebuilt cx) represent:
+    // two behind px.  (hsync alone would be one behind -- the skew the DUT fixes.)
+    wire [11:0] px_true = (px + LINE - 2) % LINE;
 
     // ---- clk_audio phase accumulator : mirror of pcehero_nano_top ----
     localparam integer         AUD_ACC_W = 25;
@@ -168,11 +171,13 @@ module tb_hdmi_di;
         end
     end
 
-    // 5. video guard: 2 ticks, at cx in [93,95), then video
+    // 5. video guard: exactly 2 ticks, at cx in {94,95}, CONTIGUOUS with video --
+    //    a control tick slipping between guard and video is the 0xC0EB glitch
+    //    (de lags the sync edges by 1 in pce_scandoubler; pce_hdmi_di absorbs it)
     integer vg_run=0, vg_runs=0, vg_bad=0;
-    reg after_vg=0;
-    // registered video_guard is high one clk after its cx window [93,95) -> [94,96)
+    reg [2:0] mode_d = 3'd0;
     always @(posedge clk_pixel) if (arm) begin
+        mode_d <= di_mode;
         if (dut.video_guard && !(dut.cx >= H_LO-1 && dut.cx <= H_LO)) begin
             $display("FAIL  video_guard(reg) at cx=%0d (want {%0d,%0d}) ly=%0d",
                      dut.cx, H_LO-1, H_LO, ly);
@@ -186,15 +191,17 @@ module tb_hdmi_di;
                     vg_bad = vg_bad + 1;
                     if (vg_bad <= 3) $display("FAIL  video guard width=%0d want 2 (ly=%0d)", vg_run, ly);
                 end
-                after_vg <= 1;
-            end else if (after_vg) begin
-                if (di_mode != 3'd1) begin
-                    vg_bad = vg_bad + 1;
-                    if (vg_bad <= 3) $display("FAIL  guard not followed by video (mode=%0d) ly=%0d", di_mode, ly);
-                end
-                after_vg <= 0;
             end
             vg_run = 0;
+        end
+        // guard -> must be video next; video -> must have been guard just before
+        if (mode_d==3'd2 && di_mode!=3'd2 && di_mode!=3'd1) begin
+            vg_bad = vg_bad + 1;
+            if (vg_bad <= 5) $display("FAIL  guard -> mode %0d (not video) cx=%0d ly=%0d", di_mode, dut.cx, ly);
+        end
+        if (di_mode==3'd1 && mode_d!=3'd1 && mode_d!=3'd2) begin
+            vg_bad = vg_bad + 1;
+            if (vg_bad <= 5) $display("FAIL  video not preceded by guard (prev mode %0d) cx=%0d ly=%0d", mode_d, dut.cx, ly);
         end
     end
 
@@ -232,15 +239,16 @@ module tb_hdmi_di;
         if (arm && aud_tick && !at_d)    tick_edges = tick_edges + 1;
     end
 
-    // 8. sync pass-through -- di_control[1:0] is {vsync,hsync} delayed ONE
-    // clk_pixel (the mux register in pce_hdmi_di), same as hdl-util hdmi.sv.
+    // 8. sync pass-through -- di_control[1:0] is {vsync,hsync} registered once
+    // to de's phase (hs_q) then once more in the mux = 2 clk_pixel behind the
+    // tb's DUT input, i.e. hs_sr[1] here.
     integer sync_bad = 0;
     always @(posedge clk_pixel) if (arm) begin
-        if (di_control[1:0] !== {vs_sr[0], hs_sr[0]}) begin
+        if (di_control[1:0] !== {vs_sr[1], hs_sr[1]}) begin
             sync_bad = sync_bad + 1;
             if (sync_bad <= 5)
                 $display("FAIL  control[1:0]=%b want {vs,hs}=%b (px=%0d ly=%0d)",
-                         di_control[1:0], {vs_sr[0], hs_sr[0]}, px, ly);
+                         di_control[1:0], {vs_sr[1], hs_sr[1]}, px, ly);
             pass=0;
         end
     end
