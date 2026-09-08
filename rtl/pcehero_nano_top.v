@@ -1056,12 +1056,15 @@ pce_hdmi_di #(
     .LINE(910), .H_ACT_LO(95), .H_ACT_HI(815),
     .V_ACT_START(38), .V_ACT_LINES(480),
     .DI_PACKETS(1),
-    // #34 BISECT (2026-09-08): 0 = bare DVI through the rebuilt cx + the hs_q/vs_q
-    // skew fix + the rgb_q alignment fix, NO guard/preamble/data-island.  If the
-    // picture is stable like 0x3A37, the remaining 0x2642 glitch is in the DI
-    // insertion; if it still flickers, it is the cx rebuild / encoder drive.
-    // Restore to 1 once the bisect has answered.
-    .DI_ENABLE(0),
+    // #34: 1 = full data-island path (video guard/preamble + DI guard/preamble/
+    // period + TERC4 packets + audio).  The DI_ENABLE=0 bisect (0xBA38) was clean
+    // on the TV, so the pce_hdmi_di raster plumbing (rebuilt cx, hs_q/vs_q skew
+    // fix, rgb_q alignment fix) is sound on silicon; the rung-2 diff vs
+    // source/hdmi/hdmi.sv then found the DI-layer fault -- packet_enable fired 2
+    // ticks past DI_PER_LO (H_ACT_HI=815 breaks hdl-util's mod-16 slot-marker
+    // identity), desyncing packet_picker from packet_assembler.counter.  Fixed in
+    // pce_hdmi_di.v (3773524).  This build re-enables the layer with the fix in.
+    .DI_ENABLE(1),
     .VIDEO_RATE(28_125_000.0), .AUDIO_RATE(48_000), .AUDIO_BIT_WIDTH(16),
     .VIDEO_ID_CODE(2)
 ) hdmi_di (

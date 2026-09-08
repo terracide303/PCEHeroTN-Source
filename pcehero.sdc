@@ -52,15 +52,14 @@ create_generated_clock -name clk_pixel -source [get_pins {clocks_inst/rpll_hdmi/
 # -group needs [get_clocks {...}], not a bare brace list -- confirmed against
 # MSXHeroTN's working Z80_goauld.sdc (Windows side, 2026-08-24).
 #
-# #34 BISECT (2026-09-08): the `clk_audio` group is dropped here, and the
-# `create_clock -name clk_audio` below is commented out, WHILE pce_hdmi_di runs
-# with DI_ENABLE=0. That makes tmds_mode provably 0/1 only, so Gowin sweeps the
-# whole packet chain (packet_picker -> ... -> psg) AND the clk_audio net that
-# feeds it -- the two clk_audio SDC statements then reference a net that no
-# longer exists (ERROR TA2003 / TA2004, placement never starts; @build d076795).
-# RESTORE BOTH in the same commit as pcehero_nano_top.v's DI_ENABLE going back
-# to 1.
-set_clock_groups -asynchronous -group [get_clocks {clk_sys clk_ram}] -group [get_clocks {clk_pixel clk_pixel_x5}] -group [get_clocks {ex_clk_27m}]
+# #34: the `clk_audio` group and the `create_clock -name clk_audio` below were
+# both commented out for the DI_ENABLE=0 bisect (0xBA38) -- with DI_ENABLE=0 the
+# whole packet chain (packet_picker -> ... -> psg) and the clk_audio net are
+# swept, so the two clk_audio SDC statements referenced a net that no longer
+# existed (ERROR TA2003 / TA2004, placement never started; @build d076795).
+# RESTORED here in the same commit as pcehero_nano_top.v's DI_ENABLE -> 1: the
+# packet chain and clk_audio are live again.
+set_clock_groups -asynchronous -group [get_clocks {clk_sys clk_ram}] -group [get_clocks {clk_pixel clk_pixel_x5}] -group [get_clocks {ex_clk_27m}] -group [get_clocks {clk_audio}]
 
 # #75: the SDRAM DQ read capture. rPLL CLKOUTP (clocks.v, PSDA_SEL "1100") is a
 # 270-deg shifted copy of clk_ram that clocks the embedded SDRAM chip; nothing
@@ -96,7 +95,7 @@ set_input_delay -clock clk_ram_sdram -min 2.5 [get_ports {IO_sdram_dq[*]}]
 # own synchronizer is what makes this crossing safe, not a phase relationship,
 # same reasoning as clk_pixel's own group being async from clk_sys/clk_ram.
 #
-# #34 BISECT (2026-09-08): commented out while DI_ENABLE=0 -- see the note on
-# set_clock_groups above. The clk_audio net is swept in that build, so
-# [get_nets {clk_audio}] is empty and this errors. Restore with DI_ENABLE=1.
-# create_clock -name clk_audio -period 20833.333 [get_nets {clk_audio}]
+# #34: was commented out for the DI_ENABLE=0 bisect (clk_audio net swept, so
+# [get_nets {clk_audio}] was empty and this errored). RESTORED with DI_ENABLE=1
+# -- see the note on set_clock_groups above.
+create_clock -name clk_audio -period 20833.333 [get_nets {clk_audio}]
