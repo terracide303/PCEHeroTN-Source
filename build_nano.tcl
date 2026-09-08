@@ -128,10 +128,12 @@ set_option -use_ready_as_gpio 1
 set_option -use_done_as_gpio 1
 set_option -rw_check_on_ram 1
 # #28 retry: max place & route effort, one round before #105 (cut the CPU-ALU ->
-# VDC0 REGS/CE cone) becomes mandatory. -place_option/-route_option top out at
-# 4/2; -timing_driven was implicit via the SDC but made explicit here.
+# VDC0 REGS/CE cone) becomes mandatory. -place_option help text lists 0-4, but
+# this device/toolchain rejects 3 and 4 ("unknown place option value", checked
+# interactively) -- 2 is the actual max here. -route_option 2 is genuinely the
+# documented max. -timing_driven was implicit via the SDC but made explicit here.
 set_option -timing_driven 1
-set_option -place_option 4
+set_option -place_option 2
 set_option -route_option 2
 
 run all
