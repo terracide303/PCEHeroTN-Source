@@ -80,6 +80,17 @@
 // 0x3A37 runs it one ahead of video and is fine on a TV (a 1-px horizontal
 // shift), it is mode-vs-video that breaks TMDS decode.
 //
+// PACKET_ENABLE ALIGNMENT (#34, 2026-09-08 -- rung-2 diff vs source/hdmi/hdmi.sv)
+// ---------------------------------------------------------------------------
+// hdl-util marks each packet-slot boundary with `5'(cx + screen_width + 22) == 0`,
+// which coincides with the DI period start (screen_width + 10) only when
+// screen_width is a multiple of 16 -- true for every CEA mode it ships, NOT for
+// our H_ACT_HI = 815.  Ported verbatim it fired packet_enable 2 ticks late,
+// desyncing packet_picker's packet_type swap from packet_assembler's counter, so
+// every data island went out with its header + BCH ECC computed across two
+// packets => sink drops audio / HDMI lock (0xB675/0xC0EB/0x2642).  Now anchored
+// to DI_PER_LO.  See the inline comment on `packet_enable` below.
+//
 // UNTESTED ON HARDWARE.  Sim: sim/tb_hdmi_di.v (rung 3, #34).
 //
 
@@ -196,9 +207,23 @@ module pce_hdmi_di #(
     localparam integer DI_GRD2_HI = DI_PER_HI + 2;
 
     wire di_inst = (DI_ENABLE != 0) && (N_PKT > 0) && (cx >= DI_PER_LO) && (cx < DI_PER_HI);
-    // one pulse at the head of each 32-tick packet slot (== hdl-util's
-    // `5'(cx + screen_width + 22) == 0`, evaluated with screen_width = H_ACT_HI)
-    wire packet_enable = di_inst && (((cx + H_ACT_HI + 22) & 12'h01f) == 12'd0);
+    // One pulse at the head of each 32-tick packet slot, so packet_picker swaps
+    // packet_type exactly as packet_assembler's `counter` wraps to 0.  hdl-util
+    // writes this as `5'(cx + screen_width + 22) == 0` -- an identity that only
+    // lands on the slot boundary (cx == screen_width+10) when screen_width is a
+    // multiple of 16, which every CEA mode it ships is (640/720/1280/1920).  Our
+    // DI window is anchored at H_ACT_HI = 815 = 15 mod 16, so that ported
+    // constant fired packet_enable at cx=827 -- TWO ticks past DI_PER_LO (825).
+    // packet_picker then updated packet_type 2 pixels into every 32-pixel slot
+    // while packet_assembler.counter was already at 2, so each data-island
+    // packet's header/subpacket bytes -- and the BCH ECC accumulated over them --
+    // were assembled across the boundary between two packets.  A compliant sink
+    // sees a continuous stream of ECC-failing islands and drops audio / HDMI
+    // lock (builds 0xB675/0xC0EB/0x2642, "screen flashing on/off").  Anchor the
+    // modulo to DI_PER_LO directly: exact for any H_ACT_HI, and for N_PKT>1 it
+    // still pulses once at the head of each 32-tick slot.  (#34, rung-2 diff vs
+    // source/hdmi/hdmi.sv true_hdmi_output, 2026-09-08.)
+    wire packet_enable = di_inst && (((cx - DI_PER_LO) & 12'h01f) == 12'd0);
 
     reg data_island_guard    = 1'b0;
     reg data_island_preamble = 1'b0;

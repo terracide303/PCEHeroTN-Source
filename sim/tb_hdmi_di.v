@@ -238,6 +238,15 @@ module tb_hdmi_di;
                 pe_bad = pe_bad + 1;
                 if (pe_bad <= 3) $display("FAIL  packet_enable outside di_inst cx=%0d ly=%0d", dut.cx, ly);
             end
+            // packet_enable MUST land on a 32-tick packet-slot boundary (the DI
+            // period start for N=1) so packet_picker swaps packet_type exactly
+            // as packet_assembler's counter wraps to 0.  hdl-util's ported
+            // `cx + screen_width + 22` constant fired it 2 ticks late here
+            // (H_ACT_HI=815 is 15 mod 16, not 0) -- #34 rung-2 diff 2026-09-08.
+            if (((dut.cx - DI_PER_LO) % 32) != 0) begin
+                pe_bad = pe_bad + 1;
+                if (pe_bad <= 3) $display("FAIL  packet_enable at cx=%0d, not a 32-tick slot boundary (DI_PER_LO=%0d)", dut.cx, DI_PER_LO);
+            end
         end
         if (px == 0) begin
             if (lines_cnt > 2 && pe_line != 1) begin
