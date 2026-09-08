@@ -32,24 +32,26 @@ create_generated_clock -name clk_ram -source [get_ports {ex_clk_27m}] -master_cl
 # clk_ram, so these two are phase-locked and their crossings are real paths, not CDC.
 create_generated_clock -name clk_sys -source [get_pins {clocks_inst/rpll_inst/CLKOUT}] -master_clock clk_ram -divide_by 2 [get_pins {clocks_inst/clkdiv_inst/CLKOUT}]
 
-# #106: clk_sys * 5 = 210.9375 MHz -- the DVI serialiser (OSER10). rpll_hdmi is
-# now fed from clk_sys (not the crystal), so clk_pixel_x5 is a generated clock
-# of clk_sys and the two are synchronous 1:5 -- exactly the relationship the
-# hdl-util serialiser assumes between clk_pixel and clk_pixel_x5. clk_pixel
-# itself is clk_sys (assign in clocks_slow.v), already constrained above.
-create_generated_clock -name clk_pixel_x5 -source [get_pins {clocks_inst/clkdiv_inst/CLKOUT}] -master_clock clk_sys -multiply_by 5 [get_pins {clocks_inst/rpll_hdmi/CLKOUT}]
+# #106 (DUAL-CLOCK): the DVI pixel/serialiser clocks. rpll_hdmi is fed from
+# clk_sys and makes clk_pixel_x5 = clk_sys * 10/3 = 140.625 MHz; clkdiv_pixel
+# then divides that by 5 for clk_pixel = clk_sys * 2/3 = 28.125 MHz. Both are
+# frequency-locked to clk_sys (generated clocks of it) but the scandoubler runs
+# its encoder on them off the clk_sys timing budget -- v1 ran clk_pixel = clk_sys
+# and the encoder on clk_sys blew the CPU->VDC-CE cone (build 2f330c6).
+create_generated_clock -name clk_pixel_x5 -source [get_pins {clocks_inst/clkdiv_inst/CLKOUT}] -master_clock clk_sys -multiply_by 10 -divide_by 3 [get_pins {clocks_inst/rpll_hdmi/CLKOUT}]
+create_generated_clock -name clk_pixel -source [get_pins {clocks_inst/rpll_hdmi/CLKOUT}] -master_clock clk_pixel_x5 -divide_by 5 [get_pins {clocks_inst/clkdiv_pixel/CLKOUT}]
 
-# #106: the video path is now SINGLE-CLOCK. pce_scandoubler's line buffer is
-# written and read on clk_sys (the ping-pong still guarantees the two sides
-# never touch the same line), the tmds_channel encoders run on clk_pixel =
-# clk_sys, and the only crossing left is the serialiser's synchronous clk_sys
-# -> clk_pixel_x5 (5:1, analysed as real paths) plus the async reset release,
-# which vrst_sync1/2 handle. So clk_pixel_x5 joins the clk_sys/clk_ram group;
-# ex_clk_27m carries no logic now (it is only the rpll_inst reference).
+# The clk_sys <-> clk_pixel crossing in pce_scandoubler is a real CDC and is
+# built as one: the line buffer is written on clk_sys and read on clk_pixel with
+# the ping-pong guaranteeing the two sides never touch the same line, and the
+# source line/frame edges cross via 2-FF toggle synchronisers. So group the two
+# pixel clocks async from clk_sys/clk_ram -- analysing paths between them would
+# be noise. clk_pixel <-> clk_pixel_x5 stay synchronous (same group), 1:5, which
+# is what the serialiser needs. ex_clk_27m carries no logic (rpll_inst ref only).
 #
 # -group needs [get_clocks {...}], not a bare brace list -- confirmed against
 # MSXHeroTN's working Z80_goauld.sdc (Windows side, 2026-08-24).
-set_clock_groups -asynchronous -group [get_clocks {clk_sys clk_ram clk_pixel_x5}] -group [get_clocks {ex_clk_27m}]
+set_clock_groups -asynchronous -group [get_clocks {clk_sys clk_ram}] -group [get_clocks {clk_pixel clk_pixel_x5}] -group [get_clocks {ex_clk_27m}]
 
 # #75: the SDRAM DQ read capture. rPLL CLKOUTP (clocks.v, PSDA_SEL "1100") is a
 # 270-deg shifted copy of clk_ram that clocks the embedded SDRAM chip; nothing

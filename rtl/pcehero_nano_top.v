@@ -978,34 +978,37 @@ pce_sdram_ctrl #(
 );
 
 // ---------------------------------------------------------------------------
-// video path -- #106: CONSOLE-TIMED. rtl/pce_scandoubler.v derives the whole
-// output raster from the PC Engine's own VIDEO_CE/HS/VS/HBL/RGB on clk_sys and
-// feeds a BARE DVI encoder (3x tmds_channel + serializer). clk_sys IS the
-// pixel clock now (clk_pixel := clk_sys in clocks_slow.v); hdl-util/hdmi's
-// free-standing 480p timing generator is bypassed entirely -- it ran off the
-// 27 MHz crystal, decoupled from the console, and that was the vertical roll
-// (rung-2 diff 2026-09-08). Displayed frame rate == console frame rate by
-// construction; nothing here is ever reset, so no drift, no genlock. Sim:
-// sim/tb_pce_scandoubler.v. See docs/PORT_PLAN.md #106.
+// video path -- #106: CONSOLE-TIMED, DUAL-CLOCK. rtl/pce_scandoubler.v derives
+// the whole output raster from the PC Engine's own VIDEO_CE/HS/VS/HBL/RGB and
+// feeds a BARE DVI encoder (3x tmds_channel + serializer), bypassing
+// hdl-util/hdmi's free-standing 480p generator -- which ran off the 27 MHz
+// crystal, decoupled from the console, and was the vertical roll (rung-2 diff
+// 2026-09-08). The scandoubler's line-buffer WRITE is on clk_sys; its read +
+// raster + the encoder run on clk_pixel = clk_sys*2/3 = 28.125 MHz -- a
+// separate net, frequency-locked to clk_sys, so no drift, and the encoder is
+// OFF the clk_sys timing budget (v1 put it on clk_sys and blew the CPU->VDC-CE
+// cone, build 2f330c6). Nothing here is ever reset. Sim: tb_pce_scandoubler.v.
+// See docs/PORT_PLAN.md #106.
 wire [9:0]  tmds_internal [2:0];
 wire [23:0] sd_rgb;
 wire        sd_de, sd_hsync, sd_vsync;
 
 pce_scandoubler scandoubler (
-    .clk_sys (clk_sys),
-    .ce      (o_video_ce),
-    .r       (o_video_r),
-    .g       (o_video_g),
-    .b       (o_video_b),
-    .hs      (o_video_hs),
-    .vs      (o_video_vs),
-    .hbl     (o_video_hbl),
-    .vbl     (o_video_vbl),
+    .clk_sys   (clk_sys),
+    .ce        (o_video_ce),
+    .r         (o_video_r),
+    .g         (o_video_g),
+    .b         (o_video_b),
+    .hs        (o_video_hs),
+    .vs        (o_video_vs),
+    .hbl       (o_video_hbl),
+    .vbl       (o_video_vbl),
 
-    .rgb     (sd_rgb),
-    .de      (sd_de),
-    .hsync   (sd_hsync),
-    .vsync   (sd_vsync)
+    .clk_pixel (clk_pixel),
+    .rgb       (sd_rgb),
+    .de        (sd_de),
+    .hsync     (sd_hsync),
+    .vsync     (sd_vsync)
 );
 
 // Bare DVI: mode = video(1) inside the DE window, control(0) in blanking; the
