@@ -127,5 +127,11 @@ set_option -use_sspi_as_gpio 1
 set_option -use_ready_as_gpio 1
 set_option -use_done_as_gpio 1
 set_option -rw_check_on_ram 1
+# #28 retry: max place & route effort, one round before #105 (cut the CPU-ALU ->
+# VDC0 REGS/CE cone) becomes mandatory. -place_option/-route_option top out at
+# 4/2; -timing_driven was implicit via the SDC but made explicit here.
+set_option -timing_driven 1
+set_option -place_option 4
+set_option -route_option 2
 
 run all
