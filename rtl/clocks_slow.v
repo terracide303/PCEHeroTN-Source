@@ -31,8 +31,10 @@
 //
 // clk_ram stays clk_sys x2 (84.375 MHz) so the 2:1 phase lock an upstream developer flagged
 // survives. clk_ram_sdram is still the 270-deg shifted copy for the chip pin;
-// 270 deg of the new 11.852 ns period = 8.889 ns (was 8.681 at 86.4). The HDMI
-// PLL and the CLKDIV /2 are untouched.
+// 270 deg of the new 11.852 ns period = 8.889 ns (was 8.681 at 86.4). The
+// CLKDIV /2 is untouched. **#106: the HDMI PLL is repurposed** -- clk_pixel is
+// now clk_sys and rpll_hdmi makes 5 x clk_sys (210.9375 MHz) for the DVI
+// serialiser; see the "DVI serialiser clock" block below and its @build risk.
 //
 // Instance and internal names (clocks_inst / rpll_inst / clkdiv_inst /
 // rpll_hdmi) are kept identical to clocks.v so pcehero.sdc's get_pins paths
@@ -45,10 +47,10 @@
 module clocks_slow (
     input  wire clkin_27m,
 
-    output wire clk_sys,      // 42.1875 MHz -> pce_top CLK
-    output wire clk_ram,      // 84.375 MHz  -> the SDRAM CONTROLLER's logic
-    output wire clk_pixel,    // 27 MHz      -> HDMI pixel clock
-    output wire clk_pixel_x5, // 135 MHz     -> HDMI serialiser
+    output wire clk_sys,      // 42.1875 MHz  -> pce_top CLK  (also the pixel clock, #106)
+    output wire clk_ram,      // 84.375 MHz   -> the SDRAM CONTROLLER's logic
+    output wire clk_pixel,    // 42.1875 MHz  -> = clk_sys (#106: console-timed video)
+    output wire clk_pixel_x5, // 210.9375 MHz -> DVI serialiser (5 x clk_sys)
 
     // 84.375 MHz, PHASE SHIFTED 270 deg -> the SDRAM CHIP's clock pin.
     //
@@ -110,9 +112,27 @@ defparam rpll_inst.CLKOUTD3_SRC = "CLKOUT";
 defparam rpll_inst.DEVICE = "GW2AR-18C";
 
 // ---------------------------------------------------------------------------
-// HDMI: unchanged from rtl/clocks.v. 720x480p60 wants a 27 MHz pixel clock and
-// 5x that for the TMDS serialiser. The pixel clock is the crystal itself.
-assign clk_pixel = clkin_27m;
+// DVI serialiser clock  (#106: console-timed video).
+//
+// clk_pixel is now clk_sys itself -- the scandoubler (rtl/pce_scandoubler.v)
+// generates the whole output raster on clk_sys, so the pixel clock and the
+// console are the same clock and cannot drift. The serialiser then needs 5x
+// that for the 10:1 OSER10.
+//
+//   clk_sys 42.1875 MHz  x 5 / 1  = 210.9375 MHz
+//   IDIV_SEL=0 (/1), FBDIV_SEL=4 (x5), ODIV_SEL=4
+//   PFD = 42.1875 MHz  (>= 3 MHz, in range)
+//   VCO = 210.9375 x 4 = 843.75 MHz  (400-1200, in range)
+//
+// **@build RISK.** This rPLL is fed from clk_sys, which is a CLKDIV of clk_ram
+// (rpll_inst) -- a PLL cascaded off a divided PLL output, not the crystal.
+// Gowin allows it but it adds jitter, and OSER10 now runs at ~211 MHz vs the
+// 135 the board is proven at. If it will not lock / close / drive a TV:
+// fall back to keeping hdl-util/hdmi with clk_pixel from the core PLL at a
+// whole-pixel-clock ratio + one power-on resync (the "Option B" in
+// docs/PORT_PLAN.md #106), or clk_pixel = clk_sys/2 (needs OLINE halved in
+// pce_scandoubler and a ~21 MHz pixel clock, low for some sinks).
+assign clk_pixel = clk_sys;
 
 rPLL rpll_hdmi (
     .CLKOUT   (clk_pixel_x5),
@@ -122,7 +142,7 @@ rPLL rpll_hdmi (
     .CLKOUTD3 (),
     .RESET    (gnd),
     .RESET_P  (gnd),
-    .CLKIN    (clkin_27m),
+    .CLKIN    (clk_sys),
     .CLKFB    (gnd),
     .FBDSEL   ({gnd,gnd,gnd,gnd,gnd,gnd}),
     .IDSEL    ({gnd,gnd,gnd,gnd,gnd,gnd}),
@@ -132,11 +152,11 @@ rPLL rpll_hdmi (
     .FDLY     ({vcc,vcc,vcc,vcc})
 );
 
-defparam rpll_hdmi.FCLKIN = "27";
+defparam rpll_hdmi.FCLKIN = "42.1875";
 defparam rpll_hdmi.DYN_IDIV_SEL = "false";
 defparam rpll_hdmi.IDIV_SEL = 0;            // divide by 1
 defparam rpll_hdmi.DYN_FBDIV_SEL = "false";
-defparam rpll_hdmi.FBDIV_SEL = 4;           // multiply by 5 -> 135 MHz
+defparam rpll_hdmi.FBDIV_SEL = 4;           // multiply by 5 -> 210.9375 MHz
 defparam rpll_hdmi.DYN_ODIV_SEL = "false";
 defparam rpll_hdmi.ODIV_SEL = 4;
 defparam rpll_hdmi.PSDA_SEL = "0000";

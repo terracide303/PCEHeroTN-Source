@@ -32,18 +32,24 @@ create_generated_clock -name clk_ram -source [get_ports {ex_clk_27m}] -master_cl
 # clk_ram, so these two are phase-locked and their crossings are real paths, not CDC.
 create_generated_clock -name clk_sys -source [get_pins {clocks_inst/rpll_inst/CLKOUT}] -master_clock clk_ram -divide_by 2 [get_pins {clocks_inst/clkdiv_inst/CLKOUT}]
 
-# 27 MHz * 5 = 135 MHz -- the HDMI serialiser
-create_generated_clock -name clk_pixel_x5 -source [get_ports {ex_clk_27m}] -master_clock ex_clk_27m -multiply_by 5 [get_pins {clocks_inst/rpll_hdmi/CLKOUT}]
+# #106: clk_sys * 5 = 210.9375 MHz -- the DVI serialiser (OSER10). rpll_hdmi is
+# now fed from clk_sys (not the crystal), so clk_pixel_x5 is a generated clock
+# of clk_sys and the two are synchronous 1:5 -- exactly the relationship the
+# hdl-util serialiser assumes between clk_pixel and clk_pixel_x5. clk_pixel
+# itself is clk_sys (assign in clocks_slow.v), already constrained above.
+create_generated_clock -name clk_pixel_x5 -source [get_pins {clocks_inst/clkdiv_inst/CLKOUT}] -master_clock clk_sys -multiply_by 5 [get_pins {clocks_inst/rpll_hdmi/CLKOUT}]
 
-# The video path IS a genuine clock-domain crossing and is built as one: the
-# line buffer in pce_video.v is written on clk_sys and read on clk_pixel
-# (= ex_clk_27m), with the ping-pong guaranteeing the two sides never touch
-# the same line. 43.2 and 27 have no useful phase relationship, so analysing
-# paths between them would produce noise, not information.
+# #106: the video path is now SINGLE-CLOCK. pce_scandoubler's line buffer is
+# written and read on clk_sys (the ping-pong still guarantees the two sides
+# never touch the same line), the tmds_channel encoders run on clk_pixel =
+# clk_sys, and the only crossing left is the serialiser's synchronous clk_sys
+# -> clk_pixel_x5 (5:1, analysed as real paths) plus the async reset release,
+# which vrst_sync1/2 handle. So clk_pixel_x5 joins the clk_sys/clk_ram group;
+# ex_clk_27m carries no logic now (it is only the rpll_inst reference).
 #
 # -group needs [get_clocks {...}], not a bare brace list -- confirmed against
 # MSXHeroTN's working Z80_goauld.sdc (Windows side, 2026-08-24).
-set_clock_groups -asynchronous -group [get_clocks {clk_sys clk_ram}] -group [get_clocks {ex_clk_27m clk_pixel_x5}]
+set_clock_groups -asynchronous -group [get_clocks {clk_sys clk_ram clk_pixel_x5}] -group [get_clocks {ex_clk_27m}]
 
 # #75: the SDRAM DQ read capture. rPLL CLKOUTP (clocks.v, PSDA_SEL "1100") is a
 # 270-deg shifted copy of clk_ram that clocks the embedded SDRAM chip; nothing

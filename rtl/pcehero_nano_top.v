@@ -48,8 +48,8 @@
 //
 // pcehero_rom_top.v - phase 1.4: a real HuCard, from flash into SDRAM.
 //
-// The extram core, with its VDC output routed through rtl/pce_video.v into the
-// HDMI path that phase 1.1 proved on hardware.
+// The extram core, with its VDC output routed through rtl/pce_scandoubler.v
+// (#106: console-timed) into a bare DVI encoder.
 //
 // **VRAM is now real.** It lives in SDRAM, reached through rtl/memory_ctrl.v
 // -- MSXHeroTN's controller, proven on this board, with its VRAM port widened
@@ -615,7 +615,7 @@ pce_top #(.USE_INTERNAL_RAM(WRAM_SDRAM ? 0 : 1)) pce (
 //
 // **BUDGET IS THE RISK.** 32K x 16 = 512 Kbit needs 32 of the GW2AR-18C's 46
 // blocks, plus ~8 for the PSG volume table, 1 for the palette and ~2 for
-// pce_video's line buffers: about 43 of 46. If synthesis will not fit it, set
+// pce_scandoubler's line buffers: about 43 of 46. If synthesis will not fit it, set
 // VRAM_BRAM to 0 and everything reverts to the SDRAM path unchanged.
 // **0 again: work RAM needs the blocks more than VRAM does.**
 //
@@ -978,72 +978,74 @@ pce_sdram_ctrl #(
 );
 
 // ---------------------------------------------------------------------------
-// video path
-wire [9:0]  cx, cy;
-wire [9:0]  frame_width, frame_height, screen_width, screen_height;
+// video path -- #106: CONSOLE-TIMED. rtl/pce_scandoubler.v derives the whole
+// output raster from the PC Engine's own VIDEO_CE/HS/VS/HBL/RGB on clk_sys and
+// feeds a BARE DVI encoder (3x tmds_channel + serializer). clk_sys IS the
+// pixel clock now (clk_pixel := clk_sys in clocks_slow.v); hdl-util/hdmi's
+// free-standing 480p timing generator is bypassed entirely -- it ran off the
+// 27 MHz crystal, decoupled from the console, and that was the vertical roll
+// (rung-2 diff 2026-09-08). Displayed frame rate == console frame rate by
+// construction; nothing here is ever reset, so no drift, no genlock. Sim:
+// sim/tb_pce_scandoubler.v. See docs/PORT_PLAN.md #106.
 wire [9:0]  tmds_internal [2:0];
-wire [23:0] rgb;
-wire        hdmi_resync;
+wire [23:0] sd_rgb;
+wire        sd_de, sd_hsync, sd_vsync;
 
-// #106: the raster rolls vertically on route B -- the HDMI generator free-runs
-// at 59.94 Hz against the PCE's ~58.9 Hz (clk_sys 42.1875). pce_video's resync
-// path was rebuilt (toggle CDC + RESYNC_GUARD drift band) but RESYNC-by-reset
-// is a dead end while the clocks are this far apart: route B drifts ~9 HDMI
-// lines/frame, so the guard forces a generator reset every ~3 frames and the
-// sink never gets enough clean frames to lock -> NO SIGNAL on hardware (builds
-// 0x8CB7 and 0xB31C, both). Held at RESYNC=0 (rolling but a picture) until #105
-// wins the real clock back -- then the drift is <1 line/frame and RESYNC=1 is
-// safe -- or #106 switches to line-repeat/drop drift absorption that never
-// resets the HDMI core. The rebuilt path stays in rtl/pce_video.v, inert at
-// RESYNC=0. See docs/PORT_PLAN.md #106.
-pce_video video (
-    .clk_sys     (clk_sys),
-    .video_ce    (o_video_ce),
-    .video_r     (o_video_r),
-    .video_g     (o_video_g),
-    .video_b     (o_video_b),
-    .video_hbl   (o_video_hbl),
-    .video_vbl   (o_video_vbl),
+pce_scandoubler scandoubler (
+    .clk_sys (clk_sys),
+    .ce      (o_video_ce),
+    .r       (o_video_r),
+    .g       (o_video_g),
+    .b       (o_video_b),
+    .hs      (o_video_hs),
+    .vs      (o_video_vs),
+    .hbl     (o_video_hbl),
+    .vbl     (o_video_vbl),
 
-    .clk_pixel   (clk_pixel),
-    .cx          (cx),
-    .cy          (cy),
-    .frame_height(frame_height),   // #106: cy wrap point for the resync guard
-    .rgb         (rgb),
-    .hdmi_resync (hdmi_resync)
+    .rgb     (sd_rgb),
+    .de      (sd_de),
+    .hsync   (sd_hsync),
+    .vsync   (sd_vsync)
 );
 
-// Power-on reset for the display side, plus the per-frame resync pulse that
-// keeps the HDMI timing generator aligned to the PC Engine's.
-// Same reasoning as rst_cnt above: not gated on pll_locked, because clk_pixel
-// is the crystal and clk_pixel_x5 comes from the HDMI PLL, so a glitching lock
-// output can only cause spurious resets, never prevent a real one.
+// Bare DVI: mode = video(1) inside the DE window, control(0) in blanking; the
+// {vsync,hsync} control token rides channel 0, exactly hdmi.sv's DVI branch.
+// tmds_internal[0]=Blue(+sync) [1]=Green [2]=Red; sd_rgb = {R[23:16],G[15:8],B[7:0]}.
+wire [2:0] tmds_mode = sd_de ? 3'd1 : 3'd0;
+
+tmds_channel #(.CN(0)) tmds0 (
+    .clk_pixel(clk_pixel), .video_data(sd_rgb[7:0]),
+    .data_island_data(4'd0), .control_data({sd_vsync, sd_hsync}),
+    .mode(tmds_mode), .tmds(tmds_internal[0])
+);
+tmds_channel #(.CN(1)) tmds1 (
+    .clk_pixel(clk_pixel), .video_data(sd_rgb[15:8]),
+    .data_island_data(4'd0), .control_data(2'b00),
+    .mode(tmds_mode), .tmds(tmds_internal[1])
+);
+tmds_channel #(.CN(2)) tmds2 (
+    .clk_pixel(clk_pixel), .video_data(sd_rgb[23:16]),
+    .data_island_data(4'd0), .control_data(2'b00),
+    .mode(tmds_mode), .tmds(tmds_internal[2])
+);
+
+// Power-on reset for the serialiser only. tmds_channel has no reset port and
+// needs none. Not gated on pll_locked -- clk_pixel is derived from the core
+// PLL now, and a glitching lock output can only cause a spurious reset, never
+// prevent a real one.
 reg [7:0] vrst_cnt = 0;
 always @(posedge clk_pixel) begin
     if (!vrst_cnt[7]) vrst_cnt <= vrst_cnt + 1'b1;
 end
-wire hdmi_reset = ~vrst_cnt[7] | hdmi_resync;
 
-// RESET SYNCHRONISER for the serialiser. **This is the recovery violation the
-// timing report has been naming all along:**
-//
-//     vrst_cnt_7 -> serialiser recovery
-//
-// `vrst_cnt` is clocked by clk_pixel (27 MHz); the serialiser's reset is used
-// in the clk_pixel_x5 domain (135 MHz). Feeding it across directly means the
-// release edge lands wherever it lands relative to the fast clock -- so the
-// flop can go metastable, and **different flops can leave reset in different
-// cycles.**
-//
-// That is precisely the mechanism behind what the board does: the same
-// bitstream, repowered, behaves differently each time -- including the ROM
-// cache returning a correct byte on one boot and a corrupt one on the next.
-//
-// Two flops in the destination domain fix it. The assert edge is still
-// immediate; only the RELEASE is synchronised, which is the edge recovery
-// timing is about.
-//
-// Marked so the tool does not merge or retime them.
+// RESET SYNCHRONISER for the serialiser -- the recovery violation the timing
+// report kept naming. vrst_cnt is clocked by clk_pixel; the serialiser's reset
+// is used in the clk_pixel_x5 domain. Feeding it across directly lets the
+// release edge land anywhere relative to the fast clock -- the flop can go
+// metastable and different flops can leave reset in different cycles, which is
+// how the same bitstream behaved differently each power-up. Two flops in the
+// destination domain fix it: the assert edge stays immediate, only the RELEASE
+// is synchronised. Marked so the tool does not merge or retime them.
 (* syn_preserve = 1 *) reg vrst_sync1 = 1'b0;
 (* syn_preserve = 1 *) reg vrst_sync2 = 1'b0;
 always @(posedge clk_pixel_x5) begin
@@ -1051,36 +1053,6 @@ always @(posedge clk_pixel_x5) begin
     vrst_sync2 <= vrst_sync1;
 end
 wire ser_reset = ~vrst_sync2;
-
-wire [15:0] audio_sample_word [1:0];
-assign audio_sample_word[0] = 16'd0;
-assign audio_sample_word[1] = 16'd0;
-
-hdmi #(
-    .VIDEO_ID_CODE (2),
-    .DVI_OUTPUT    (1),
-    .VIDEO_REFRESH_RATE (59.94),
-    .IT_CONTENT    (1),
-    .AUDIO_RATE    (48000),
-    .AUDIO_BIT_WIDTH (16),
-    .START_X       (0),
-    .START_Y       (0)
-) hdmi_inst (
-    .clk_pixel_x5      (clk_pixel_x5),
-    .clk_pixel         (clk_pixel),
-    .clk_audio         (1'b0),
-    .reset             (hdmi_reset),
-    .rgb               (rgb),
-    .audio_sample_word (audio_sample_word),
-    .aspect_16_9       (1'b0),
-    .cx                (cx),
-    .cy                (cy),
-    .frame_width       (frame_width),
-    .frame_height      (frame_height),
-    .screen_width      (screen_width),
-    .screen_height     (screen_height),
-    .tmds_internal     (tmds_internal)
-);
 
 wire [2:0] tmds;
 serializer #(.NUM_CHANNELS(3), .VIDEO_RATE(0)) serializer_inst (
@@ -1117,29 +1089,9 @@ ELVDS_OBUF tmds_bufds [3:0] (
 // So the two that should be seen blinking are the two FURTHEST from USB-C.
 // led[1] is the meaningful one: led[0] only says the display is running,
 // led[1] says the PC Engine is.
-reg hdmi_tick = 0, vs_d = 0;
-wire vsync = (cy == 10'd0) && (cx == 10'd0);
-always @(posedge clk_pixel) begin
-    vs_d <= vsync;
-    if (vsync && !vs_d) hdmi_tick <= ~hdmi_tick;
-end
-
-reg src_tick = 0, svbl_d = 0;
-always @(posedge clk_sys) begin
-    if (o_video_vbl && !svbl_d) src_tick <= ~src_tick;
-end
-
-// The resync is disabled (see pce_video.v's RESYNC parameter -- enabling it
-// held the HDMI generator in reset and blanked the screen). So this LED now
-// reports something useful instead: the source frame rate, divided by 16 so a
-// 60 Hz source blinks at a countable ~4 Hz. If it is much faster or slower
-// than the HDMI tick, the VDC is not running at 60 Hz -- which is exactly why
-// the resync could not be used.
-reg [3:0] src_div = 0;
-always @(posedge clk_sys) begin
-    svbl_d <= o_video_vbl;
-    if (o_video_vbl && !svbl_d) src_div <= src_div + 1'b1;
-end
+// (Removed with #106: the hdmi_tick / src_tick / src_div LED-rate diagnostic.
+// It read hdl-util/hdmi's cx/cy counter, which no longer exists -- the
+// scandoubler's raster is console-timed. The LEDs it fed are all forced OFF.)
 
 // ---------------------------------------------------------------------------
 // Sticky progress, and a reload counter.
