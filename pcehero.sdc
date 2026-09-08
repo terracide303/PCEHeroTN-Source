@@ -51,7 +51,7 @@ create_generated_clock -name clk_pixel -source [get_pins {clocks_inst/rpll_hdmi/
 #
 # -group needs [get_clocks {...}], not a bare brace list -- confirmed against
 # MSXHeroTN's working Z80_goauld.sdc (Windows side, 2026-08-24).
-set_clock_groups -asynchronous -group [get_clocks {clk_sys clk_ram}] -group [get_clocks {clk_pixel clk_pixel_x5}] -group [get_clocks {ex_clk_27m}]
+set_clock_groups -asynchronous -group [get_clocks {clk_sys clk_ram}] -group [get_clocks {clk_pixel clk_pixel_x5}] -group [get_clocks {ex_clk_27m}] -group [get_clocks {clk_audio}]
 
 # #75: the SDRAM DQ read capture. rPLL CLKOUTP (clocks.v, PSDA_SEL "1100") is a
 # 270-deg shifted copy of clk_ram that clocks the embedded SDRAM chip; nothing
@@ -69,3 +69,21 @@ set_clock_groups -asynchronous -group [get_clocks {clk_sys clk_ram}] -group [get
 create_generated_clock -name clk_ram_sdram -source [get_pins {clocks_inst/rpll_inst/CLKOUT}] -master_clock clk_ram -edges {1 2 3} -edge_shift {8.889 8.889 8.889} [get_pins {clocks_inst/rpll_inst/CLKOUTP}]
 set_input_delay -clock clk_ram_sdram -max 5.4 [get_ports {IO_sdram_dq[*]}]
 set_input_delay -clock clk_ram_sdram -min 2.5 [get_ports {IO_sdram_dq[*]}]
+
+# #34: clk_audio is a clk_pixel-synchronous phase-accumulator MSB
+# (pcehero_nano_top.v, a fractional divide averaging ~48 kHz, deliberately
+# NOT a fixed integer ratio -- an integer divide drifts and drops samples,
+# see the RTL comment there), but source/hdmi/packet_picker.sv clocks its own
+# registers directly from it (`always_ff @(posedge clk_audio)`). Undeclared,
+# Gowin could not see it as a clock at all (WARN TA1132: "determined to be a
+# clock but was not created") and instead timed the crossing into it as
+# same-cycle logic, producing large Setup/Hold violations on what is actually
+# a properly-synchronized (2-FF toggle + mux) crossing into
+# audio_sample_word_buffer -- the exact same class of gap this file's header
+# was written to prevent for clk_sys/clk_ram, just for a second, later clock.
+# Declared as its own clock (not "generated" off clk_pixel -- the accumulator's
+# period is not a fixed ratio, so a generated-clock divide would misstate it)
+# at its nominal 48 kHz average, and grouped async with clk_pixel: the RTL's
+# own synchronizer is what makes this crossing safe, not a phase relationship,
+# same reasoning as clk_pixel's own group being async from clk_sys/clk_ram.
+create_clock -name clk_audio -period 20833.333 [get_nets {clk_audio}]

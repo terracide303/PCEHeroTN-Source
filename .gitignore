@@ -4,6 +4,7 @@ source/**/*.bak
 impl/
 *.fs
 !compiled/*.fs
+!compiled/known_good/*.fs
 
 # GHDL simulation (sim/pce_tb.vhd) -- build artefacts and ROM images, never sources
 sim/work/
