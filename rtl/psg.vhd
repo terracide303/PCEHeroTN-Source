@@ -132,6 +132,12 @@ signal RACC		: std_logic_vector(23 downto 0);
 signal VT_ADDR	: std_logic_vector(11 downto 0);
 signal VT_DATA	: std_logic_vector(23 downto 0);
 
+-- #33: the 4096x24 product ROM is replaced by a 128-entry attenuation table
+-- ("scale") and one signed multiply -- see the mixing section below.
+signal SC_DATA	: std_logic_vector(23 downto 0);   -- scale[atten], dprom registered q
+signal SC_SAMP_D	: std_logic_vector(4 downto 0);  -- channel sample, aligned to SC_DATA
+signal SC_SOFF	: signed(6 downto 0);              -- 2*sample - 31   (range -31 .. +31)
+
 type mix_t is ( MIX_WAIT, MIX_NEXT, MIX_LREAD, MIX_LNEXT, MIX_RREAD, MIX_RNEXT, MIX_END );
 signal MIX		: mix_t;
 signal MIX_CNT	: std_logic_vector(2 downto 0);
@@ -350,40 +356,47 @@ begin
 end process;
 
 -- Channels mixing
--- Was `entity work.dpram generic map (12,24,...)`. Changed for PCEHeroTN:
--- 24 bits is wider than a Gowin BSRAM port in true-dual-port mode, so that
--- instance would not infer as block RAM and was built from 98304 LUT4s --
--- about 4.7x the whole chip. See rtl/dprom.vhd and docs/BUILD_NOTES.md.
 --
--- Nothing is lost: this instance only ever wired address_a and q_a. It is a
--- ROM, and dprom is a ROM.
--- **STUBBED FOR NOW. ~8 BLOCK RAMs RECLAIMED.**
+-- **#33: the 4096x24 product ROM (sample x attenuation, precomputed) is gone.**
+-- It was ~8 of the GW2AR-18's 46 block RAMs and the design has none to spare
+-- (VRAM-in-BRAM + work RAM take it to 46/46). The stub that replaced it in
+-- 2026-08 fed VT_DATA a constant zero, so every channel mixed to silence.
 --
--- 4096 x 24 bits is about 8 of the GW2AR-18's 46 blocks, and audio is not
--- wired to the HDMI path yet -- the PSG's output goes nowhere. Those blocks
--- buy VRAM a home in block RAM instead, at the VDC's native fixed latency,
--- which deletes the whole VDP-through-SDRAM problem rather than debugging it.
+-- The full table is separable: voltab[g][a] = (2g - 31) * scale[a], where
+-- scale[a] is the g=16 row (2*16 - 31 = 1) -- the same split MiST's own
+-- source/mist/HUC6280/psg_mixer.vhd uses. So:
 --
--- Arithmetic: 46 (VRAM in BRAM) + 4 (work RAM) - 8 (this) = 42 of 46.
+--     scale[a] = INIT_VOLTAB(2048 + a)                         (rtl/dprom.vhd)
+--     VT_DATA  = (2*sample - 31) * scale[atten]   in 24-bit two's complement
 --
--- **RESTORE THIS BEFORE WIRING SOUND.** The real table is still generated and
--- present -- rtl/init_pkg.vhd, INIT_VOLTAB, from HUC6280/voltab.mif via
--- tools/mif2hex.py and tools/hex2vhdl.py. Putting it back is deleting this
--- block and restoring the dprom instance below it.
+-- sim/tb_psg_voltab.vhd checks this over all 4096 (sample, atten): the
+-- reconstruction is within 30 LSB of the original table (that 30 is the
+-- original's own rounding of scale[a] in row 16 -- 2e-5 of full scale), and
+-- forcing VT_ADDR through the real module reproduces (2*sample-31)*scale[atten]
+-- bit-exact. Cost: one 128x24 ROM (rtl/dprom.vhd, "HUC6280/scale") + one
+-- signed multiply, versus ~8 block RAMs for the full product table.
 --
--- Registered, not combinational: dprom's q is clocked, and the mixer
--- downstream expects one cycle of latency. A combinational stub would change
--- the pipeline timing as well as the data.
---
---     VT : entity work.dprom generic map (12,24,"HUC6280/voltab.mif")
---     port map ( clock => CLK, address => VT_ADDR, q => VT_DATA );
---
+-- Latency matches the old dprom exactly, so the mixer FSM below is UNCHANGED:
+-- SC_DATA (dprom q) and SC_SAMP_D are registered one cycle after VT_ADDR is
+-- presented -- the single register the old table had -- and the multiply is
+-- combinational, so VT_DATA is valid in MIX_LNEXT / MIX_RNEXT exactly where
+-- the old q landed. If a build finds the multiply -> VT_DATA -> LACC-add path
+-- too slow, the fallback is to register the product and add one MIX wait
+-- state, not to shorten this.
+
+VT : entity work.dprom
+	generic map ( addr_width => 7, data_width => 24, mem_init_file => "HUC6280/scale" )
+	port map ( clock => CLK, address => VT_ADDR(6 downto 0), q => SC_DATA );
+
 process( CLK )
 begin
 	if rising_edge( CLK ) then
-		VT_DATA <= (others => '0');
+		SC_SAMP_D <= VT_ADDR(11 downto 7);                 -- align the sample with SC_DATA
 	end if;
 end process;
+
+SC_SOFF <= signed('0' & SC_SAMP_D & '0') - 31;            -- 2*sample - 31
+VT_DATA <= std_logic_vector(resize(SC_SOFF * signed('0' & SC_DATA), 24));
 
 process( CLK )
 begin

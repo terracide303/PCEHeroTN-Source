@@ -65,6 +65,16 @@ architecture rtl of dprom is
                     r(i) := INIT_VOLTAB(i)(data_width-1 downto 0);
                 end if;
             end loop;
+        elsif mem_init_file = "HUC6280/scale" then
+            -- #33: the PSG attenuation ("scale") table -- the g=16 row of the
+            -- full 4096x24 product table (voltab[16][a], where 2*16-31 = 1).
+            -- psg.vhd multiplies it by (2*sample-31). ~128 words, one block or
+            -- a LUT ROM, versus ~8 blocks for the full product table.
+            for i in 0 to r'high loop
+                if (2048 + i) <= INIT_VOLTAB'high then
+                    r(i) := INIT_VOLTAB(2048 + i)(data_width-1 downto 0);
+                end if;
+            end loop;
         elsif mem_init_file = "huc6260_palette_init.mif" then
             for i in INIT_PALETTE'range loop
                 if i <= r'high then
