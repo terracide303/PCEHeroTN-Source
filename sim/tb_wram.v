@@ -168,6 +168,32 @@ module tb_wram;
     integer wr_done  = 0;
     integer wd = 0;
 
+    // ---- #111 instrumentation: how many clk_sys does each CPU memory cycle
+    //      actually take, by kind? The modelled HuC6280 cycle is CYC+1 = 6
+    //      clk_sys with WAIT_N high the whole time (that is what an on-chip
+    //      zero-page/stack access costs on real hardware). Anything above 6 is
+    //      the SDRAM round trip the CPU is frozen for -- the penalty #111 asks
+    //      about. ROM fetches here are cache hits (0 penalty) and are the
+    //      control. Additive only; touches no PASS/FAIL logic.
+    integer op_clks   = 0;
+    integer wr_sum = 0, wr_n = 0, wr_max = 0;
+    integer rd_sum = 0, rd_n = 0, rd_max = 0;
+    integer rm_sum = 0, rm_n = 0, rm_max = 0;   // ROM-fetch control
+
+    task dump111;
+        begin
+            $display("#111  cycle clk_sys by kind (ideal on-chip = 6):");
+            if (wr_n) $display("#111    work-RAM WRITE : n=%0d  avg=%0d.%02d  max=%0d  penalty avg=%0d.%02d clk_sys/access",
+                               wr_n, wr_sum/wr_n, (wr_sum*100/wr_n)%100, wr_max,
+                               (wr_sum-6*wr_n)/wr_n, ((wr_sum-6*wr_n)*100/wr_n)%100);
+            if (rd_n) $display("#111    work-RAM READ  : n=%0d  avg=%0d.%02d  max=%0d  penalty avg=%0d.%02d clk_sys/access",
+                               rd_n, rd_sum/rd_n, (rd_sum*100/rd_n)%100, rd_max,
+                               (rd_sum-6*rd_n)/rd_n, ((rd_sum-6*rd_n)*100/rd_n)%100);
+            if (rm_n) $display("#111    ROM fetch (hit): n=%0d  avg=%0d.%02d  max=%0d  (control -- 0 penalty expected)",
+                               rm_n, rm_sum/rm_n, (rm_sum*100/rm_n)%100, rm_max);
+        end
+    endtask
+
     // ---- W_REL / jam watchdogs (the #103 mechanism, named) -----------
     localparam [2:0] W_IDLE = 3'd0, W_REL = 3'd3;
     integer wrel_stuck = 0;      // consecutive clk_sys with DUT st == W_REL
@@ -198,6 +224,7 @@ module tb_wram;
                 $display("PASS  work-RAM read-after-write coherent at real CPU cadence; ROM fetch unaffected; no W_REL jam");
             else
                 $display("FAIL  see lines above%s", failed ? " (jam watchdog)" : "");
+            dump111;
             $finish;
         end
     end
@@ -378,12 +405,24 @@ module tb_wram;
             mc_cnt <= 0;
         end else if (!done) begin
             if (wram_rdy == 1'b0) cur_saw_rdy_low <= 1'b1;
+            op_clks = op_clks + 1;                 // #111: clk_sys spent on this cycle
             if (mc_cnt == CYC) begin
                 if (wait_n) begin
                     // this cycle completes: CPU latches data and advances
                     cpu_ce <= 1'b1;
                     mc_cnt <= 0;
                     stall_len <= 0;
+                    // #111: bucket the just-finished cycle's duration
+                    case (cur_kind)
+                    K_WWR: begin wr_sum = wr_sum + op_clks; wr_n = wr_n + 1;
+                                 if (op_clks > wr_max) wr_max = op_clks; end
+                    K_WRD: begin rd_sum = rd_sum + op_clks; rd_n = rd_n + 1;
+                                 if (op_clks > rd_max) rd_max = op_clks; end
+                    K_ROM: begin rm_sum = rm_sum + op_clks; rm_n = rm_n + 1;
+                                 if (op_clks > rm_max) rm_max = op_clks; end
+                    default: ;
+                    endcase
+                    op_clks = 0;
                     check_completed;
                     if (op_ptr + 1 >= n_ops) begin
                         done <= 1'b1;
@@ -446,6 +485,7 @@ module tb_wram;
             $display("PASS  work-RAM read-after-write coherent at real CPU cadence; ROM fetch unaffected; no W_REL jam");
         else
             $display("FAIL  see lines above%s", (!done) ? " (stream did not finish)" : "");
+        dump111;
         $finish;
     end
 endmodule
