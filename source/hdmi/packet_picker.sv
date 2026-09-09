@@ -26,9 +26,15 @@ module packet_picker
 );
 
 // Connect the current packet type's data to the output.
-logic [7:0] packet_type = 8'd0;
-logic [23:0] headers [255:0];
-logic [55:0] subs [255:0] [3:0];
+// PCEHeroTN #34 (2026-09-09): GowinSynthesis proves packet_type in {0,1} and
+// prunes the packet_type 2/130/131/132 branches -> audio_sample_packet + the 3
+// InfoFrame builders swept (NL0002), builds 52 + 53.  Not the input drivers
+// (build 53 refuted that) -- the same class of over-optimisation Harbaum's fork
+// suppresses with `/* synthesis syn_sharing=off */` for Lattice.  syn_preserve
+// on these arrays + syn_noprune on the four instances below is the Gowin form.
+(* syn_preserve = 1 *) logic [7:0] packet_type = 8'd0;
+(* syn_preserve = 1 *) logic [23:0] headers [255:0];
+(* syn_preserve = 1 *) logic [55:0] subs [255:0] [3:0];
 assign header = headers[packet_type];
 assign sub[0] = subs[packet_type][0];
 assign sub[1] = subs[packet_type][1];
@@ -129,19 +135,22 @@ begin
             frame_counter = frame_counter - 8'd192;
     end
 end
-audio_sample_packet #(.SAMPLING_FREQUENCY(SAMPLING_FREQUENCY), .WORD_LENGTH({{WORD_LENGTH[0], WORD_LENGTH[1], WORD_LENGTH[2]}, WORD_LENGTH_LIMIT})) audio_sample_packet (.frame_counter(frame_counter), .valid_bit('{2'b00, 2'b00, 2'b00, 2'b00}), .user_data_bit('{2'b00, 2'b00, 2'b00, 2'b00}), .audio_sample_word(audio_sample_word_packet), .audio_sample_word_present(audio_sample_word_present_packet), .header(headers[2]), .sub(subs[2]));
+// PCEHeroTN #34: (* syn_noprune *) on these four -- GowinSynthesis was pruning
+// them as feeding a packet_type value it proved unreachable (see the array
+// decls above).
+(* syn_noprune = 1 *) audio_sample_packet #(.SAMPLING_FREQUENCY(SAMPLING_FREQUENCY), .WORD_LENGTH({{WORD_LENGTH[0], WORD_LENGTH[1], WORD_LENGTH[2]}, WORD_LENGTH_LIMIT})) audio_sample_packet (.frame_counter(frame_counter), .valid_bit('{2'b00, 2'b00, 2'b00, 2'b00}), .user_data_bit('{2'b00, 2'b00, 2'b00, 2'b00}), .audio_sample_word(audio_sample_word_packet), .audio_sample_word_present(audio_sample_word_present_packet), .header(headers[2]), .sub(subs[2]));
 
 
-auxiliary_video_information_info_frame #(
+(* syn_noprune = 1 *) auxiliary_video_information_info_frame #(
     .VIDEO_ID_CODE(7'(VIDEO_ID_CODE)),
     .IT_CONTENT(IT_CONTENT)
 ) auxiliary_video_information_info_frame(.aspect_16_9(aspect_16_9), .header(headers[130]), .sub(subs[130]));
 
 
-source_product_description_info_frame #(.VENDOR_NAME(VENDOR_NAME), .PRODUCT_DESCRIPTION(PRODUCT_DESCRIPTION), .SOURCE_DEVICE_INFORMATION(SOURCE_DEVICE_INFORMATION)) source_product_description_info_frame(.header(headers[131]), .sub(subs[131]));
+(* syn_noprune = 1 *) source_product_description_info_frame #(.VENDOR_NAME(VENDOR_NAME), .PRODUCT_DESCRIPTION(PRODUCT_DESCRIPTION), .SOURCE_DEVICE_INFORMATION(SOURCE_DEVICE_INFORMATION)) source_product_description_info_frame(.header(headers[131]), .sub(subs[131]));
 
 
-audio_info_frame audio_info_frame(.header(headers[132]), .sub(subs[132]));
+(* syn_noprune = 1 *) audio_info_frame audio_info_frame(.header(headers[132]), .sub(subs[132]));
 
 
 // "A Source shall always transmit... [an InfoFrame] at least once per two Video Fields"

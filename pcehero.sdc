@@ -52,12 +52,14 @@ create_generated_clock -name clk_pixel -source [get_pins {clocks_inst/rpll_hdmi/
 # -group needs [get_clocks {...}], not a bare brace list -- confirmed against
 # MSXHeroTN's working Z80_goauld.sdc (Windows side, 2026-08-24).
 #
-# #34 (2026-09-09): clk_audio is NO LONGER declared as a clock -- see the
-# set_false_path near the end of this file and the rationale there.  It is a
-# clk_pixel-synchronous phase-accumulator MSB; the one crossing that matters is
-# false-pathed, exactly as NanoMig's nanomig.sdc does it on the same
-# packet_picker.  So it is not in this group list either.
-set_clock_groups -asynchronous -group [get_clocks {clk_sys clk_ram}] -group [get_clocks {clk_pixel clk_pixel_x5}] -group [get_clocks {ex_clk_27m}]
+# #34: the `clk_audio` group and the `create_clock -name clk_audio` below.
+# 2026-09-09: build 53 tried NanoMig's "not a clock + one false_path" treatment
+# (SDC change #3) -- it REGRESSED: STA auto-inferred clk_audio at a default
+# 100 MHz and threw 15 Setup + 11 Hold clk_audio<->clk_pixel violations that
+# build 52's `create_clock` had ZERO of.  NanoMig's Lattice tool tolerates that;
+# GowinSynthesis' STA does not.  Reverted to build 52's treatment (a declared
+# 48 kHz clock, grouped async) -- proven, 0 clk_audio violations.
+set_clock_groups -asynchronous -group [get_clocks {clk_sys clk_ram}] -group [get_clocks {clk_pixel clk_pixel_x5}] -group [get_clocks {ex_clk_27m}] -group [get_clocks {clk_audio}]
 
 # #75: the SDRAM DQ read capture. rPLL CLKOUTP (clocks.v, PSDA_SEL "1100") is a
 # 270-deg shifted copy of clk_ram that clocks the embedded SDRAM chip; nothing
@@ -76,20 +78,21 @@ create_generated_clock -name clk_ram_sdram -source [get_pins {clocks_inst/rpll_i
 set_input_delay -clock clk_ram_sdram -max 5.4 [get_ports {IO_sdram_dq[*]}]
 set_input_delay -clock clk_ram_sdram -min 2.5 [get_ports {IO_sdram_dq[*]}]
 
-# #34 (2026-09-09): clk_audio is a clk_pixel-synchronous phase-accumulator MSB
+# #34: clk_audio is a clk_pixel-synchronous phase-accumulator MSB
 # (pcehero_nano_top.v, a fractional divide averaging ~48 kHz, deliberately NOT a
-# fixed integer ratio).  source/hdmi/packet_picker.sv clocks exactly two FFs from
-# it -- the `audio_sample_word_transfer` toggle handshake -- and the sample word
-# is written a full audio period (~21 us) before the synchronised toggle releases
-# the capture, so the single-cycle relationship STA assumes on that path is
-# meaningless.  Left timed it is only met by lucky placement, and when it is not
-# the captured sample picks up wrong bits (audible noise).
+# fixed integer ratio -- an integer divide drifts and drops samples). But
+# source/hdmi/packet_picker.sv clocks its own registers directly from it
+# (`always_ff @(posedge clk_audio)`). Undeclared, Gowin auto-infers it (WARN
+# TA1132) at a default 100 MHz and times the crossing into it as near-same-cycle
+# logic, producing large Setup/Hold violations on what is actually a properly
+# synchronized (2-FF toggle + mux) crossing -- build 53 (SDC change #3) proved
+# exactly this, 26 violations vs build 52's zero.
 #
-# EARLIER (36bd030) this was handled by `create_clock -name clk_audio` + an async
-# clock group.  That is NOT how NanoMig -- the working 48 kHz HDMI-audio core on
-# this exact GW2AR-18C -- constrains it: nanomig.sdc has ZERO clk_audio clock
-# declarations and one false path on the transfer->buffer crossing.  The rung-2
-# diff (docs/captures/hdmi_audio_nanomig_diff.md sec 2c) showed promoting it to a
-# declared clock is the wrong treatment; matched to NanoMig here.  Same wildcards
-# as nanomig.sdc -- our packet_picker instance is also named `packet_picker`.
+# Declared as its own clock at its nominal 48 kHz average (not "generated" off
+# clk_pixel -- the accumulator's period is not a fixed ratio) and grouped async
+# with clk_pixel above: the RTL's own synchronizer is what makes the crossing
+# safe, not a phase relationship. The set_false_path below is NanoMig's belt-and-
+# braces on the one transfer->buffer path and is kept as a documented exception;
+# it is redundant given the async group but harmless.
+create_clock -name clk_audio -period 20833.333 [get_nets {clk_audio}]
 set_false_path -from [get_regs {*packet_picker/audio_sample_word_transfer*}] -to [get_regs {*packet_picker/audio_sample_word_buffer*}]
