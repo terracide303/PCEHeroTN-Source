@@ -286,6 +286,31 @@ module tb_hdmi_di;
         end
     end
 
+    // 9. video_field_end (#34, 2026-09-09): must strobe EXACTLY once per frame,
+    //    only at (cx==H_HI-1, cy==VA_LO+VA_LINES-1), and dut.cy must stay bounded
+    //    below V_TOTAL.  Before the free-running-cy fix, cy was rebuilt purely
+    //    from the external vsync edge and GowinSynthesis could not prove this
+    //    pulse ever fires -> the packet_picker InfoFrame / audio-sample builders
+    //    were swept.  The tb can't show the synth sweep, but it holds the timing
+    //    contract the fix rests on.
+    localparam integer VFE_CY = VA_LO + VA_LINES - 1;
+    localparam integer V_TOTAL_TB = 525;
+    integer vfe_cnt = 0, vfe_bad = 0, cy_oob = 0;
+    always @(posedge clk_pixel) if (arm) begin
+        if (dut.cy >= V_TOTAL_TB) begin
+            cy_oob = cy_oob + 1;
+            if (cy_oob <= 3) $display("FAIL  dut.cy=%0d >= V_TOTAL=%0d (ly=%0d)", dut.cy, V_TOTAL_TB, ly);
+        end
+        if (dut.video_field_end) begin
+            vfe_cnt = vfe_cnt + 1;
+            if (!(dut.cx == H_HI-1 && dut.cy == VFE_CY)) begin
+                vfe_bad = vfe_bad + 1;
+                if (vfe_bad <= 3) $display("FAIL  video_field_end at cx=%0d cy=%0d (want %0d,%0d)",
+                                           dut.cx, dut.cy, H_HI-1, VFE_CY);
+            end
+        end
+    end
+
     initial begin
         @(posedge clk_pixel);
         wait (frames == 2); arm = 1; arm_cyc = pix_cyc;
@@ -299,6 +324,7 @@ module tb_hdmi_di;
         $display("DI periods=%0d  width!=32:%0d  di_inst misplaced:%0d", di_runs, di_wbad, diinst_bad);
         $display("video guards=%0d  bad=%0d", vg_runs, vg_bad);
         $display("lines=%0d  packet_enable errors=%0d", lines_cnt, pe_bad);
+        $display("video_field_end strobes=%0d (want 3)  misplaced=%0d  cy-out-of-bounds=%0d", vfe_cnt, vfe_bad, cy_oob);
         $display("clk_audio posedges=%0d  transitions=%0d  aud_tick=%0d (>1 wide:%0d)",
                  aud_pos, aud_trans, tick_edges, tick_wide);
         begin : ac
@@ -315,6 +341,9 @@ module tb_hdmi_di;
         if (tick_edges < aud_trans-2 || tick_edges > aud_trans+2)
                                 begin $display("FAIL  aud_tick count != clk_audio transitions"); pass=0; end
         if (sync_bad != 0)      begin $display("FAIL  sync pass-through"); pass=0; end
+        if (cy_oob != 0)        begin $display("FAIL  dut.cy not bounded by V_TOTAL"); pass=0; end
+        if (vfe_bad != 0)       begin $display("FAIL  video_field_end misplaced"); pass=0; end
+        if (vfe_cnt != 3)       begin $display("FAIL  video_field_end strobed %0d times, want 3 (once/frame)", vfe_cnt); pass=0; end
         if (TB_DI_ENABLE) begin
             if (di_runs < 100)      begin $display("FAIL  too few DI periods"); pass=0; end
             if (di_wbad != 0 || diinst_bad != 0) begin $display("FAIL  DI window"); pass=0; end

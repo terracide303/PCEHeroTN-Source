@@ -91,6 +91,20 @@
 // packets => sink drops audio / HDMI lock (0xB675/0xC0EB/0x2642).  Now anchored
 // to DI_PER_LO.  See the inline comment on `packet_enable` below.
 //
+// PACKET-BUILDER SWEEP FIX (#34, 2026-09-09 -- rung-2 diff vs NanoMig,
+// docs/captures/hdmi_audio_nanomig_diff.md)
+// ---------------------------------------------------------------------------
+// Build 52 (DI_ENABLE=1) still swept audio_sample_packet + the 3 InfoFrame
+// builders.  The picker FSM is byte-identical to NanoMig's working one; the
+// sweep was two severed driver inputs, fixed here:
+//   * `cy` now free-runs over the compile-time constant V_TOTAL (re-aligned by
+//     the frame edge), so GowinSynthesis can prove `video_field_end` strobes.
+//   * `packet_picker.reset` (`pp_reset`) is now a real once-per-frame pulse
+//     (`frame_start`), not the constant `1'b0` -- so the `*_sent` latches are
+//     not folded to constant-1.
+// The third item -- swap `create_clock -name clk_audio` for a `set_false_path`
+// on the transfer->buffer crossing -- is in pcehero.sdc, same commit.
+//
 // UNTESTED ON HARDWARE.  Sim: sim/tb_hdmi_di.v (rung 3, #34).
 //
 
@@ -100,6 +114,13 @@ module pce_hdmi_di #(
     parameter integer H_ACT_HI    = 815,   // one past last active cx  (H_ACT_START + H_ACT_W)
     parameter integer V_ACT_START = 38,    // first active output line (scandoubler V_ACT_START)
     parameter integer V_ACT_LINES = 480,   // active output lines (scandoubler V_ACT_H)
+    parameter integer V_TOTAL     = 525,   // total output lines per frame.  A COMPILE-TIME
+                                           // CONSTANT so `cy` provably wraps once per
+                                           // frame -- see the `cy` block and #34 /
+                                           // docs/captures/hdmi_audio_nanomig_diff.md sec 2b.
+                                           // The real per-frame edge (`frame_start`) still
+                                           // re-aligns cy, so the exact value only needs to
+                                           // be >= V_ACT_START+V_ACT_LINES; 525 = 480p.
     parameter integer DI_PACKETS  = 1,     // packets alongside per line -- see budget above
     parameter integer DI_ENABLE   = 1,     // 0 = bare DVI (no guard/preamble/island;
                                            // mode collapses to video_data_period?1:0),
@@ -166,7 +187,16 @@ module pce_hdmi_di #(
             cy <= 12'd0;
         end else if (line_start) begin
             cx <= 12'd1;                    // real position is 0 this cycle; catch up
-            cy <= frame_start ? 12'd0 : (cy + 12'd1);
+            // cy free-runs over the compile-time constant V_TOTAL and is only
+            // RE-ALIGNED by the source frame edge -- the same shape hdl-util's
+            // hdmi.sv uses (cy free-runs, `vreset` only realigns it).  Rebuilding
+            // cy purely from the unbounded external vsync edge (the old form) left
+            // GowinSynthesis unable to prove cy ever reaches V_ACT_START+
+            // V_ACT_LINES-1, so `video_field_end` looked never-asserted and the
+            // packet_picker InfoFrame / audio-sample builders were swept as dead
+            // logic (#34, docs/captures/hdmi_audio_nanomig_diff.md sec 2b).
+            cy <= frame_start        ? 12'd0 :
+                  (cy == V_TOTAL-1)  ? 12'd0 : (cy + 12'd1);
         end else begin
             cx <= (cx == LINE-1) ? 12'd0 : (cx + 12'd1);
             if (frame_start) cy <= 12'd0;
@@ -251,6 +281,15 @@ module pce_hdmi_di #(
     wire video_field_end = (cx == H_ACT_HI - 1) &&
                            (cy == V_ACT_START + V_ACT_LINES - 1);
 
+    // packet_picker.reset wants a REAL once-per-frame pulse (hdl-util drives it
+    // from `vreset`).  Tied to a constant it lets GowinSynthesis fold the three
+    // `*_sent` latches to constant-1 and prune the InfoFrame builders, and --
+    // with `video_field_end` also unprovable in the old cy form -- prune
+    // audio_sample_packet too (#34, hdmi_audio_nanomig_diff.md sec 2a).  The
+    // module `reset` input stays power-on-only for the raster/tmds regs above;
+    // only the packet FSM gets the per-frame re-arm.
+    wire pp_reset = reset | frame_start;
+
     wire [AUDIO_BIT_WIDTH-1:0] audio_sample_word [1:0];
     assign audio_sample_word[0] = audio_word_l;
     assign audio_sample_word[1] = audio_word_r;
@@ -272,7 +311,7 @@ module pce_hdmi_di #(
     ) packet_picker (
         .clk_pixel           (clk_pixel),
         .clk_audio           (clk_audio),
-        .reset               (reset),
+        .reset               (pp_reset),
         .video_field_end     (video_field_end),
         .packet_enable       (packet_enable),
         .packet_pixel_counter(packet_pixel_counter),

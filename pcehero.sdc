@@ -52,14 +52,12 @@ create_generated_clock -name clk_pixel -source [get_pins {clocks_inst/rpll_hdmi/
 # -group needs [get_clocks {...}], not a bare brace list -- confirmed against
 # MSXHeroTN's working Z80_goauld.sdc (Windows side, 2026-08-24).
 #
-# #34: the `clk_audio` group and the `create_clock -name clk_audio` below were
-# both commented out for the DI_ENABLE=0 bisect (0xBA38) -- with DI_ENABLE=0 the
-# whole packet chain (packet_picker -> ... -> psg) and the clk_audio net are
-# swept, so the two clk_audio SDC statements referenced a net that no longer
-# existed (ERROR TA2003 / TA2004, placement never started; @build d076795).
-# RESTORED here in the same commit as pcehero_nano_top.v's DI_ENABLE -> 1: the
-# packet chain and clk_audio are live again.
-set_clock_groups -asynchronous -group [get_clocks {clk_sys clk_ram}] -group [get_clocks {clk_pixel clk_pixel_x5}] -group [get_clocks {ex_clk_27m}] -group [get_clocks {clk_audio}]
+# #34 (2026-09-09): clk_audio is NO LONGER declared as a clock -- see the
+# set_false_path near the end of this file and the rationale there.  It is a
+# clk_pixel-synchronous phase-accumulator MSB; the one crossing that matters is
+# false-pathed, exactly as NanoMig's nanomig.sdc does it on the same
+# packet_picker.  So it is not in this group list either.
+set_clock_groups -asynchronous -group [get_clocks {clk_sys clk_ram}] -group [get_clocks {clk_pixel clk_pixel_x5}] -group [get_clocks {ex_clk_27m}]
 
 # #75: the SDRAM DQ read capture. rPLL CLKOUTP (clocks.v, PSDA_SEL "1100") is a
 # 270-deg shifted copy of clk_ram that clocks the embedded SDRAM chip; nothing
@@ -78,24 +76,20 @@ create_generated_clock -name clk_ram_sdram -source [get_pins {clocks_inst/rpll_i
 set_input_delay -clock clk_ram_sdram -max 5.4 [get_ports {IO_sdram_dq[*]}]
 set_input_delay -clock clk_ram_sdram -min 2.5 [get_ports {IO_sdram_dq[*]}]
 
-# #34: clk_audio is a clk_pixel-synchronous phase-accumulator MSB
-# (pcehero_nano_top.v, a fractional divide averaging ~48 kHz, deliberately
-# NOT a fixed integer ratio -- an integer divide drifts and drops samples,
-# see the RTL comment there), but source/hdmi/packet_picker.sv clocks its own
-# registers directly from it (`always_ff @(posedge clk_audio)`). Undeclared,
-# Gowin could not see it as a clock at all (WARN TA1132: "determined to be a
-# clock but was not created") and instead timed the crossing into it as
-# same-cycle logic, producing large Setup/Hold violations on what is actually
-# a properly-synchronized (2-FF toggle + mux) crossing into
-# audio_sample_word_buffer -- the exact same class of gap this file's header
-# was written to prevent for clk_sys/clk_ram, just for a second, later clock.
-# Declared as its own clock (not "generated" off clk_pixel -- the accumulator's
-# period is not a fixed ratio, so a generated-clock divide would misstate it)
-# at its nominal 48 kHz average, and grouped async with clk_pixel: the RTL's
-# own synchronizer is what makes this crossing safe, not a phase relationship,
-# same reasoning as clk_pixel's own group being async from clk_sys/clk_ram.
+# #34 (2026-09-09): clk_audio is a clk_pixel-synchronous phase-accumulator MSB
+# (pcehero_nano_top.v, a fractional divide averaging ~48 kHz, deliberately NOT a
+# fixed integer ratio).  source/hdmi/packet_picker.sv clocks exactly two FFs from
+# it -- the `audio_sample_word_transfer` toggle handshake -- and the sample word
+# is written a full audio period (~21 us) before the synchronised toggle releases
+# the capture, so the single-cycle relationship STA assumes on that path is
+# meaningless.  Left timed it is only met by lucky placement, and when it is not
+# the captured sample picks up wrong bits (audible noise).
 #
-# #34: was commented out for the DI_ENABLE=0 bisect (clk_audio net swept, so
-# [get_nets {clk_audio}] was empty and this errored). RESTORED with DI_ENABLE=1
-# -- see the note on set_clock_groups above.
-create_clock -name clk_audio -period 20833.333 [get_nets {clk_audio}]
+# EARLIER (36bd030) this was handled by `create_clock -name clk_audio` + an async
+# clock group.  That is NOT how NanoMig -- the working 48 kHz HDMI-audio core on
+# this exact GW2AR-18C -- constrains it: nanomig.sdc has ZERO clk_audio clock
+# declarations and one false path on the transfer->buffer crossing.  The rung-2
+# diff (docs/captures/hdmi_audio_nanomig_diff.md sec 2c) showed promoting it to a
+# declared clock is the wrong treatment; matched to NanoMig here.  Same wildcards
+# as nanomig.sdc -- our packet_picker instance is also named `packet_picker`.
+set_false_path -from [get_regs {*packet_picker/audio_sample_word_transfer*}] -to [get_regs {*packet_picker/audio_sample_word_buffer*}]
