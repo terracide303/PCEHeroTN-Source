@@ -41,7 +41,15 @@ entity dprom is
     generic (
         addr_width    : integer := 12;
         data_width    : integer := 24;
-        mem_init_file : string  := " "
+        mem_init_file : string  := " ";
+        -- #34 (2026-09-09): "block_rom" keeps this in BSRAM (the default, right
+        -- for the 4096-deep voltab / palette ROMs). "logic" forces LUT ROM --
+        -- used for the 128x24 PSG "scale" table so it stops occupying a whole
+        -- BSRAM block on a die that is at 46/46, freeing the placer for the #94
+        -- CPU-ALU -> {VDC REGS / PSG WF_DATA} cone.  GowinSynthesis honours
+        -- syn_romstyle "logic"; if a build rejects the value, "registers" is the
+        -- other accepted spelling.
+        rom_style     : string  := "block_rom"
     );
     port (
         clock   : in  std_logic;
@@ -101,8 +109,12 @@ architecture rtl of dprom is
     -- first thing to reconsider.
     -- syn_romstyle, not syn_ramstyle: this is a constant, and the ROM
     -- attribute is the one that applies to it.
+    -- #34: driven by the `rom_style` generic now (default "block_rom") so the
+    -- small 128x24 PSG scale table can be pushed to "logic" without moving the
+    -- 4096-deep ROMs off BSRAM.  A generic is a static expression -- legal in an
+    -- attribute spec and honoured by GowinSynthesis (Synplify family).
     attribute syn_romstyle : string;
-    attribute syn_romstyle of rom : constant is "block_rom";
+    attribute syn_romstyle of rom : constant is rom_style;
 
 
 begin
