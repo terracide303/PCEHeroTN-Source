@@ -94,16 +94,24 @@
 // PACKET-BUILDER SWEEP FIX (#34, 2026-09-09 -- rung-2 diff vs NanoMig,
 // docs/captures/hdmi_audio_nanomig_diff.md)
 // ---------------------------------------------------------------------------
-// Build 52 (DI_ENABLE=1) still swept audio_sample_packet + the 3 InfoFrame
-// builders.  The picker FSM is byte-identical to NanoMig's working one; the
-// sweep was two severed driver inputs, fixed here:
-//   * `cy` now free-runs over the compile-time constant V_TOTAL (re-aligned by
-//     the frame edge), so GowinSynthesis can prove `video_field_end` strobes.
-//   * `packet_picker.reset` (`pp_reset`) is now a real once-per-frame pulse
-//     (`frame_start`), not the constant `1'b0` -- so the `*_sent` latches are
-//     not folded to constant-1.
-// The third item -- swap `create_clock -name clk_audio` for a `set_false_path`
-// on the transfer->buffer crossing -- is in pcehero.sdc, same commit.
+// Builds 52-54 (DI_ENABLE=1) swept audio_sample_packet + the 3 InfoFrame
+// builders.  The picker FSM is byte-identical to NanoMig's working one.  The
+// cause: `video_field_end` (which re-arms packet_picker's InfoFrame `*_sent`
+// latches and gates the audio-sample path) is built from cx/cy, and cx/cy were
+// advanced off the EXTERNAL hsync/vsync edges -- which GowinSynthesis cannot
+// prove ever fire, so it treated the counters as stuck and `video_field_end` as
+// never-asserted, and pruned the four builders as feeding an unreachable
+// packet_type.  Build 53's "free-running cy" still gated cy on `line_start`
+// (external) so it did not help; build 54's syn_preserve/syn_noprune were
+// ignored by GowinSynthesis.
+// FIX (this file): cx free-runs every clk_pixel over the constant LINE
+// (line_start only RE-ALIGNS it); cy advances on cx's wrap (frame_start only
+// re-aligns) -- exactly hdl-util hdmi.sv's shape.  Both counters are now
+// provably periodic, so `video_field_end` provably strobes once per frame.
+// `packet_picker.reset` (`pp_reset = reset | frame_start`) is kept as a real
+// per-frame pulse (NanoMig's `vreset`), belt-and-braces over the internal
+// `video_field_end` re-arm.  pcehero.sdc keeps build 52's `create_clock -name
+// clk_audio` (build 54 showed dropping it cost ~3 MHz of clk_sys design-wide).
 //
 // UNTESTED ON HARDWARE.  Sim: sim/tb_hdmi_di.v (rung 3, #34).
 //
@@ -185,21 +193,26 @@ module pce_hdmi_di #(
         if (reset) begin
             cx <= 12'd0;
             cy <= 12'd0;
-        end else if (line_start) begin
-            cx <= 12'd1;                    // real position is 0 this cycle; catch up
-            // cy free-runs over the compile-time constant V_TOTAL and is only
-            // RE-ALIGNED by the source frame edge -- the same shape hdl-util's
-            // hdmi.sv uses (cy free-runs, `vreset` only realigns it).  Rebuilding
-            // cy purely from the unbounded external vsync edge (the old form) left
-            // GowinSynthesis unable to prove cy ever reaches V_ACT_START+
-            // V_ACT_LINES-1, so `video_field_end` looked never-asserted and the
-            // packet_picker InfoFrame / audio-sample builders were swept as dead
-            // logic (#34, docs/captures/hdmi_audio_nanomig_diff.md sec 2b).
-            cy <= frame_start        ? 12'd0 :
-                  (cy == V_TOTAL-1)  ? 12'd0 : (cy + 12'd1);
         end else begin
-            cx <= (cx == LINE-1) ? 12'd0 : (cx + 12'd1);
-            if (frame_start) cy <= 12'd0;
+            // cx FREE-RUNS every clk_pixel over the compile-time constant LINE.
+            // line_start (external hsync edge) only RE-ALIGNS it -- catch up to 1
+            // because the true position is 0 the cycle the edge is seen.  So
+            // GowinSynthesis can prove cx wraps at least every LINE ticks.
+            cx <= line_start     ? 12'd1 :
+                  (cx == LINE-1) ? 12'd0 : (cx + 12'd1);
+            // cy advances on cx's WRAP, not on the external line_start edge, so
+            // Gowin can prove it cycles 0..V_TOTAL-1 (cx provably wraps).
+            // frame_start (external vsync edge) only RE-ALIGNS it, in vblank --
+            // the same shape hdl-util's hdmi.sv uses (cx/cy free-run, `vreset`
+            // only realigns).  Builds 52-54 advanced cy on line_start instead,
+            // which Gowin could not prove ever fires -> cy looked stuck at 0 ->
+            // `video_field_end` looked never-asserted -> the packet_picker
+            // audio-sample / InfoFrame builders were swept
+            // (#34, docs/captures/hdmi_audio_nanomig_diff.md sec 2b).
+            if (frame_start)
+                cy <= 12'd0;
+            else if (cx == LINE-1)
+                cy <= (cy == V_TOTAL-1) ? 12'd0 : (cy + 12'd1);
         end
     end
 
