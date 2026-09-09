@@ -384,14 +384,8 @@ end process;
 -- too slow, the fallback is to register the product and add one MIX wait
 -- state, not to shorten this.
 
--- #34 (2026-09-09): rom_style => "logic" -- the 128x24 scale table as LUT ROM,
--- not a whole BSRAM block.  BSRAM was 46/46 with zero headroom at build 53 and
--- the #94 CPU-ALU -> PSG WF_DATA cone is placer-congestion-limited (-0.787 ns /
--- 6 ep); freeing one block is the build-46 lever (+~6 MHz on this cone family
--- once the placer had room).  The table VALUES are unchanged -- sim/tb_psg_voltab
--- still passes -- so this is a fit change only, no functional risk.
 VT : entity work.dprom
-	generic map ( addr_width => 7, data_width => 24, mem_init_file => "HUC6280/scale", rom_style => "logic" )
+	generic map ( addr_width => 7, data_width => 24, mem_init_file => "HUC6280/scale" )
 	port map ( clock => CLK, address => VT_ADDR(6 downto 0), q => SC_DATA );
 
 process( CLK )
