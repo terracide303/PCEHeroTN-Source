@@ -29,11 +29,18 @@ module packet_picker
 logic [7:0] packet_type = 8'd0;
 logic [23:0] headers [255:0];
 logic [55:0] subs [255:0] [3:0];
-assign header = headers[packet_type];
-assign sub[0] = subs[packet_type][0];
-assign sub[1] = subs[packet_type][1];
-assign sub[2] = subs[packet_type][2];
-assign sub[3] = subs[packet_type][3];
+always_comb
+begin
+    case (packet_type)
+        8'd0:    begin header = headers[0];   sub = subs[0];   end
+        8'd1:    begin header = headers[1];   sub = subs[1];   end
+        8'd2:    begin header = headers[2];   sub = subs[2];   end
+        8'h82:   begin header = headers[130]; sub = subs[130]; end
+        8'h83:   begin header = headers[131]; sub = subs[131]; end
+        8'h84:   begin header = headers[132]; sub = subs[132]; end
+        default: begin header = headers[0];   sub = subs[0];   end
+    endcase
+end
 
 // NULL packet
 // "An HDMI Sink shall ignore bytes HB1 and HB2 of the Null Packet Header and all bytes of the Null Packet Body."
@@ -159,7 +166,7 @@ begin
         audio_info_frame_sent <= 1'b0;
         auxiliary_video_information_info_frame_sent <= 1'b0;
         source_product_description_info_frame_sent <= 1'b0;
-        packet_type <= 8'd0;
+        packet_type <= 8'dx;
     end
     else if (packet_enable)
     begin
