@@ -122,7 +122,16 @@ begin
     begin
         frame_counter <= 8'd0;
     end
-    else if (packet_pixel_counter == 5'd31 && packet_type == 8'h02) // Keep track of current IEC 60958 frame
+    // #34 build 59: was `packet_pixel_counter == 5'd31 && packet_type == 8'h02`
+    // -- a conjunction of packet_type (this module's own FSM) against a
+    // counter IMPORTED from packet_assembler, a different module/hierarchy
+    // branch. packet_type only updates on packet_enable (nonblocking), so
+    // reading it combinationally in the SAME packet_enable-gated cycle gives
+    // the value the JUST-ENDING slot sent -- semantically identical timing,
+    // using only signals this module already owns and that build 58 already
+    // proved provable (packet_enable; packet_type reaching 8'h02).  Removes
+    // the cross-module correlation Gowin's optimizer may not be resolving.
+    else if (packet_enable && packet_type == 8'h02) // Keep track of current IEC 60958 frame
     begin
         frame_counter = frame_counter + 8'd4;
         if (frame_counter >= 8'd192)
