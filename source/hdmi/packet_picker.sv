@@ -149,6 +149,18 @@ logic audio_info_frame_sent = 1'b0;
 logic auxiliary_video_information_info_frame_sent = 1'b0;
 logic source_product_description_info_frame_sent = 1'b0;
 logic last_clk_audio_counter_wrap = 1'b0;
+
+// #34 DIAGNOSTIC BUILD ONLY, 2026-09-13 -- bisects whether GowinSynthesis's
+// NL0002 sweep (5 builds refuted: 53-57) is caused by sample_buffer_ready /
+// the *_sent latches / the ACR XOR being unprovable, or by something else
+// entirely in our instantiation context. packet_type is decoupled from all
+// of that below and free-runs through all six real values on a trivial
+// mod-6 counter gated only by packet_enable/reset -- both already proven
+// provably-periodic (build 55's cx/cy fix). Every other signal here
+// (*_sent, sample_buffer_used, audio_sample_word_packet) stays wired
+// exactly as before, so this changes ONE variable. NOT A FIX -- do not
+// flash, do not keep regardless of outcome (docs/SDRAM_PORT.md).
+logic [2:0] diag_rr = 3'd0;
 always_ff @(posedge clk_pixel)
 begin
     if (sample_buffer_used)
@@ -159,40 +171,35 @@ begin
         audio_info_frame_sent <= 1'b0;
         auxiliary_video_information_info_frame_sent <= 1'b0;
         source_product_description_info_frame_sent <= 1'b0;
-        packet_type <= 8'dx;
+        diag_rr <= 3'd0;
     end
     else if (packet_enable)
     begin
-        if (last_clk_audio_counter_wrap ^ clk_audio_counter_wrap)
+        diag_rr <= (diag_rr == 3'd5) ? 3'd0 : (diag_rr + 3'd1);
+        last_clk_audio_counter_wrap <= clk_audio_counter_wrap;
+        if (sample_buffer_ready)
         begin
-            packet_type <= 8'd1;
-            last_clk_audio_counter_wrap <= clk_audio_counter_wrap;
-        end
-        else if (sample_buffer_ready)
-        begin
-            packet_type <= 8'd2;
             audio_sample_word_packet <= audio_sample_word_buffer[!sample_buffer_current];
             audio_sample_word_present_packet <= 4'b1111;
             sample_buffer_used <= 1'b1;
         end
-        else if (!audio_info_frame_sent)
-        begin
-            packet_type <= 8'h84;
+        if (!audio_info_frame_sent)
             audio_info_frame_sent <= 1'b1;
-        end
-        else if (!auxiliary_video_information_info_frame_sent)
-        begin
-            packet_type <= 8'h82;
+        if (!auxiliary_video_information_info_frame_sent)
             auxiliary_video_information_info_frame_sent <= 1'b1;
-        end
-        else if (!source_product_description_info_frame_sent)
-        begin
-            packet_type <= 8'h83;
+        if (!source_product_description_info_frame_sent)
             source_product_description_info_frame_sent <= 1'b1;
-        end
-        else
-            packet_type <= 8'd0;
     end
 end
+
+always_comb
+    case (diag_rr)
+        3'd0:    packet_type = 8'd0;
+        3'd1:    packet_type = 8'd1;
+        3'd2:    packet_type = 8'd2;
+        3'd3:    packet_type = 8'h82;
+        3'd4:    packet_type = 8'h83;
+        default: packet_type = 8'h84;   // 3'd5
+    endcase
 
 endmodule
