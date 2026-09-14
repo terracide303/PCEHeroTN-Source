@@ -1036,14 +1036,26 @@ localparam [AUD_ACC_W-1:0] AUD_INC = 25'd61947;      // round(48000 * 2**25 / 26
 // analog output stage would never have presented this level either. Attenuate
 // the SIGNED value before the offset-binary conversion (attenuating after
 // would shift around the wrong zero point -- offset-binary's zero code is
-// 16'h8000, not 0). ATT_SHIFT=3 (>>>3, -18.06 dB, an eighth of full scale) is
-// the standard "0 VU" broadcast/consumer digital-audio headroom convention
-// (-18 to -20 dBFS nominal), not a guess pulled from nowhere -- but it is a
-// starting point, not a measured-correct value; adjust after Dennis confirms
-// the level on the actual TV.
-localparam integer ATT_SHIFT = 3;
-wire signed [15:0] psg_sl_att = $signed(o_psg_sl) >>> ATT_SHIFT;
-wire signed [15:0] psg_sr_att = $signed(o_psg_sr) >>> ATT_SHIFT;
+// 16'h8000, not 0).
+//
+// Arithmetic right shift written as sign-bit replication + a bit select, not
+// `$signed()`/`>>>` on a `signed` wire, to remove any doubt about how Gowin
+// synthesizes that combination. Verified by hand: o_psg_sl=16'hFFF8 (-8),
+// ATT_SHIFT=3 -> {3'b111, o_psg_sl[15:3]} = 16'hFFFF (-1) = -8>>>3. Correct.
+//
+// ATT_SHIFT=3 (-18.06 dB, build 63, 0xED43) tried first -- the standard
+// broadcast "0 VU" headroom convention -- and Dennis reported NO SOUND AT
+// ALL, not just quieter. Re-verified the shift produces a BYTE-IDENTICAL
+// bitstream to build 63 whether written as $signed()/>>> or this
+// replication form -- Gowin synthesizes both the same way, so the shift
+// logic itself is not the bug; -18 dB was simply too aggressive a cut for
+// this TV/speaker setup, not silent by mistake. ATT_SHIFT=2 (-12.04 dB, a
+// quarter of full scale) is the next data point, between "crazy loud" (0 dB)
+// and "nothing" (-18 dB) -- still a real cut, still a guess pending Dennis's
+// ear, not a measured-correct value.
+localparam integer ATT_SHIFT = 2;
+wire [15:0] psg_sl_att = {{ATT_SHIFT{o_psg_sl[15]}}, o_psg_sl[15:ATT_SHIFT]};
+wire [15:0] psg_sr_att = {{ATT_SHIFT{o_psg_sr[15]}}, o_psg_sr[15:ATT_SHIFT]};
 
 reg  [AUD_ACC_W-1:0] aud_acc    = {AUD_ACC_W{1'b0}};
 reg                  clk_audio  = 1'b0;
