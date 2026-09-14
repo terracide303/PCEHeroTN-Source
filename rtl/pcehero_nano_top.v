@@ -1051,11 +1051,14 @@ pce_scandoubler scandoubler (
 // corrected too: two's-complement silence is `16'h0000`, not the offset-
 // binary midscale `16'h8000` this file used to reset to.
 localparam integer      AUD_ACC_W = 25;              // > clog2(clk_pixel + 48k)
-// #118 (2026-09-14): clk_pixel is 26.0 MHz on this build, not 28.125 -- see
-// rtl/clocks_slow.v's #118 note (clk_pixel reverted to scaling with clk_sys,
-// now 39.0 MHz, after #117's decoupled PLL broke the picture on hardware).
-// AUD_INC retuned to match so the audio sample rate stays ~48 kHz.
-localparam [AUD_ACC_W-1:0] AUD_INC = 25'd61947;      // round(48000 * 2**25 / 26_000_000)
+// #105 (2026-09-14): clk_pixel is 28.8 MHz on this build (clk_sys back to 43.2,
+// rtl/clocks_slow.v's #105 note), not 26.0 (#117b/39.0) or 28.125 (#104/42.1875).
+// AUD_INC retuned to match so the audio sample rate stays ~48 kHz -- this and
+// the VIDEO_RATE override below (pce_hdmi_di's ACR N/CTS math) both have to
+// track clk_pixel's real rate every time it changes, or #34's audio (fixed and
+// confirmed 2026-09-14) regresses silently -- wrong pitch here, wrong HDMI
+// sink clock-regen target there.
+localparam [AUD_ACC_W-1:0] AUD_INC = 25'd55924;      // round(48000 * 2**25 / 28_800_000)
                                                     // -- MSB of a 25-bit acc has
                                                     //    posedges at ~48 kHz
 reg  [AUD_ACC_W-1:0] aud_acc    = {AUD_ACC_W{1'b0}};
@@ -1100,13 +1103,13 @@ pce_hdmi_di #(
     // identity), desyncing packet_picker from packet_assembler.counter.  Fixed in
     // pce_hdmi_di.v (3773524).  This build re-enables the layer with the fix in.
     .DI_ENABLE(1),
-    // #118 (2026-09-14): 26_000_000.0, not 28_125_000.0 -- clk_pixel is really
-    // 26.0 MHz on this build (rtl/clocks_slow.v's #118 note). This feeds the
-    // ACR N/CTS math (audio_clock_regeneration_packet.sv) inside packet_picker;
-    // leaving it at the old value would make the HDMI sink's audio clock
-    // regeneration target the wrong rate even though clk_audio's own AUD_INC
-    // (above) is already correctly retuned.
-    .VIDEO_RATE(26_000_000.0), .AUDIO_RATE(48_000), .AUDIO_BIT_WIDTH(16),
+    // #105 (2026-09-14): 28_800_000.0 -- clk_pixel is really 28.8 MHz on this
+    // build (clk_sys back to 43.2, rtl/clocks_slow.v's #105 note), not 26.0
+    // (#117b/39.0) or 28.125 (#104/42.1875). This feeds the ACR N/CTS math
+    // (audio_clock_regeneration_packet.sv) inside packet_picker; leaving it
+    // stale would make the HDMI sink's audio clock regeneration target the
+    // wrong rate even though clk_audio's own AUD_INC (above) is retuned too.
+    .VIDEO_RATE(28_800_000.0), .AUDIO_RATE(48_000), .AUDIO_BIT_WIDTH(16),
     .VIDEO_ID_CODE(2)
 ) hdmi_di (
     .clk_pixel   (clk_pixel),

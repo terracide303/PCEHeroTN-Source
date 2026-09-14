@@ -57,6 +57,25 @@
 //                             pitch"; #105/#112 win the clock back once that
 //                             answer is yes.
 //
+//   NANO / #105 (this file, 2026-09-14): 27 x 16 / 5 = 86.4 MHz -> clk_sys 43.2
+//                             IDIV_SEL=4 (/5), FBDIV_SEL=15 (x16), ODIV_SEL=8
+//                             The ORIGINAL ratio (rtl/clocks.v's own) -- the
+//                             CPU->VDC0-REGS write, the cone behind every
+//                             #94/#103/#105 failure since builds 28/30/36/37,
+//                             is now pipelined in rtl/huc6270.vhd (regression-
+//                             clean vs the #84 golden boot, docs/SIM_NOTES.md
+//                             2026-09-14 #105). A retest at 25/8 (42.1875)
+//                             cleared BOTH that cone and #117's PSG-reset cone
+//                             with 1.581 MHz of Fmax margin (docs/BUILD_NOTES.md
+//                             2026-09-14 #105, a02a35a) -- though that specific
+//                             run's TNS was checked against a stale pcehero.sdc
+//                             (clk_ram still declared 26/9/78.0 -- fixed same
+//                             commit as this one). Going straight to the real
+//                             86.4/43.2 target rather than settling for the
+//                             42.1875 checkpoint; #105/#112 was "win the clock
+//                             back", and this is the actual bar the #105 card
+//                             names, not a new one.
+//
 // **clk_pixel DECOUPLING TRIED AND REVERTED (#117 -> #118).** Through #104/
 // #106, rpll_hdmi was cascaded off clk_sys (itself a CLKDIV of clk_ram), so
 // clk_pixel/clk_pixel_x5 scaled PROPORTIONALLY with any clk_sys change --
@@ -149,14 +168,22 @@ rPLL rpll_inst (
 
 defparam rpll_inst.FCLKIN = "27";
 defparam rpll_inst.DYN_IDIV_SEL = "false";
-defparam rpll_inst.IDIV_SEL = 8;            // #117b: divide by 9 (was /8) -- 81.0 MHz's
-                                            // 4% cut left the ALU->PSG-reset fanout cone
-                                            // at -0.220 ns/6 ep (a DIFFERENT endpoint in
-                                            // the same cone than at 42.1875 -- the placer
-                                            // does not converge cleanly on this cone just
-                                            // from more slack budget). One more step.
+defparam rpll_inst.IDIV_SEL = 4;            // #105 (2026-09-14): divide by 5 (was /9 at
+                                            // #117b) -- back to the ORIGINAL 16/5 ratio.
+                                            // The #117b clock cut existed only because the
+                                            // CPU->VDC0-REGS cone (builds 28/30/36/37/94/
+                                            // 103) and the #117 PSG-reset cone left no
+                                            // margin with audio live. #105's huc6270.vhd
+                                            // fix pipelines the VDC cone; a first retest at
+                                            // 25/8 (42.1875) cleared BOTH cones with 1.581
+                                            // MHz of Fmax margin (docs/BUILD_NOTES.md
+                                            // 2026-09-14 #105, a02a35a) -- enough headroom
+                                            // to go straight back to the real target instead
+                                            // of settling for the intermediate floor.
 defparam rpll_inst.DYN_FBDIV_SEL = "false";
-defparam rpll_inst.FBDIV_SEL = 25;          // #117b: multiply by 26 -> 78.0 MHz, clk_sys 39.0
+defparam rpll_inst.FBDIV_SEL = 15;          // #105: multiply by 16 -> 86.4 MHz, clk_sys 43.2
+                                            // (the ORIGINAL ratio, `rtl/clocks.v`'s own --
+                                            // this is the #105 closing bar, not a new one)
 defparam rpll_inst.DYN_ODIV_SEL = "false";
 defparam rpll_inst.ODIV_SEL = 8;
 defparam rpll_inst.PSDA_SEL = "1100";   // 12/16 = 270 deg, matching NanoMig
