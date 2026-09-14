@@ -188,6 +188,26 @@ architecture rtl of HUC6270 is
 	signal DMAS_SAT_WE	: std_logic;
 	signal BYRL_SET		: std_logic;
 	signal BYRH_SET		: std_logic;
+
+	-- #105: the general REGS(AR>=3) write decode (AR -> one-of-many select,
+	-- driven by CPU_DO) was the CPU-ALU -> VDC0 REGS[*]/CE critical path in
+	-- builds 28/30/36/37/94/103 (too much combinational depth for one clk_sys
+	-- period once CPU_DO's own generation logic is counted). Split into two
+	-- registered stages: latch the request (cheap, no decode) the cycle it
+	-- arrives, perform the wide AR-indexed write the cycle after, from the
+	-- now-stable latch -- not from the CPU's live combinational bus. Confined
+	-- to the generic catch-all only; AR=1/2 (already CPU_BUSY-gated) and the
+	-- IO_BYRL_SET/IO_BYRH_SET/DMA_PEND/DMAS_PEND one-shot flags at AR=8/$12/
+	-- $13 are untouched and stay same-cycle -- only where the write actually
+	-- LANDS in REGS moves, by one clk_sys tick, invisible to software (no
+	-- real HuC6280 program depends on sub-dot-clock write latency for a
+	-- non-VRAM-port register) and to the DCK_CE-cadenced consumers of those
+	-- REGS bits (dozens of clk_sys cycles between dots).
+	signal GENWR_PEND		: std_logic;
+	signal GENWR_AR		: unsigned(4 downto 0);
+	signal GENWR_DI		: std_logic_vector(7 downto 0);
+	signal GENWR_HI		: std_logic;
+
 	signal VDISP_OLD		: std_logic;
 	signal RD_N_OLD		: std_logic;
 	signal SR_LATCH		: std_logic_vector(6 downto 0);
@@ -1241,7 +1261,11 @@ begin
 			IRQ_VBL <= '0';
 			IO_BYRL_SET <= '0';
 			IO_BYRH_SET <= '0';
-						
+			GENWR_PEND <= '0';
+			GENWR_AR <= (others=>'0');
+			GENWR_DI <= (others=>'0');
+			GENWR_HI <= '0';
+
 			CPURD_EXEC <= '0';
 			CPUWR_EXEC <= '0';
 			DMA_EXEC <= '0';
@@ -1251,6 +1275,19 @@ begin
 			BYRH_SET <= '0';
 			VDISP_OLD <= '0';
 		elsif rising_edge(CLK) then
+			-- #105 pipeline stage 2: perform a general REGS write latched last
+			-- cycle, from the now-stable latch. Reads GENWR_PEND/AR/DI/HI as
+			-- they stood BEFORE this edge (VHDL signal semantics), i.e. one
+			-- cycle behind whatever the CS_N/WR_N branch below latches now.
+			GENWR_PEND <= '0';
+			if GENWR_PEND = '1' then
+				if GENWR_HI = '1' then
+					REGS(to_integer(GENWR_AR))(15 downto 8) <= GENWR_DI;
+				else
+					REGS(to_integer(GENWR_AR))(7 downto 0) <= GENWR_DI;
+				end if;
+			end if;
+
 			if CS_N = '0' and WR_N = '0' and CPU_CE = '1' then
 				case A is
 					when "00" =>
@@ -1273,7 +1310,10 @@ begin
 							when others => null;
 						end case;
 						if AR >= "00011" then
-							REGS(to_integer(unsigned(AR)))(7 downto 0) <= DI;
+							GENWR_PEND <= '1';
+							GENWR_AR <= unsigned(AR);
+							GENWR_DI <= DI;
+							GENWR_HI <= '0';
 						end if;
 						
 					when "11" =>
@@ -1301,7 +1341,10 @@ begin
 							when others => null;
 						end case;
 						if AR >= "00011" then
-							REGS(to_integer(unsigned(AR)))(15 downto 8) <= DI;
+							GENWR_PEND <= '1';
+							GENWR_AR <= unsigned(AR);
+							GENWR_DI <= DI;
+							GENWR_HI <= '1';
 						end if;
 						
 					when others => null;
