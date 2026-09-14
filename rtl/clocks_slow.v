@@ -57,31 +57,34 @@
 //                             pitch"; #105/#112 win the clock back once that
 //                             answer is yes.
 //
-// **clk_pixel is now DECOUPLED from clk_sys** -- #117's whole reason this needed
-// more than a one-line PLL edit. Through #104/#106, rpll_hdmi was cascaded off
-// clk_sys (itself a CLKDIV of clk_ram), so clk_pixel/clk_pixel_x5 scaled
-// PROPORTIONALLY with any clk_sys change -- #104's 2.3% clk_sys cut would have
-// been fine (small), but #117's audio-margin cut, chained the same way, would
-// have dragged the HDMI pixel clock down by the SAME 4% (27.0 MHz vs the
-// proven-locking 28.125 MHz) -- risking exactly the "will the TV even sync"
-// regression #106/#28 spent multiple sessions solving, as a side effect of an
-// audio test. Not worth that risk: rpll_hdmi now sources the RAW 27 MHz
-// crystal directly (clkin_27m), computed independently of clk_sys entirely, so
-// no future clk_sys retune can move the picture again.
+// **clk_pixel DECOUPLING TRIED AND REVERTED (#117 -> #118).** Through #104/
+// #106, rpll_hdmi was cascaded off clk_sys (itself a CLKDIV of clk_ram), so
+// clk_pixel/clk_pixel_x5 scaled PROPORTIONALLY with any clk_sys change --
+// #104's 2.3% clk_sys cut was fine (small), but #117's audio-margin cut,
+// chained the same way, would have dragged the HDMI pixel clock down by the
+// same 9.2%. #117 tried decoupling instead: rpll_hdmi sourced the raw 27 MHz
+// crystal directly, a from-scratch config (27*26/5=140.4 MHz, computed by
+// exhaustive small-integer search, never run on real hardware before).
+// **BUILD 61 FLASHED, #118: broke the picture** -- Dennis: "it does not have
+// an image, my monitor says HDMI signal not found, goes dead, and after a
+// few secs it comes back with that message and goes black again" -- cycling,
+// which reads as a lock problem with the new PLL config specifically, not
+// merely an off frequency. **Reverted to the cascaded topology** (see
+// rpll_hdmi below) -- same IDIV/FBDIV ratio this rPLL has always used since
+// #106, proven to lock on this exact silicon (build 2f330c6, locked even at
+// 210.9 MHz), just fed by the now-slower clk_sys. This reintroduces the
+// proportional-scaling exposure #117 tried to avoid -- accepted for #118's
+// diagnostic purpose: confirm the picture comes back with the PROVEN
+// topology before deciding whether decoupling is worth another attempt
+// (e.g. with Gowin's own PLL wizard rather than hand-derived parameters).
 //
-//   #117 clk_pixel: 27 MHz x 26 / 5 = 140.4 MHz  (was 140.625, -0.16%)
-//                   IDIV_SEL=4 (/5), FBDIV_SEL=25 (x26), ODIV_SEL=4
-//                   PFD = 27/5 = 5.4 MHz (>=3, in range)
-//                   VCO = 140.4 x 4 = 561.6 MHz (400-1200, in range)
-//                   Best small-integer fit to 140.625 found by exhaustive
-//                   search (IDIV_SEL 1..40, FBDIV_SEL 1..40) -- -0.16% is well
-//                   inside normal HDMI/DVI receiver tolerance (real crystals
-//                   are rarely exact either); clkdiv_pixel's /5 is unchanged,
-//                   so clk_pixel = 28.08 MHz (was 28.125). The
-//                   pcehero_nano_top.v 48 kHz phase-accumulator AUD_INC constant
-//                   is retuned to match (57358, was 57266) so the audio sample
-//                   rate stays ~48 kHz against the new clk_pixel -- see that
-//                   file's #34 comment block.
+//   #118 clk_pixel: clk_sys(39.0) x 2/3 = 26.0 MHz  (was 28.08 at #117,
+//                   28.125 pre-#117) -- clk_pixel_x5 = clk_sys x 10/3 = 130.0
+//                   MHz (was 140.4, 140.625) -- IDIV_SEL=2(/3), FBDIV_SEL=9
+//                   (x10), the SAME ratio as pre-#117, only the input
+//                   changed. pcehero_nano_top.v's AUD_INC retuned to match
+//                   (61947, was 57358/57266) so the audio sample rate stays
+//                   ~48 kHz -- see that file's #34 comment block.
 //
 // clk_ram_sdram is still the 270-deg shifted copy for the chip pin; 270 deg of
 // the new 12.821 ns clk_ram period = 9.615 ns (was 9.259 at 81.0, 8.889 at
@@ -105,8 +108,8 @@ module clocks_slow (
 
     output wire clk_sys,      // 39.0 MHz     -> pce_top CLK (#117b, was 40.5/42.1875)
     output wire clk_ram,      // 78.0 MHz     -> the SDRAM CONTROLLER's logic (#117b, was 81.0/84.375)
-    output wire clk_pixel,    // 28.08 MHz    -> DVI pixel clock, decoupled from clk_sys (#117)
-    output wire clk_pixel_x5, // 140.4 MHz    -> DVI serialiser, decoupled from clk_sys (#117)
+    output wire clk_pixel,    // 26.0 MHz     -> DVI pixel clock = clk_sys*2/3 (#118, was 28.08/28.125)
+    output wire clk_pixel_x5, // 130.0 MHz    -> DVI serialiser = clk_sys*10/3 (#118, was 140.4/140.625)
 
     // 78.0 MHz, PHASE SHIFTED 270 deg -> the SDRAM CHIP's clock pin.
     //
@@ -181,21 +184,37 @@ defparam rpll_inst.DEVICE = "GW2AR-18C";
 // CPU->VDC-CE cone (#94/#103/#105) to -57 ns TNS (build 2f330c6). This keeps
 // the encoder off clk_sys entirely -- only the line-buffer write is there.
 //
-//   clk_pixel     = 28.08 MHz    (#117: was clk_sys*2/3=28.125; now independent
-//                                  of clk_sys entirely, see the #117 header note)
-//   clk_pixel_x5  = 140.4 MHz    (#117: was clk_sys*10/3=140.625; 5x)
+//   clk_pixel     = clk_sys * 2/3  = 26.0 MHz   (#118, was 28.08 at #117,
+//                                     28.125 pre-#117 -- 2730 clk_sys /
+//                                     source line -> 1820 clk_pixel -> OLINE 910)
+//   clk_pixel_x5  = clk_sys * 10/3 = 130.0 MHz  (#118, was 140.4/140.625; 5x)
 //
-// rpll_hdmi: CLKIN = clkin_27m (#117: was clk_sys -- decoupled, see header),
-//   IDIV_SEL=4 (/5), FBDIV_SEL=25 (x26) -> CLKOUT = 27 * 26/5 = 140.4 MHz.
-//   PFD = 27/5 = 5.4 MHz   (>= 3, in range)
-//   VCO = 140.4 * 4 = 561.6 MHz   (400-1200, in range;  ODIV_SEL=4)
+// rpll_hdmi: CLKIN = clk_sys (#118: reverted from the crystal, #117 -- see
+//   header), IDIV_SEL=2 (/3), FBDIV_SEL=9 (x10) -> CLKOUT =
+//   clk_pixel_x5 = 39.0 * 10/3 = 130.0 MHz.
+//   PFD = 39.0/3 = 13.0 MHz   (>= 3, in range)
+//   VCO = 130.0 * 4 = 520.0 MHz   (400-1200, in range;  ODIV_SEL=4)
 // clkdiv_pixel: clk_pixel = clk_pixel_x5 / 5  (the hdl-util Gowin pattern).
 //
 // Through #106/#104 this rPLL was fed from clk_sys (cascaded off a divided PLL
 // output -- build 2f330c6 confirmed Gowin locks that arrangement even at
-// 210.9 MHz). #117 (2026-09-14) moved it to the raw crystal instead so a
-// clk_sys retune can never again move the picture's clock as a side effect --
-// see the #117 note at the top of this file for why that mattered here.
+// 210.9 MHz).
+//
+// #117 (2026-09-14) moved this to the raw crystal, on paper to stop a clk_sys
+// retune from ever moving the picture's clock as a side effect. #118: flashed
+// build 61 (0xE3BA), Dennis: "it does not have an image, my monitor says HDMI
+// signal not found, goes dead, and after a few secs it comes back with that
+// message and goes black again" -- cycling, which reads as the new
+// crystal-sourced PLL config not locking cleanly, not merely an off
+// frequency (a sink usually just rejects a wrong-but-stable rate outright,
+// it does not cycle). **REVERTED to the cascaded topology** -- same IDIV/
+// FBDIV ratio this rPLL has always used, proven to lock on this exact
+// silicon since 2f330c6, just fed by the now-slower clk_sys (39.0 MHz ->
+// clk_pixel_x5 = 39.0*10/3 = 130.0 MHz exactly) instead of a from-scratch
+// config nobody had run on hardware. This reintroduces clk_pixel scaling
+// proportionally with clk_sys (the thing #117 tried to avoid) -- accepted
+// for #118's diagnostic purpose: isolate whether the NEW PLL config was the
+// fault before deciding whether decoupling is worth re-attempting differently.
 
 rPLL rpll_hdmi (
     .CLKOUT   (clk_pixel_x5),
@@ -205,7 +224,7 @@ rPLL rpll_hdmi (
     .CLKOUTD3 (),
     .RESET    (gnd),
     .RESET_P  (gnd),
-    .CLKIN    (clkin_27m),
+    .CLKIN    (clk_sys),
     .CLKFB    (gnd),
     .FBDSEL   ({gnd,gnd,gnd,gnd,gnd,gnd}),
     .IDSEL    ({gnd,gnd,gnd,gnd,gnd,gnd}),
@@ -215,11 +234,11 @@ rPLL rpll_hdmi (
     .FDLY     ({vcc,vcc,vcc,vcc})
 );
 
-defparam rpll_hdmi.FCLKIN = "27";           // #117: was "42.1875" (clk_sys) -- now the crystal
+defparam rpll_hdmi.FCLKIN = "39";           // #118: was "27" (crystal, #117) -- back to clk_sys
 defparam rpll_hdmi.DYN_IDIV_SEL = "false";
-defparam rpll_hdmi.IDIV_SEL = 4;            // #117: divide by 5 (was /3)
+defparam rpll_hdmi.IDIV_SEL = 2;            // #118: divide by 3 (was /5 at #117; /3 pre-#117 too)
 defparam rpll_hdmi.DYN_FBDIV_SEL = "false";
-defparam rpll_hdmi.FBDIV_SEL = 25;          // #117: multiply by 26 (was x10) -> 140.4 MHz
+defparam rpll_hdmi.FBDIV_SEL = 9;           // #118: multiply by 10 -> 130.0 MHz (was x26/140.4 at #117)
 defparam rpll_hdmi.DYN_ODIV_SEL = "false";
 defparam rpll_hdmi.ODIV_SEL = 4;
 defparam rpll_hdmi.PSDA_SEL = "0000";
@@ -250,8 +269,8 @@ defparam clkdiv_inst.DIV_MODE = "2";
 defparam clkdiv_inst.GSREN = "false";
 
 // ---------------------------------------------------------------------------
-// 140.4 MHz -> 28.08 MHz  (#106: clk_pixel = clk_pixel_x5 / 5, unchanged; #117
-// changed the numerator, not this divider)
+// 130.0 MHz -> 26.0 MHz  (#106: clk_pixel = clk_pixel_x5 / 5, unchanged; #117/
+// #118 changed the numerator, not this divider)
 CLKDIV clkdiv_pixel (
     .CLKOUT (clk_pixel),
     .HCLKIN (clk_pixel_x5),

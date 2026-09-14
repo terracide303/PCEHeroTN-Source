@@ -1022,10 +1022,11 @@ pce_scandoubler scandoubler (
 // wants OFFSET BINARY -- flip the sign bit (the "signed-PCM trap",
 // PARTS_CATALOGUE.md / the #34 card).  o_psg_sl/sr are signed 16-bit.
 localparam integer      AUD_ACC_W = 25;              // > clog2(clk_pixel + 48k)
-// #117 (2026-09-14): clk_pixel is 28.08 MHz on this build, not 28.125 -- see
-// rtl/clocks_slow.v's #117 note (decoupled from clk_sys for the audio-margin
-// clock cut). AUD_INC retuned to match so the audio sample rate stays ~48 kHz.
-localparam [AUD_ACC_W-1:0] AUD_INC = 25'd57358;      // round(48000 * 2**25 / 28_080_000)
+// #118 (2026-09-14): clk_pixel is 26.0 MHz on this build, not 28.125 -- see
+// rtl/clocks_slow.v's #118 note (clk_pixel reverted to scaling with clk_sys,
+// now 39.0 MHz, after #117's decoupled PLL broke the picture on hardware).
+// AUD_INC retuned to match so the audio sample rate stays ~48 kHz.
+localparam [AUD_ACC_W-1:0] AUD_INC = 25'd61947;      // round(48000 * 2**25 / 26_000_000)
                                                     // -- MSB of a 25-bit acc has
                                                     //    posedges at ~48 kHz
 reg  [AUD_ACC_W-1:0] aud_acc    = {AUD_ACC_W{1'b0}};
@@ -1070,13 +1071,13 @@ pce_hdmi_di #(
     // identity), desyncing packet_picker from packet_assembler.counter.  Fixed in
     // pce_hdmi_di.v (3773524).  This build re-enables the layer with the fix in.
     .DI_ENABLE(1),
-    // #117 (2026-09-14): 28_080_000.0, not 28_125_000.0 -- clk_pixel is really
-    // 28.08 MHz on this build (rtl/clocks_slow.v's #117 note). This feeds the
+    // #118 (2026-09-14): 26_000_000.0, not 28_125_000.0 -- clk_pixel is really
+    // 26.0 MHz on this build (rtl/clocks_slow.v's #118 note). This feeds the
     // ACR N/CTS math (audio_clock_regeneration_packet.sv) inside packet_picker;
     // leaving it at the old value would make the HDMI sink's audio clock
     // regeneration target the wrong rate even though clk_audio's own AUD_INC
     // (above) is already correctly retuned.
-    .VIDEO_RATE(28_080_000.0), .AUDIO_RATE(48_000), .AUDIO_BIT_WIDTH(16),
+    .VIDEO_RATE(26_000_000.0), .AUDIO_RATE(48_000), .AUDIO_BIT_WIDTH(16),
     .VIDEO_ID_CODE(2)
 ) hdmi_di (
     .clk_pixel   (clk_pixel),

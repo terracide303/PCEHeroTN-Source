@@ -38,20 +38,20 @@ create_generated_clock -name clk_ram -source [get_ports {ex_clk_27m}] -master_cl
 # and their crossings are real paths, not CDC.
 create_generated_clock -name clk_sys -source [get_pins {clocks_inst/rpll_inst/CLKOUT}] -master_clock clk_ram -divide_by 2 [get_pins {clocks_inst/clkdiv_inst/CLKOUT}]
 
-# #106 (DUAL-CLOCK): the DVI pixel/serialiser clocks. #117 (2026-09-14) moved
-# rpll_hdmi off clk_sys onto the raw crystal (ex_clk_27m) directly -- through
-# #104/#106 clk_pixel scaled PROPORTIONALLY with clk_sys (cascaded PLL), so
-# #117's audio-margin clk_sys cut would otherwise have dragged the HDMI pixel
-# clock down by the same amount, risking the TV losing sync as a side effect of
-# an audio test (see rtl/clocks_slow.v's #117 header note for the full
-# reasoning). rpll_hdmi now makes clk_pixel_x5 = 27 * 26/5 = 140.4 MHz (was
-# clk_sys*10/3 = 140.625 -- -0.16%, inside normal HDMI/DVI tolerance); clkdiv_pixel
-# still divides that by 5 for clk_pixel = 28.08 MHz (was 28.125). Both are now
-# frequency-locked to ex_clk_27m, not clk_sys -- the scandoubler still runs its
-# encoder off the clk_sys timing budget, just no longer off clk_sys's own rate
-# -- v1 ran clk_pixel = clk_sys and the encoder on clk_sys blew the CPU->VDC-CE
-# cone (build 2f330c6); that lesson is unaffected by this change.
-create_generated_clock -name clk_pixel_x5 -source [get_ports {ex_clk_27m}] -master_clock ex_clk_27m -multiply_by 26 -divide_by 5 [get_pins {clocks_inst/rpll_hdmi/CLKOUT}]
+# #106 (DUAL-CLOCK): the DVI pixel/serialiser clocks. #117 (2026-09-14) tried
+# moving rpll_hdmi off clk_sys onto the raw crystal directly, to stop a
+# clk_sys retune ever dragging the HDMI pixel clock with it -- flashed as
+# build 61, #118: Dennis saw "HDMI signal not found", cycling on/off, which
+# reads as the new from-scratch PLL config not locking cleanly. **REVERTED**:
+# rpll_hdmi is fed from clk_sys again (proven topology since #106/2f330c6),
+# just at the new slower clk_sys rate -- clk_pixel_x5 = clk_sys*10/3 = 130.0
+# MHz (was 140.4 at #117, 140.625 pre-#117); clkdiv_pixel still divides that
+# by 5 for clk_pixel = 26.0 MHz (was 28.08, 28.125). Both are frequency-locked
+# to clk_sys again -- the scandoubler still runs its encoder off the clk_sys
+# timing budget, not clk_sys itself -- v1 ran clk_pixel = clk_sys and the
+# encoder on clk_sys blew the CPU->VDC-CE cone (build 2f330c6); that lesson is
+# unaffected by this change.
+create_generated_clock -name clk_pixel_x5 -source [get_pins {clocks_inst/clkdiv_inst/CLKOUT}] -master_clock clk_sys -multiply_by 10 -divide_by 3 [get_pins {clocks_inst/rpll_hdmi/CLKOUT}]
 create_generated_clock -name clk_pixel -source [get_pins {clocks_inst/rpll_hdmi/CLKOUT}] -master_clock clk_pixel_x5 -divide_by 5 [get_pins {clocks_inst/clkdiv_pixel/CLKOUT}]
 
 # The clk_sys <-> clk_pixel crossing in pce_scandoubler is a real CDC and is
@@ -60,10 +60,9 @@ create_generated_clock -name clk_pixel -source [get_pins {clocks_inst/rpll_hdmi/
 # source line/frame edges cross via 2-FF toggle synchronisers. So group the two
 # pixel clocks async from clk_sys/clk_ram -- analysing paths between them would
 # be noise. clk_pixel <-> clk_pixel_x5 stay synchronous (same group), 1:5, which
-# is what the serialiser needs. ex_clk_27m carries no logic -- it is now the
-# reference for BOTH rpll_inst and rpll_hdmi (#117), two separate PLL instances
-# with no fixed phase relationship to each other despite the shared reference,
-# so clk_sys/clk_ram and clk_pixel/clk_pixel_x5 stay genuinely async groups.
+# is what the serialiser needs. ex_clk_27m carries no logic (rpll_inst ref
+# only -- #118 reverted rpll_hdmi back off the crystal onto clk_sys, see the
+# #117/#118 history above).
 #
 # -group needs [get_clocks {...}], not a bare brace list -- confirmed against
 # MSXHeroTN's working Z80_goauld.sdc (Windows side, 2026-08-24).
