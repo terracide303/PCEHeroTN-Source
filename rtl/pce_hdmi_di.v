@@ -152,8 +152,11 @@ module pce_hdmi_di #(
     input  wire        hsync,         // high in active, low during the pulse
     input  wire        vsync,         // high in active, low during the pulse
 
-    // 16-bit OFFSET-BINARY samples (top level flips the sign bit of the PSG's
-    // two's-complement output -- the "signed-PCM trap", PARTS_CATALOGUE.md / #34)
+    // 16-bit TWO'S COMPLEMENT samples, passed through unchanged from the PSG
+    // (#119, 2026-09-14: the "signed-PCM trap" sign-bit flip this comment
+    // used to describe was itself the bug -- IEC 60958 linear PCM is two's
+    // complement, no offset-binary conversion involved; see the #34 comment
+    // block in pcehero_nano_top.v for the full correction)
     input  wire [AUDIO_BIT_WIDTH-1:0] audio_word_l,
     input  wire [AUDIO_BIT_WIDTH-1:0] audio_word_r,
     input  wire        aspect_16_9,   // 0 = 4:3 (#109)

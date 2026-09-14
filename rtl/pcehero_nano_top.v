@@ -1018,9 +1018,38 @@ pce_scandoubler scandoubler (
 // chunk of audio every few seconds (NanoMig's note).  The sample word is
 // latched ONE clk_pixel after the clk_audio edge: the hdmi packet path latches
 // it on that edge, so updating it on the edge too races data against clock and
-// the samples come out noisy.  The PSG output is two's complement; HDMI L-PCM
-// wants OFFSET BINARY -- flip the sign bit (the "signed-PCM trap",
-// PARTS_CATALOGUE.md / the #34 card).  o_psg_sl/sr are signed 16-bit.
+// the samples come out noisy.
+//
+// #119 (2026-09-14): THE "SIGNED-PCM TRAP" WAS WRONG -- CORRECTED. This
+// project has carried "PSG output is two's complement; HDMI L-PCM wants
+// OFFSET BINARY -- flip the sign bit" since early #34 work, sourced from
+// NanoMig's tang_nano20k_top.sv COMMENT ("Convert signed two's complement ->
+// offset binary: flip sign bit"). Audio finally reached HDMI this session
+// (build 62) and came through "crazy loud.. super over loud", then -18 dB and
+// -12 dB attenuation (builds 63/64) came back as "no sound at all" and
+// "completely overblown distorted loud like before" -- a pattern that does
+// not fit a plain gain problem (halving/quartering amplitude should not swing
+// between silence and undiminished distortion). Re-read NanoMig's ACTUAL
+// EXECUTED CODE, not its comment: `audio_reg[0] <= {scaled_audio_left[14],
+// scaled_audio_left[14:0]};` -- that is sign-bit REPLICATION (14 repeated as
+// the new MSB), i.e. plain sign-EXTENSION from 15 to 16 bits, NOT a flip
+// (`~`). NanoMig's own comment describing its own code is wrong; its code is
+// what actually ships and works. Cross-checked against the spec
+// `audio_sample_packet.sv` itself cites (`See Section 5.3.4 ... IEC 60958
+// frames`): IEC 60958 (S/PDIF) linear PCM samples are TWO'S COMPLEMENT --
+// there is no offset-binary convention in that standard. Our `~o_psg_sl[15]`
+// sign flip was flipping already-correct two's-complement audio into the
+// wrong encoding on every sample -- exactly the kind of bug that reads as
+// "loud and distorted" (a sign-bit XOR on real audio data produces sharp,
+// broadband discontinuities, not a clean gain change) and explains why
+// attenuating it never fixed the character, only the amplitude. **Fixed: no
+// sign flip, o_psg_sl/sr pass through as the two's-complement values they
+// already are.** Attenuation (builds 63/64) also reverted for this trial --
+// one variable, per the source-ladder discipline: test whether removing the
+// encoding bug alone accounts for "crazy loud" before deciding whether any
+// separate gain trim is still needed on top. `aud_word_l`/`_r` reset value
+// corrected too: two's-complement silence is `16'h0000`, not the offset-
+// binary midscale `16'h8000` this file used to reset to.
 localparam integer      AUD_ACC_W = 25;              // > clog2(clk_pixel + 48k)
 // #118 (2026-09-14): clk_pixel is 26.0 MHz on this build, not 28.125 -- see
 // rtl/clocks_slow.v's #118 note (clk_pixel reverted to scaling with clk_sys,
@@ -1029,46 +1058,18 @@ localparam integer      AUD_ACC_W = 25;              // > clog2(clk_pixel + 48k)
 localparam [AUD_ACC_W-1:0] AUD_INC = 25'd61947;      // round(48000 * 2**25 / 26_000_000)
                                                     // -- MSB of a 25-bit acc has
                                                     //    posedges at ~48 kHz
-// #119 (2026-09-14): first hardware listen (build 62, 0x7AE2) -- Dennis:
-// "the sound is working too but it's crazy loud.. super over loud." The raw
-// PSG mix was going out at full digital scale with no headroom -- real HDMI
-// sinks/TVs expect line-level PCM, not 0 dBFS peaks, and the PC Engine's own
-// analog output stage would never have presented this level either. Attenuate
-// the SIGNED value before the offset-binary conversion (attenuating after
-// would shift around the wrong zero point -- offset-binary's zero code is
-// 16'h8000, not 0).
-//
-// Arithmetic right shift written as sign-bit replication + a bit select, not
-// `$signed()`/`>>>` on a `signed` wire, to remove any doubt about how Gowin
-// synthesizes that combination. Verified by hand: o_psg_sl=16'hFFF8 (-8),
-// ATT_SHIFT=3 -> {3'b111, o_psg_sl[15:3]} = 16'hFFFF (-1) = -8>>>3. Correct.
-//
-// ATT_SHIFT=3 (-18.06 dB, build 63, 0xED43) tried first -- the standard
-// broadcast "0 VU" headroom convention -- and Dennis reported NO SOUND AT
-// ALL, not just quieter. Re-verified the shift produces a BYTE-IDENTICAL
-// bitstream to build 63 whether written as $signed()/>>> or this
-// replication form -- Gowin synthesizes both the same way, so the shift
-// logic itself is not the bug; -18 dB was simply too aggressive a cut for
-// this TV/speaker setup, not silent by mistake. ATT_SHIFT=2 (-12.04 dB, a
-// quarter of full scale) is the next data point, between "crazy loud" (0 dB)
-// and "nothing" (-18 dB) -- still a real cut, still a guess pending Dennis's
-// ear, not a measured-correct value.
-localparam integer ATT_SHIFT = 2;
-wire [15:0] psg_sl_att = {{ATT_SHIFT{o_psg_sl[15]}}, o_psg_sl[15:ATT_SHIFT]};
-wire [15:0] psg_sr_att = {{ATT_SHIFT{o_psg_sr[15]}}, o_psg_sr[15:ATT_SHIFT]};
-
 reg  [AUD_ACC_W-1:0] aud_acc    = {AUD_ACC_W{1'b0}};
 reg                  clk_audio  = 1'b0;
 reg                  aud_tick   = 1'b0;
-reg  [15:0]          aud_word_l = 16'h8000;   // offset-binary midscale = silence
-reg  [15:0]          aud_word_r = 16'h8000;
+reg  [15:0]          aud_word_l = 16'h0000;   // two's-complement zero = silence
+reg  [15:0]          aud_word_r = 16'h0000;
 always @(posedge clk_pixel) begin
     aud_acc   <= aud_acc + AUD_INC;
     clk_audio <= aud_acc[AUD_ACC_W-1];
     aud_tick  <= (clk_audio != aud_acc[AUD_ACC_W-1]);   // 1 clk_pixel after each edge
     if (aud_tick) begin
-        aud_word_l <= {~psg_sl_att[15], psg_sl_att[14:0]};
-        aud_word_r <= {~psg_sr_att[15], psg_sr_att[14:0]};
+        aud_word_l <= o_psg_sl;
+        aud_word_r <= o_psg_sr;
     end
 end
 
