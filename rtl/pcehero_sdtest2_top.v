@@ -1,0 +1,376 @@
+//
+// pcehero_sdtest2_top.v - #112 implementation-order step 2: hardware soak
+// test for the new bank-interleaved SDRAM engine (rtl/pce_sdram_bank2.v).
+//
+// Same job as pcehero_sdtest_top.v (build 1-4, 2026-08-30): write a known,
+// address-derived pattern, read it back forever, count mismatches on real
+// silicon. Same harness shape, deliberately -- that harness already answered
+// "does the reset/write/read/refresh sequence work on this chip", so nothing
+// about its shape needs re-proving. **What is new here** is the engine under
+// test and, for the first time, TWO INDEPENDENT client state machines driving
+// TWO SDRAM BANKS CONCURRENTLY -- ROM's bank (0) and WRAM's bank (1), each
+// with its own write-then-loop-read FSM, running with no coordination between
+// them. That is the actual shape of #111/#112's problem (ROM and WRAM
+// competing for the controller) and the thing sim (sim/tb_bank2.v's
+// concurrent phase) already measured clean in a behavioural model with no
+// tRC/tRCD timing (docs/captures/bank_interleave_spec.md S6's stated caveat).
+// This build is what that caveat says is still needed: does BANK_DELAY=10 /
+// BANK_WRITE_DELAY=12 hold on the real chip.
+//
+// **This build contains no PC Engine at all** -- same as its predecessor.
+// No CPU, no VDC, no HDMI, no flash. Ticket #112's own gate 1 is this build
+// soaking clean for at least as long as the standing 865-million-read-pass
+// bar pcehero_sdtest_top.v (build 4) already cleared.
+//
+// WHY A SEPARATE TOP, NOT AN EDIT TO pcehero_sdtest_top.v
+// ---------------------------------------------------------------------------
+// Rule 16, one variable per build. pcehero_sdtest_top.v proved
+// source/nanomig/sdram.sv (the OLD serial engine) clean; keeping it untouched
+// keeps that result available as a fallback/reference build rather than
+// overwriting it with the new engine's result under the same name.
+//
+// WHY NOT ALSO RE-SIMULATE THIS EXACT TOP BEFORE FLASHING
+// ---------------------------------------------------------------------------
+// pce_sdram_bank2.v itself is already sim-proven against randomised
+// concurrent adversarial traffic, worse than anything this deterministic
+// sweep can produce (sim/tb_bank2.v, PASS, negative control confirmed live).
+// What's new in THIS file is wiring, not scheduling logic: two copies of the
+// exact FSM shape pcehero_sdtest_top.v already proved on hardware across
+// builds 1-4 (write full range, then loop-read forever, toggle-ack edge
+// detect, address-folded pattern). The thing this build exists to answer --
+// whether BANK_DELAY/BANK_WRITE_DELAY hold at real tRC/tRCD -- is exactly the
+// class of question the gate reserves for hardware (sim/sdram_model.v is
+// behavioural and provably cannot answer it, S6). Simulating the wiring
+// again would re-prove what's already proven and skip past the one thing
+// only hardware can say.
+//
+// TWO CLIENTS, TWO INDEPENDENT HEARTBEATS -- WHY NOT ONE
+// ---------------------------------------------------------------------------
+// A single combined heartbeat (toggling whenever EITHER client completes a
+// pass) would keep blinking if only one of the two engines stalled -- exactly
+// the silence-with-two-causes trap rule 11 warns about, and exactly the
+// failure this build is most likely to expose if BANK_DELAY is too short for
+// one bank under the other bank's concurrent pressure. Two lamps, two
+// independent proofs of life, at the cost of coarser mismatch counts (2 bits
+// per client instead of 4) -- see the LED map at the bottom.
+//
+// THE PATTERN IS ADDRESS-DERIVED AND CLIENT-DISTINGUISHED
+// ---------------------------------------------------------------------------
+// Same reasoning as the original build's header: a constant pattern cannot
+// catch a stuck-at chip or an address decoder that aliases every row onto
+// one. Folding the 19-bit per-bank address into all 32 bits catches both.
+// The two clients additionally XOR a DIFFERENT constant (A5A5A5A5 vs
+// 5A5A5A5A) so that if the bank-select wiring is wrong and a read from one
+// client's bank is silently answered by the other's, the mismatch is
+// guaranteed to be visible rather than accidentally passing.
+//
+
+module pcehero_sdtest2_top (
+    input  wire ex_clk_27m,
+
+    output wire [5:0] led,
+
+    // Magic port names -- the GW2AR has the SDRAM in package and Gowin infers
+    // the connection from these, so there are no .cst entries for them.
+    output wire        O_sdram_clk,
+    output wire        O_sdram_cke,
+    output wire        O_sdram_cs_n,
+    output wire        O_sdram_cas_n,
+    output wire        O_sdram_ras_n,
+    output wire        O_sdram_wen_n,
+    inout  wire [31:0] IO_sdram_dq,
+    output wire [10:0] O_sdram_addr,
+    output wire [1:0]  O_sdram_ba,
+    output wire [3:0]  O_sdram_dqm
+);
+
+// ---------------------------------------------------------------------------
+// Clocks. Same PLL as build_rom.tcl and every golden build -- clk_ram 86.4
+// MHz, clk_sys 43.2 MHz (rtl/clocks.v, unmodified/protected). Testing at a
+// different rate would prove nothing about the one that matters, and
+// pce_sdram_bank2.v's BANK_DELAY=10 is hardware-proven specifically at this
+// rate (docs/captures/bank_interleave_spec.md S2).
+wire clk_sys, clk_ram, clk_pixel, clk_pixel_x5, pll_locked;
+wire clk_ram_sdram;
+
+clocks clocks_inst (
+    .clkin_27m   (ex_clk_27m),
+    .clk_sys     (clk_sys),
+    .clk_ram     (clk_ram),
+    .clk_pixel   (clk_pixel),
+    .clk_pixel_x5(clk_pixel_x5),
+    .clk_ram_sdram(clk_ram_sdram),
+    .locked      (pll_locked)
+);
+
+reg [17:0] rst_cnt = 0;
+always @(posedge clk_ram) if (!rst_cnt[17]) rst_cnt <= rst_cnt + 1'b1;
+wire rstn = rst_cnt[17];
+
+// ---------------------------------------------------------------------------
+// The engine under test.
+wire        sd_cke, sd_cs, sd_we, sd_ras, sd_cas;
+wire [10:0] sd_addr;
+wire [3:0]  sd_dqm;
+wire [1:0]  sd_ba;
+wire        ram_ready;
+
+reg  [18:0] rom_addr,  wram_addr;
+reg  [31:0] rom_din,   wram_din;
+wire [31:0] rom_dout,  wram_dout;
+reg         rom_req,   wram_req;
+reg         rom_we,    wram_we;
+wire        rom_ack,   wram_ack;
+
+pce_sdram_bank2 #(
+    .RAM_CLOCK_SPEED(86_400_000)   // rtl/clocks.v's real, unmodified output
+) ram (
+    .clk     (clk_ram),
+    .reset_n (rstn),
+    .ready   (ram_ready),
+
+    // Both clients always write/read all four byte lanes -- dqm tied low.
+    .rom_addr(rom_addr), .rom_din(rom_din), .rom_dout(rom_dout),
+    .rom_dqm (4'h0), .rom_req(rom_req), .rom_we(rom_we), .rom_ack(rom_ack),
+
+    .wram_addr(wram_addr), .wram_din(wram_din), .wram_dout(wram_dout),
+    .wram_dqm (4'h0), .wram_req(wram_req), .wram_we(wram_we), .wram_ack(wram_ack),
+
+    .sd_data (IO_sdram_dq),
+    .sd_addr (sd_addr),
+    .sd_dqm  (sd_dqm),
+    .sd_ba   (sd_ba),
+    .sd_cke  (sd_cke),
+    .sd_cs   (sd_cs),
+    .sd_we   (sd_we),
+    .sd_ras  (sd_ras),
+    .sd_cas  (sd_cas)
+);
+
+// **THE CHIP GETS THE SHIFTED CLOCK, THE CONTROLLER GETS clk_ram** -- same
+// #75-derived margin the original sdtest top and every golden build rely on.
+assign O_sdram_clk   = clk_ram_sdram;
+assign O_sdram_cke   = sd_cke;
+assign O_sdram_cs_n  = sd_cs;
+assign O_sdram_ras_n = sd_ras;
+assign O_sdram_cas_n = sd_cas;
+assign O_sdram_wen_n = sd_we;
+assign O_sdram_addr  = sd_addr;
+assign O_sdram_ba    = sd_ba;
+assign O_sdram_dqm   = sd_dqm;
+
+// ---------------------------------------------------------------------------
+// Two test engines, identical shape, independent state, one per client/bank.
+//
+// `*_ack` TOGGLES; edge-detected, not compared against a level -- reading it
+// as a level would hang on the first access (pcehero_sdtest_top.v's own
+// lesson, build 1).
+localparam [18:0] LAST_ADDR = 19'h7FFFF;   // this bank's whole 2 MB (524,288 words)
+
+localparam T_IDLE  = 3'd0,
+           T_WR    = 3'd1,
+           T_WRACK = 3'd2,
+           T_RD    = 3'd3,
+           T_RDACK = 3'd4;
+
+// ---- ROM channel -----------------------------------------------------
+reg ack_d_rom = 0;
+always @(posedge clk_ram) ack_d_rom <= rom_ack;
+wire ack_edge_rom = (rom_ack != ack_d_rom);
+
+wire [31:0] rom_pattern = {rom_addr, rom_addr[12:0]} ^ 32'hA5A5A5A5;
+
+reg [2:0] tstate_rom = T_IDLE;
+reg [1:0] mism_rom   = 0;   // saturates at 3 -- see header, LED budget
+reg       pass_tog_rom = 0;
+
+always @(posedge clk_ram) begin
+    if (!rstn) begin
+        tstate_rom <= T_IDLE;
+        rom_req    <= 1'b0;
+        rom_we     <= 1'b0;
+        rom_addr   <= 19'd0;
+        rom_din    <= 32'd0;
+        mism_rom   <= 2'd0;
+        pass_tog_rom <= 1'b0;
+    end else begin
+        case (tstate_rom)
+        T_IDLE:
+            if (ram_ready) begin
+                rom_addr <= 19'd0;
+                tstate_rom <= T_WR;
+            end
+        T_WR: begin
+            rom_din <= rom_pattern;
+            rom_we  <= 1'b1;
+            rom_req <= ~rom_req;
+            tstate_rom <= T_WRACK;
+        end
+        T_WRACK:
+            if (ack_edge_rom) begin
+                if (rom_addr == LAST_ADDR) begin
+                    rom_addr <= 19'd0;
+                    tstate_rom <= T_RD;
+                end else begin
+                    rom_addr <= rom_addr + 1'b1;
+                    tstate_rom <= T_WR;
+                end
+            end
+        T_RD: begin
+            rom_we  <= 1'b0;
+            rom_req <= ~rom_req;
+            tstate_rom <= T_RDACK;
+        end
+        T_RDACK:
+            if (ack_edge_rom) begin
+                if (rom_dout != rom_pattern && mism_rom != 2'd3)
+                    mism_rom <= mism_rom + 1'b1;
+                if (rom_addr == LAST_ADDR) begin
+                    // Loop, never write again -- a location written wrongly
+                    // fails every pass; a read race lands somewhere new each
+                    // time; nothing rewriting the array makes this a refresh
+                    // soak for as long as the board stays on.
+                    pass_tog_rom <= ~pass_tog_rom;
+                    rom_addr <= 19'd0;
+                    tstate_rom <= T_RD;
+                end else begin
+                    rom_addr <= rom_addr + 1'b1;
+                    tstate_rom <= T_RD;
+                end
+            end
+        default: tstate_rom <= T_IDLE;
+        endcase
+    end
+end
+
+// ---- WRAM channel ------------------------------------------------------
+reg ack_d_wram = 0;
+always @(posedge clk_ram) ack_d_wram <= wram_ack;
+wire ack_edge_wram = (wram_ack != ack_d_wram);
+
+wire [31:0] wram_pattern = {wram_addr, wram_addr[12:0]} ^ 32'h5A5A5A5A;
+
+reg [2:0] tstate_wram = T_IDLE;
+reg [1:0] mism_wram   = 0;
+reg       pass_tog_wram = 0;
+
+always @(posedge clk_ram) begin
+    if (!rstn) begin
+        tstate_wram <= T_IDLE;
+        wram_req    <= 1'b0;
+        wram_we     <= 1'b0;
+        wram_addr   <= 19'd0;
+        wram_din    <= 32'd0;
+        mism_wram   <= 2'd0;
+        pass_tog_wram <= 1'b0;
+    end else begin
+        case (tstate_wram)
+        T_IDLE:
+            if (ram_ready) begin
+                wram_addr <= 19'd0;
+                tstate_wram <= T_WR;
+            end
+        T_WR: begin
+            wram_din <= wram_pattern;
+            wram_we  <= 1'b1;
+            wram_req <= ~wram_req;
+            tstate_wram <= T_WRACK;
+        end
+        T_WRACK:
+            if (ack_edge_wram) begin
+                if (wram_addr == LAST_ADDR) begin
+                    wram_addr <= 19'd0;
+                    tstate_wram <= T_RD;
+                end else begin
+                    wram_addr <= wram_addr + 1'b1;
+                    tstate_wram <= T_WR;
+                end
+            end
+        T_RD: begin
+            wram_we  <= 1'b0;
+            wram_req <= ~wram_req;
+            tstate_wram <= T_RDACK;
+        end
+        T_RDACK:
+            if (ack_edge_wram) begin
+                if (wram_dout != wram_pattern && mism_wram != 2'd3)
+                    mism_wram <= mism_wram + 1'b1;
+                if (wram_addr == LAST_ADDR) begin
+                    pass_tog_wram <= ~pass_tog_wram;
+                    wram_addr <= 19'd0;
+                    tstate_wram <= T_RD;
+                end else begin
+                    wram_addr <= wram_addr + 1'b1;
+                    tstate_wram <= T_RD;
+                end
+            end
+        default: tstate_wram <= T_IDLE;
+        endcase
+    end
+end
+
+// ---------------------------------------------------------------------------
+// LEDs. Active low: lit = true. His LED 6 is led[0], counting from the USB-C
+// connector backwards -- same convention as every build in this repo.
+//
+//   his LED | bit    | meaning
+//   --------|--------|------------------------------------------------------
+//      6    | led[0] | ROM channel: BLINKS ONCE PER COMPLETED READ PASS.
+//              |        | Marker + self-check for the ROM engine specifically.
+//      5    | led[1] | WRAM channel: BLINKS ONCE PER COMPLETED READ PASS.
+//              |        | Marker + self-check for the WRAM engine specifically.
+//              |        | **Both 6 and 5 must be blinking for either count
+//              |        | below to mean anything -- if one is frozen, that
+//              |        | channel's engine stalled and its count is stale,
+//              |        | not zero.**
+//      4    | led[2] | ROM mismatch count, bit 0 (least significant)
+//      3    | led[3] | ROM mismatch count, bit 1 (most significant, saturates at 3)
+//      2    | led[4] | WRAM mismatch count, bit 0 (least significant)
+//      1    | led[5] | WRAM mismatch count, bit 1 (most significant, saturates at 3)
+//
+// **Both counts are 2 bits, not 4 like the original build's.** Two lamps went
+// to independent heartbeats instead (see header, "why not one") -- a
+// deliberate trade of count resolution for stall-detection, because a stall
+// on either bank under the other's concurrent load is exactly what this
+// build exists to catch, and the original build's own headline number was 1.
+// 3 ("11") means "3 or more" -- if it lands there, that is itself the finding
+// and precision beyond it does not change the verdict.
+//
+// HOW TO READ THIS BOARD
+// -----------------------------------------------------------------------
+// 1. Check LEDs 6 AND 5 are both blinking, roughly once a second each (they
+//    need not be in step -- the two channels run independently and are not
+//    expected to complete passes at exactly the same rate). Each powers up
+//    DARK (`pass_tog_*` resets to 0, and `led[n] = ~signal` -- confirmed
+//    against `rtl/pcehero_nano_top.v:1889`'s own `assign led[5] = ~1'b0; //
+//    his LED 1: OFF`, the least ambiguous reference in this repo for which
+//    pin level is dark) and stays dark through its own first write+read pass
+//    (~0.3 s, 2 MB per bank vs the original build's 8 MB) before it first
+//    toggles lit. **`pcehero_sdtest_top.v`'s own "powers up LIT" claim for
+//    this same idiom is wrong** -- same reset value, same `~signal`
+//    expression, so same actual polarity; not fixed there as part of this
+//    ticket (that build is retired, not part of #112), but do not trust that
+//    comment if reading it for reference.
+// 2. Read both counts.
+// 3. Wait a minute, read both again.
+//      * unchanged -> that channel's fault (if any) happened once, at
+//        start-up, not recurring
+//      * climbing  -> ongoing corruption on that channel
+//      * one channel's LED frozen -> that engine stalled; its count is not
+//        meaningful and the trial is over -- this is itself the ticket's
+//        answer (BANK_DELAY too short, or a deadlock in the concurrent
+//        case), not a reason to wait longer.
+//
+// Both counts zero, both heartbeats blinking, unchanged after a minute ->
+// clean. Matches gate 1 once run at least as long as the standing 865-
+// million-read-pass bar (each channel here does ~524,288 reads per pass, so
+// ~1650 passes on EACH channel independently clears that bar for that
+// channel; leave it running well past that, not just past the first sample).
+assign led[0] = ~pass_tog_rom;
+assign led[1] = ~pass_tog_wram;
+assign led[2] = ~mism_rom[0];
+assign led[3] = ~mism_rom[1];
+assign led[4] = ~mism_wram[0];
+assign led[5] = ~mism_wram[1];
+
+endmodule

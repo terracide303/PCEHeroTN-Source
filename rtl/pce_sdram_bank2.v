@@ -77,7 +77,22 @@ module pce_sdram_bank2 #(
     // (BANK_DELAY + 2) is a conservative placeholder margin, not a
     // measurement -- confirm the real tWR before the hardware soak test
     // (implementation order step 2), not before this sim testbench.
-    parameter BANK_WRITE_DELAY = 12
+    parameter BANK_WRITE_DELAY = 12,
+    // The actual clk_ram frequency this instance runs at -- feeds ONLY the
+    // refresh_schedule instances' tREF-per-row arithmetic, nothing timing-
+    // critical. Found wiring this into a real top (step 2): the default
+    // below (78 MHz) was bank_interleave_spec.md's understanding of the
+    // 2026-09-14 golden clk_ram from rtl/clocks_slow.v's OWN port-declaration
+    // comments (`:129`) -- but those comments are stale. The #105 defparam
+    // a few lines below them (`clocks_slow.v:171,184`) reverted clk_ram back
+    // to the original 86.4 MHz ratio the same session, and nothing updated
+    // the comments. Leaving this parameter at a wrong default only makes
+    // refresh fire MORE often than strictly needed (shorter real period than
+    // the calc assumes -- safe direction, same logic sdtest's own header
+    // gives for SYNC_CLOCK_SPEED), never less -- not a data-loss risk either
+    // way, but callers should pass the real figure rather than rely on this
+    // default. rtl/pcehero_sdtest2_top.v does.
+    parameter RAM_CLOCK_SPEED = 78_000_000
 ) (
     input  wire        clk,        // clk_ram. Free-running -- see header.
     input  wire        reset_n,
@@ -216,14 +231,14 @@ wire [RAS_WIDTH-1:0] refresh_addr_rom, refresh_addr_wram;
 // instance when ITS bank's refresh cycle is the one completing at the CAS
 // stage -- same signal shape as sdram_amr.sv's `cas2_port==PORT_REFRESH &&
 // cas_ba==<bank>`.
-refresh_schedule #(.ROWBITS(RAS_WIDTH)) refresh_rom (
+refresh_schedule #(.ROWBITS(RAS_WIDTH), .RAM_CLOCK_SPEED(RAM_CLOCK_SPEED)) refresh_rom (
     .clk(clk), .reset_n(reset_n),
     .refreshing(cas2_port == PORT_REFRESH && cas2_ba == 2'b00),
     .allow(allowrefresh_rom),
     .refresh_req(need_refresh_rom), .refresh_force(force_refresh_rom),
     .addr(refresh_addr_rom)
 );
-refresh_schedule #(.ROWBITS(RAS_WIDTH)) refresh_wram (
+refresh_schedule #(.ROWBITS(RAS_WIDTH), .RAM_CLOCK_SPEED(RAM_CLOCK_SPEED)) refresh_wram (
     .clk(clk), .reset_n(reset_n),
     .refreshing(cas2_port == PORT_REFRESH && cas2_ba == 2'b01),
     .allow(allowrefresh_wram),
