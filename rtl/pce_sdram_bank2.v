@@ -1,0 +1,579 @@
+//
+// pce_sdram_bank2.v
+//
+// #112 -- bank-interleaved SDRAM engine, 2 clients (ROM, work RAM), each given
+// its OWN SDRAM bank so their RAS/CAS pipeline stages can overlap instead of
+// queueing behind one another the way source/nanomig/sdram.sv's single linear
+// FSM does today. Sim-only for now -- docs/captures/bank_interleave_spec.md's
+// implementation order, step 1. NOT wired into pcehero_nano_top.v yet.
+//
+// Scheduling architecture (bank ownership, 4-stage RAS/CAS/MASK/LATCH pipeline,
+// per-bank manual refresh via ACTIVATE+auto-precharge, write-after-read DQ-bus
+// spacing) ported from Alastair Robinson's source/turbografx16_fpga/sdram_amr.sv,
+// GPLv3-or-later -- the real working bank-interleaved PC Engine controller this
+// project vendored as its rung-2 reference (bank_interleave_spec.md S2). The
+// DATAPATH is not ported: that reference is 16-bit wide (MiST board's chip);
+// this chip (TN20k onboard) is 32-bit, so command encoding, DQM generation, the
+// MODE register and CAS-latency-2 timing are reused from OUR OWN already-
+// hardware-proven source/nanomig/sdram.sv instead (spec S2, "Important
+// mismatch" / "Timing constants"). BANK_DELAY's default (10) is that file's own
+// proven post-RAS budget, not a datasheet number -- see the parameter comment.
+//
+// FREE-RUNNING BY DESIGN (spec S1b): unlike sdram.sv, this engine takes no
+// sync/video_ce input at all. sdram.sv's STATE_RAS gates EVERY transaction
+// behind a video-sync edge -- vestigial now the VDC chipset port is idle (VRAM
+// moved to block RAM, #103/#106) -- and would cap most of a pipelined engine's
+// interleaving win if carried over. Neither client here is video-timed, and
+// Robinson's own reference has no such input either.
+//
+// Bank ownership -- the ONE deliberate structural deviation from the reference
+// (spec S3): Robinson shares ROM+WRAM on bank 0 (his bandwidth pressure was
+// VRAM, not ROM/WRAM contention). Giving them SEPARATE banks is the entire
+// point of this ticket -- it is what lets their RAS/CAS stages overlap.
+//
+//   bank 0 (BA=00) -- ROM, exclusively.
+//   bank 1 (BA=01) -- work RAM, exclusively.
+//   banks 2/3      -- unused, no refresh instance for either. Nothing is ever
+//                     stored there, and refresh exists to preserve data, not
+//                     to keep the chip "healthy" (spec S2).
+//
+// CLIENT PORT SHAPE -- deliberately NOT memory_ctrl.v's byte-addressed shape.
+// This chip is natively 32-bit wide; every existing client (rom_loader,
+// wram_sdram) was written against the 16-bit-word memory_ctrl/sdram.sv port
+// and needs an adapter to sit on this engine -- exactly what pce_sdram_ctrl.v's
+// p2 port already is for the old one. That adapter is implementation-order
+// step 3 (wiring into pcehero_nano_top.v), not this step: this module's ports
+// are the plain 32-bit-word shape the physical chip actually has, so there is
+// no 16/32 stitching in the pipeline/timing code below to get wrong.
+//
+//   addr        19 bits: {row[10:0], col[7:0]} -- this client's OWN bank only,
+//               a sub-address, NOT the chip's full BA+row+col address.
+//   din/dout    32 bits, one beat per access -- no burst.
+//   dqm         4 bits, ACTIVE LOW (0 = write this byte), same convention as
+//               pce_sdram_ctrl.v's existing p2_ds/DQM generation. A read-only
+//               access may leave this 4'hF (or anything, ignored on reads).
+//   req/we/ack  req and ack are TOGGLE-style, same protocol as sdram.sv's own
+//               ch_ack/p2_ack: ack TOGGLES once the access req/we/addr/din/dqm
+//               currently describe has completed. A client changes those only
+//               when it also flips req, and holds them stable until it sees
+//               the matching ack toggle -- exactly sdram_amr.sv's port_state
+//               contract, and the same "held stable for the whole transaction"
+//               rule pce_sdram_ctrl.v already documents for its own p2 port.
+//
+`default_nettype none
+
+module pce_sdram_bank2 #(
+    // Reused, not re-derived (bank_interleave_spec.md S2 "Timing constants"):
+    // source/nanomig/sdram.sv's own STATE_RAS..STATE_READ_4 is a fixed
+    // 10-cycle post-RAS budget that has run correctly on this exact chip, at
+    // CAS latency 2, with auto-precharge on every access, since that
+    // controller shipped. That IS a hardware-validated BANK_DELAY for this
+    // chip -- no datasheet needed. Re-derive only if CAS latency changes or
+    // auto-precharge is dropped.
+    parameter BANK_DELAY = 10,
+    // NOT hardware-validated the way BANK_DELAY is -- spec S4 open question
+    // #1. sdram.sv's read and write paths share that one fixed 10-cycle loop,
+    // so it never isolated a write-specific tWR number. This default
+    // (BANK_DELAY + 2) is a conservative placeholder margin, not a
+    // measurement -- confirm the real tWR before the hardware soak test
+    // (implementation order step 2), not before this sim testbench.
+    parameter BANK_WRITE_DELAY = 12
+) (
+    input  wire        clk,        // clk_ram. Free-running -- see header.
+    input  wire        reset_n,
+    output wire        ready,
+
+    // ---- ROM client -- bank 0, exclusively -----------------------------
+    input  wire [18:0] rom_addr,
+    input  wire [31:0] rom_din,
+    output wire [31:0] rom_dout,
+    input  wire [3:0]  rom_dqm,
+    input  wire        rom_req,
+    input  wire        rom_we,
+    output reg          rom_ack,
+
+    // ---- work-RAM client -- bank 1, exclusively ------------------------
+    input  wire [18:0] wram_addr,
+    input  wire [31:0] wram_din,
+    output wire [31:0] wram_dout,
+    input  wire [3:0]  wram_dqm,
+    input  wire        wram_req,
+    input  wire        wram_we,
+    output reg          wram_ack,
+
+    // ---- physical chip, same shape as source/nanomig/sdram.sv ---------
+    inout  wire [31:0] sd_data,
+    output reg  [10:0] sd_addr,
+    output reg  [3:0]  sd_dqm,
+    output reg  [1:0]  sd_ba,
+    output reg         sd_cke,
+    output wire        sd_cs,
+    output wire        sd_we,
+    output wire        sd_ras,
+    output wire        sd_cas
+);
+
+localparam RAS_WIDTH = 11;
+localparam CAS_WIDTH = 8;
+
+// ---------------------------------------------------------------------
+// Command encoding + MODE register -- verbatim from source/nanomig/sdram.sv,
+// the proven values for this chip at CAS latency 2.
+localparam CMD_NOP          = 3'b111;
+localparam CMD_ACTIVE       = 3'b011;
+localparam CMD_READ         = 3'b101;
+localparam CMD_WRITE        = 3'b100;
+localparam CMD_PRECHARGE    = 3'b010;
+localparam CMD_AUTO_REFRESH = 3'b001;
+localparam CMD_LOAD_MODE    = 3'b000;
+
+localparam BURST_LENGTH   = 3'b000;  // single access, no burst
+localparam ACCESS_TYPE    = 1'b0;    // sequential
+localparam CAS_LATENCY    = 3'd2;
+localparam OP_MODE        = 2'b00;
+localparam NO_WRITE_BURST = 1'b1;
+localparam [10:0] MODE = {3'b0, NO_WRITE_BURST, OP_MODE, CAS_LATENCY, ACCESS_TYPE, BURST_LENGTH};
+
+reg [2:0] sd_cmd;
+assign sd_cs  = 1'b0;      // chip select tied low -- sdram.sv's own convention
+assign sd_ras = sd_cmd[2];
+assign sd_cas = sd_cmd[1];
+assign sd_we  = sd_cmd[0];
+
+// ---------------------------------------------------------------------
+// Port IDs threaded through the pipeline. PORT_REFRESH is distinct from
+// PORT_ROM/PORT_WRAM (not a flag on top of them) purely so the ack/dout logic
+// below can ignore it with a plain `default:` case arm, matching how
+// sdram_amr.sv keeps its own PORT_REFRESH separate from the real clients.
+localparam [1:0] PORT_NONE = 2'd0, PORT_ROM = 2'd1, PORT_WRAM = 2'd2, PORT_REFRESH = 2'd3;
+
+// ---------------------------------------------------------------------
+// Power-on init -- same shape as sdram_amr.sv's reset countdown: precharge
+// all banks, 8 auto-refreshes for margin, load mode. Driven by BANK_DELAY
+// rather than a tRC-derived constant, per the parameter comment above.
+reg        init = 1'b1;
+reg [4:0]  reset_cnt;
+localparam [4:0] RESET_START = 5'd20;
+
+wire init_done = ~init;
+assign ready = init_done;
+
+// ---------------------------------------------------------------------
+// Per-bank busy counter. bank 0 = ROM, bank 1 = WRAM. Counts down the
+// post-command delay (BANK_DELAY after ACTIVE, BANK_WRITE_DELAY after a
+// write's CAS) before that bank may be re-activated. MSB is the ready flag,
+// same trick sdram_amr.sv uses (`bankbusy[n][4]`).
+reg [4:0] bankbusy0, bankbusy1;
+wire      bankready0 = bankbusy0[4];
+wire      bankready1 = bankbusy1[4];
+
+// port_state -- edge-detects a NEW request exactly the way sdram_amr.sv does:
+// a client "has a fresh request" precisely when its req input differs from
+// the value we last serviced.
+reg rom_port_state, wram_port_state;
+
+// ---------------------------------------------------------------------
+// Per-bank refresh, gated on a window after that bank's OWN client's last
+// request completes -- spec S3's "rom/aram pattern", the template for a bank
+// with no video sync to hook.
+localparam [3:0] REFRESH_ALLOW_CYCLES = 4'hf;
+
+reg [3:0] romsync_ctr;   reg rom_req_d;   reg allowrefresh_rom;
+reg [3:0] wramsync_ctr;  reg wram_req_d;  reg allowrefresh_wram;
+
+always @(posedge clk or negedge reset_n) begin
+    if (!reset_n) begin
+        allowrefresh_rom  <= 1'b0;
+        allowrefresh_wram <= 1'b0;
+        rom_req_d  <= 1'b0;
+        wram_req_d <= 1'b0;
+        romsync_ctr  <= 4'd0;
+        wramsync_ctr <= 4'd0;
+    end else begin
+        rom_req_d <= rom_req;
+        if (|romsync_ctr) romsync_ctr <= romsync_ctr - 4'd1;
+        else allowrefresh_rom <= 1'b0;
+        if (rom_req_d != rom_req) begin
+            allowrefresh_rom <= 1'b1;
+            romsync_ctr      <= REFRESH_ALLOW_CYCLES;
+        end
+
+        wram_req_d <= wram_req;
+        if (|wramsync_ctr) wramsync_ctr <= wramsync_ctr - 4'd1;
+        else allowrefresh_wram <= 1'b0;
+        if (wram_req_d != wram_req) begin
+            allowrefresh_wram <= 1'b1;
+            wramsync_ctr      <= REFRESH_ALLOW_CYCLES;
+        end
+    end
+end
+
+wire need_refresh_rom,  force_refresh_rom;
+wire need_refresh_wram, force_refresh_wram;
+wire [RAS_WIDTH-1:0] refresh_addr_rom, refresh_addr_wram;
+
+// cas_ba/cas_refresh (defined below, with the pipeline stage regs) tell each
+// instance when ITS bank's refresh cycle is the one completing at the CAS
+// stage -- same signal shape as sdram_amr.sv's `cas2_port==PORT_REFRESH &&
+// cas_ba==<bank>`.
+refresh_schedule #(.ROWBITS(RAS_WIDTH)) refresh_rom (
+    .clk(clk), .reset_n(reset_n),
+    .refreshing(cas2_port == PORT_REFRESH && cas2_ba == 2'b00),
+    .allow(allowrefresh_rom),
+    .refresh_req(need_refresh_rom), .refresh_force(force_refresh_rom),
+    .addr(refresh_addr_rom)
+);
+refresh_schedule #(.ROWBITS(RAS_WIDTH)) refresh_wram (
+    .clk(clk), .reset_n(reset_n),
+    .refreshing(cas2_port == PORT_REFRESH && cas2_ba == 2'b01),
+    .allow(allowrefresh_wram),
+    .refresh_req(need_refresh_wram), .refresh_force(force_refresh_wram),
+    .addr(refresh_addr_wram)
+);
+
+// ---------------------------------------------------------------------
+// Per-bank request latch. Since each bank has exactly ONE owning client,
+// this is sdram_amr.sv's per-bank priority encoder collapsed to "the client,
+// or -- if it doesn't want a slot -- a refresh if one is due": no
+// arbitration needed, unlike the reference's shared bank 0 (rom+wram) or its
+// multiple VRAM banks. force_refresh pre-empting a pending client request
+// (rather than only firing when the client is idle) is the reference's own
+// starvation guarantee, kept as-is.
+reg                 bank_req0,  bank_req1;
+reg                 bank_we0,   bank_we1;
+reg                 bank_rfsh0, bank_rfsh1;
+reg [CAS_WIDTH-1:0] bank_col0,  bank_col1;
+reg [RAS_WIDTH-1:0] bank_row0,  bank_row1;
+reg [31:0]          bank_wdata0, bank_wdata1;
+reg [3:0]           bank_dqm0,  bank_dqm1;
+
+always @(posedge clk) begin
+    if (!force_refresh_rom && (rom_req ^ rom_port_state)) begin
+        bank_req0   <= 1'b1;
+        bank_rfsh0  <= 1'b0;
+        bank_we0    <= rom_we;
+        bank_col0   <= rom_addr[CAS_WIDTH-1:0];
+        bank_row0   <= rom_addr[18:CAS_WIDTH];
+        bank_wdata0 <= rom_din;
+        bank_dqm0   <= rom_dqm;
+    end else begin
+        bank_req0   <= need_refresh_rom;
+        bank_rfsh0  <= 1'b1;
+        bank_we0    <= 1'b0;
+        bank_dqm0   <= 4'hF;
+        bank_row0   <= refresh_addr_rom;
+    end
+end
+
+always @(posedge clk) begin
+    if (!force_refresh_wram && (wram_req ^ wram_port_state)) begin
+        bank_req1   <= 1'b1;
+        bank_rfsh1  <= 1'b0;
+        bank_we1    <= wram_we;
+        bank_col1   <= wram_addr[CAS_WIDTH-1:0];
+        bank_row1   <= wram_addr[18:CAS_WIDTH];
+        bank_wdata1 <= wram_din;
+        bank_dqm1   <= wram_dqm;
+    end else begin
+        bank_req1   <= need_refresh_wram;
+        bank_rfsh1  <= 1'b1;
+        bank_we1    <= 1'b0;
+        bank_dqm1   <= 4'hF;
+        bank_row1   <= refresh_addr_wram;
+    end
+end
+
+// ---------------------------------------------------------------------
+// Write-after-read DQ-bus spacing (CL2: one empty slot is enough -- spec S4
+// open question #4, "carry over as-is, a DQ-bus electrical constraint, not
+// project-specific"). Ported verbatim from sdram_amr.sv's `readcycles`.
+reg [1:0] readcycles;
+reg       writeblocked;
+always @(posedge clk) writeblocked <= |readcycles;
+
+// ---------------------------------------------------------------------
+// Pipeline stage registers -- RAS -> CAS -> MASK -> LATCH, one cycle each,
+// same shape as sdram_amr.sv S2, trimmed to 2 banks and CL2 only (no CL3
+// branch -- this chip never runs CL3).
+reg [1:0]           ras1_port, ras2_port;
+reg [1:0]           ras_ba;
+reg [CAS_WIDTH-1:0] ras_col;
+reg                 ras_wr;
+reg [31:0]          ras_wdata;
+reg [3:0]           ras_dqm;
+
+reg [1:0]            cas1_port, cas2_port;
+reg [1:0]            cas_ba, cas2_ba;
+reg [RAS_WIDTH-1:0]  cas_addr;   // becomes sd_addr the FOLLOWING cycle
+reg                  cas_wr;
+reg [31:0]           cas_wdata;
+reg [3:0]            cas_dqm;
+
+reg [1:0] mask2_port;
+reg       mask_wr;
+
+reg [1:0] latch1_port, latch2_port;
+
+reg        drive_dq;
+reg [31:0] dq_reg;
+assign sd_data = drive_dq ? dq_reg : {32{1'bz}};
+
+// #75-style: register the physical bus one clk_ram behind the pins, matching
+// source/nanomig/sdram.sv's proven read-capture margin (CL+2 slack instead
+// of sampling the pins combinationally at exactly CAS_LATENCY).
+reg [31:0] sd_data_q;
+always @(posedge clk) sd_data_q <= sd_data;
+
+always @(posedge clk, negedge reset_n) begin
+    if (!reset_n) begin
+        sd_cmd          <= CMD_NOP;
+        sd_cke          <= 1'b0;
+        sd_addr         <= 11'd0;
+        sd_ba           <= 2'd0;
+        sd_dqm          <= 4'hF;
+        rom_port_state  <= 1'b0;
+        wram_port_state <= 1'b0;
+        bankbusy0       <= 5'h1F;
+        bankbusy1       <= 5'h1F;
+        init            <= 1'b1;
+        reset_cnt       <= RESET_START;
+        readcycles      <= 2'd0;
+        drive_dq        <= 1'b0;
+        ras1_port <= PORT_NONE; ras2_port <= PORT_NONE;
+        cas1_port <= PORT_NONE; cas2_port <= PORT_NONE;
+        mask2_port  <= PORT_NONE;
+        latch1_port <= PORT_NONE;
+    end else begin
+        sd_cke   <= 1'b1;
+        drive_dq <= 1'b0;
+
+        bankbusy0 <= bankready0 ? bankbusy0 : bankbusy0 - 5'd1;
+        bankbusy1 <= bankready1 ? bankbusy1 : bankbusy1 - 5'd1;
+
+        sd_addr <= cas_addr;   // default: the CAS-stage column address, one
+                                // cycle staged -- overridden below on a RAS
+                                // pick, exactly sdram_amr.sv's own ordering.
+        sd_dqm  <= 4'hF;
+
+        if (init) begin
+            sd_cmd <= CMD_NOP;
+            if (bankready0) begin
+                case (reset_cnt)
+                    5'd20: cas_addr[10] <= 1'b1;          // precharge-all, set in advance
+                    5'd19: sd_cmd <= CMD_PRECHARGE;
+                    5'd15: sd_cmd <= CMD_AUTO_REFRESH;
+                    5'd14: sd_cmd <= CMD_AUTO_REFRESH;
+                    5'd13: sd_cmd <= CMD_AUTO_REFRESH;
+                    5'd12: sd_cmd <= CMD_AUTO_REFRESH;
+                    5'd11: sd_cmd <= CMD_AUTO_REFRESH;
+                    5'd10: sd_cmd <= CMD_AUTO_REFRESH;
+                    5'd9:  sd_cmd <= CMD_AUTO_REFRESH;
+                    5'd8:  sd_cmd <= CMD_AUTO_REFRESH;
+                    5'd3:  cas_addr <= MODE;
+                    5'd2:  begin sd_cmd <= CMD_LOAD_MODE; sd_ba <= 2'b00; end
+                    default: ;
+                endcase
+                reset_cnt <= reset_cnt - 5'd1;
+                bankbusy0 <= BANK_DELAY[4:0];
+                if (reset_cnt == 5'd0) begin
+                    init      <= 1'b0;
+                    bankbusy0 <= 5'd0;
+                    bankbusy1 <= 5'd0;
+                end
+            end
+        end else begin
+            sd_cmd <= CMD_NOP;
+
+            // ---- RAS stage: pick a bank (client, or refresh), issue ACTIVE
+            ras1_port <= PORT_NONE;
+            ras2_port <= ras1_port;
+
+            if (ras1_port == PORT_NONE && cas1_port == PORT_NONE) begin
+                readcycles <= {1'b0, readcycles[1]};
+
+                if (bank_req0 && bankready0 && !(writeblocked && bank_we0)) begin
+                    readcycles[0]  <= ~bank_we0;
+                    if (!bank_rfsh0) rom_port_state <= rom_req;
+                    bankbusy0 <= BANK_DELAY[4:0];
+                    ras_ba    <= 2'b00;
+                    ras_col   <= bank_col0;
+                    ras_wr    <= bank_we0;
+                    ras_wdata <= bank_wdata0;
+                    ras_dqm   <= bank_dqm0;
+                    ras1_port <= bank_rfsh0 ? PORT_REFRESH : PORT_ROM;
+                    sd_cmd    <= CMD_ACTIVE;
+                    sd_addr   <= bank_row0;
+                    sd_ba     <= 2'b00;
+                end else if (bank_req1 && bankready1 && !(writeblocked && bank_we1)) begin
+                    readcycles[0]  <= ~bank_we1;
+                    if (!bank_rfsh1) wram_port_state <= wram_req;
+                    bankbusy1 <= BANK_DELAY[4:0];
+                    ras_ba    <= 2'b01;
+                    ras_col   <= bank_col1;
+                    ras_wr    <= bank_we1;
+                    ras_wdata <= bank_wdata1;
+                    ras_dqm   <= bank_dqm1;
+                    ras1_port <= bank_rfsh1 ? PORT_REFRESH : PORT_WRAM;
+                    sd_cmd    <= CMD_ACTIVE;
+                    sd_addr   <= bank_row1;
+                    sd_ba     <= 2'b01;
+                end
+            end
+
+            // ---- RAS -> CAS prep: latch the column address + write data --
+            if (ras2_port != PORT_NONE) begin
+                cas_addr <= {{(RAS_WIDTH-CAS_WIDTH-1){1'b0}}, 1'b1, ras_col}; // bit 10 = auto-precharge
+                cas_wr    <= ras_wr;
+                cas_dqm   <= ras_dqm;
+                cas_wdata <= ras_wdata;
+                cas_ba    <= ras_ba;
+            end
+            cas1_port <= ras2_port;
+
+            // ---- CAS stage: issue READ/WRITE ------------------------------
+            if (cas1_port != PORT_NONE) begin
+                sd_ba <= cas_ba;
+                if (cas_wr) begin
+                    sd_cmd    <= CMD_WRITE;
+                    bankbusy0 <= (cas_ba == 2'b00) ? BANK_WRITE_DELAY[4:0] : bankbusy0;
+                    bankbusy1 <= (cas_ba == 2'b01) ? BANK_WRITE_DELAY[4:0] : bankbusy1;
+                    drive_dq  <= 1'b1;
+                    dq_reg    <= cas_wdata;
+                    sd_dqm    <= cas_dqm;
+                end else begin
+                    sd_cmd <= CMD_READ;
+                    sd_dqm <= 4'h0;   // CL2: enable all four byte lanes for the read
+                end
+            end
+            cas2_port <= cas1_port;
+            cas2_ba   <= cas_ba;
+
+            // ---- pump the pipeline (CL2: mask folds into the same cycle) -
+            mask2_port <= mask_wr ? PORT_NONE : cas2_port;
+            mask_wr    <= cas_wr;
+
+            latch1_port <= mask2_port;
+        end
+    end
+end
+
+// ---------------------------------------------------------------------
+// Acknowledge + data return.
+//
+// Writes ack as soon as the pipeline guarantees the command issues -- there
+// is no data to wait for, and by the time ras_wr/ras2_port are visible here
+// the write's data/dqm are already latched into cas_wdata/cas_dqm (the RAS->
+// CAS prep block above), so the client is free to change its bus the very
+// next cycle without losing the write. Reads ack once the LATCH stage
+// reaches them -- the same cycle rom_dout/wram_dout below starts reading
+// live sd_data_q. Both timings, and the two-stage mask/latch shift itself,
+// are ported unchanged from sdram_amr.sv's own acknowledge block.
+reg [31:0] rom_dout_r, wram_dout_r;
+assign rom_dout  = (latch2_port == PORT_ROM)  ? sd_data_q : rom_dout_r;
+assign wram_dout = (latch2_port == PORT_WRAM) ? sd_data_q : wram_dout_r;
+
+always @(posedge clk, negedge reset_n) begin
+    if (!reset_n) begin
+        rom_ack     <= 1'b0;
+        wram_ack    <= 1'b0;
+        latch2_port <= PORT_NONE;
+        rom_dout_r  <= 32'd0;
+        wram_dout_r <= 32'd0;
+    end else begin
+        if (ras_wr) begin
+            case (ras2_port)
+                PORT_ROM:  rom_ack  <= rom_req;
+                PORT_WRAM: wram_ack <= wram_req;
+                default: ;
+            endcase
+        end
+
+        latch2_port <= latch1_port;
+
+        case (latch1_port)
+            PORT_ROM:  rom_ack  <= rom_req;
+            PORT_WRAM: wram_ack <= wram_req;
+            default: ;
+        endcase
+
+        case (latch2_port)
+            PORT_ROM:  rom_dout_r  <= sd_data_q;
+            PORT_WRAM: wram_dout_r <= sd_data_q;
+            default: ;
+        endcase
+    end
+end
+
+endmodule
+
+// ---------------------------------------------------------------------------
+// Per-bank manual-refresh scheduler -- generic (rowbits-parameterised),
+// adapted from sdram_amr.sv's own refresh_schedule but computed off a real
+// clk_ram frequency (this build's clk_ram varies -- 78.0 MHz per the
+// 2026-09-14 golden sample, docs/captures/bank_interleave_spec.md S3) rather
+// than a `define'd tCK, using the same real-arithmetic idiom already proven
+// to compile under this project's Icarus toolchain in source/nanomig/sdram.sv.
+`ifdef YOSYS
+`define BK2_ITOR(x) $itor(x)
+`define BK2_RTOI(x) $rtoi(x)
+`else
+`define BK2_ITOR(x) (real'(int'(x)))
+`define BK2_RTOI(x) (int'(real'(x)))
+`endif
+
+module refresh_schedule #(
+    parameter ROWBITS          = 11,
+    parameter RAM_CLOCK_SPEED  = 78_000_000,
+    parameter real TREF_MS     = 64.0
+) (
+    input  wire clk,
+    input  wire reset_n,
+    input  wire refreshing,
+    input  wire allow,
+    output wire refresh_req,
+    output wire refresh_force,
+    output wire [ROWBITS-1:0] addr
+);
+
+localparam real CLK_PERIOD_NS = 1.0e9 / `BK2_ITOR(RAM_CLOCK_SPEED);
+// Every one of the bank's 2**ROWBITS rows must be touched once every
+// TREF_MS -- same derivation as sdram_amr.sv's refresh_schedule.
+localparam integer TICKS_PER_REFRESH =
+    `BK2_RTOI((TREF_MS * 1.0e6) / CLK_PERIOD_NS / (2.0 ** ROWBITS)) - 2;
+localparam integer FORCE_TIME = TICKS_PER_REFRESH - 4;
+localparam CNT_W = $clog2(TICKS_PER_REFRESH + 1);
+
+reg [CNT_W-1:0]   refresh_count;
+reg               need_refresh_r, force_refresh_r;
+reg [ROWBITS-1:0] addr_r;
+
+assign refresh_req   = (allow & need_refresh_r) | force_refresh_r;
+assign refresh_force = force_refresh_r;
+assign addr           = addr_r;
+
+always @(posedge clk or negedge reset_n) begin
+    if (!reset_n) begin
+        addr_r          <= {ROWBITS{1'b0}};
+        refresh_count   <= {CNT_W{1'b0}};
+        need_refresh_r  <= 1'b0;
+        force_refresh_r <= 1'b0;
+    end else begin
+        refresh_count <= refresh_count + 1'b1;
+
+        if (refreshing) begin
+            need_refresh_r  <= 1'b0;
+            force_refresh_r <= 1'b0;
+            addr_r          <= addr_r + 1'b1;
+        end
+
+        if (refresh_count == TICKS_PER_REFRESH[CNT_W-1:0]) begin
+            need_refresh_r <= 1'b1;
+            refresh_count  <= {CNT_W{1'b0}};
+        end
+
+        if (refresh_count == FORCE_TIME[CNT_W-1:0]) force_refresh_r <= need_refresh_r;
+    end
+end
+
+endmodule
+`default_nettype wire
