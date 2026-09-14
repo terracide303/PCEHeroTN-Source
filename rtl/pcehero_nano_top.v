@@ -1051,6 +1051,8 @@ wire [2:0]  di_mode;
 wire [23:0] di_video;
 wire [5:0]  di_control;
 wire [11:0] di_island;
+wire        dbg_hb0_acr_seen;     // #34 GAO round 19, clk_pixel domain
+wire        dbg_hb0_audio_seen;
 
 pce_hdmi_di #(
     .LINE(910), .H_ACT_LO(95), .H_ACT_HI(815),
@@ -1083,7 +1085,9 @@ pce_hdmi_di #(
     .tmds_mode        (di_mode),
     .tmds_video_data  (di_video),
     .tmds_control_data(di_control),
-    .tmds_island_data (di_island)
+    .tmds_island_data (di_island),
+    .dbg_hb0_acr_seen  (dbg_hb0_acr_seen),
+    .dbg_hb0_audio_seen(dbg_hb0_audio_seen)
 );
 
 tmds_channel #(.CN(0)) tmds0 (
@@ -2805,6 +2809,39 @@ always @(posedge clk_sys or negedge sys_rst_n) begin
     end
 end
 
+// GAO TAPS round 19 -- #34: does `sample_buffer_ready`'s real PSG data/CDC
+// chain (internal to the borrowed packet_picker.sv, per the "never instrument
+// a borrowed module" rule -- roles/design.md) ever actually fire on real
+// silicon.  docs/captures/r19_plan.md.  Six synthesis-side theories (builds
+// 53-59) exhausted every candidate reachable by reading our own RTL; this is
+// the one remaining "did our thing actually happen" question, which the
+// source ladder routes to an instrument, not another synthesis guess.
+//
+// dbg_hb0_acr_seen / dbg_hb0_audio_seen (pce_hdmi_di.v) are sticky, clk_pixel
+// domain, single-bit LEVEL flags (set-only, never cleared) -- a plain 2-FF
+// synchronizer into clk_sys is the standard, sufficient CDC for a level
+// (no data payload, no edge-arrival-time requirement).
+reg g19_acr_seen_m   = 1'b0, g19_acr_seen   = 1'b0;
+reg g19_audio_seen_m = 1'b0, g19_audio_seen = 1'b0;
+always @(posedge clk_sys) begin
+    g19_acr_seen_m   <= dbg_hb0_acr_seen;    g19_acr_seen   <= g19_acr_seen_m;
+    g19_audio_seen_m <= dbg_hb0_audio_seen;  g19_audio_seen <= g19_audio_seen_m;
+end
+
+// Root-level self-check, one layer more fundamental than g19_acr_seen: is the
+// `clk_audio` register (the phase-accumulator MSB, ~1029 above) toggling at
+// all.  If g19_acr_seen=1 this is implied (audio_clock_regeneration_packet's
+// own counter is clk_audio-clocked), but a direct tap removes that inference
+// step -- a dark g19_acr_seen with THIS also dark points at the accumulator
+// itself; dark acr_seen with THIS lit points inside packet_picker.sv.
+reg g19_clkaud_m = 1'b0, g19_clkaud_s = 1'b0, g19_clkaud_sd = 1'b0, g19_clkaud_toggled = 1'b0;
+always @(posedge clk_sys) begin
+    g19_clkaud_m  <= clk_audio;
+    g19_clkaud_s  <= g19_clkaud_m;
+    g19_clkaud_sd <= g19_clkaud_s;
+    if (g19_clkaud_s != g19_clkaud_sd) g19_clkaud_toggled <= 1'b1;
+end
+
 // **GAO KEEP without a fast LED.** gowinsynthesis honours neither syn_keep form
 // here; the only thing that keeps a tap alive is real fanout. So XOR every g_*
 // into `gao_keep` and fold it into the heartbeat increment -- the heartbeat pin
@@ -2828,6 +2865,7 @@ always @(posedge clk_sys)
                    g16_vramwe_seen, g17_vramwecnt,
                    g18_vdc_ar, g18_vdc_wdata, g18_vdc_wstb, g18_vdc_armax,
                    g18_vdc_initdone, g18_ramA, g18_ramA_bat_seen,
-                   g18_ramA_hi_seen, g18_ramA_max };
+                   g18_ramA_hi_seen, g18_ramA_max,
+                   g19_acr_seen, g19_audio_seen, g19_clkaud_toggled };
 
 endmodule

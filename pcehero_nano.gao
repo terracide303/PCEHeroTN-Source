@@ -175,6 +175,9 @@
             <Signal capture_enable="true">g18_ramA_max[2]</Signal>
             <Signal capture_enable="true">g18_ramA_max[1]</Signal>
             <Signal capture_enable="true">g18_ramA_max[0]</Signal>
+            <Signal capture_enable="true">g19_acr_seen</Signal>
+            <Signal capture_enable="true">g19_audio_seen</Signal>
+            <Signal capture_enable="true">g19_clkaud_toggled</Signal>
         </SignalList>
         <Triggers>
             <Trigger index="0">

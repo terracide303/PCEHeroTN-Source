@@ -1,3 +1,14 @@
+# PCEHeroTN - THE GAO BUILD. Same tree as build_nano.tcl, plus pcehero_nano.gao.
+#
+# #34 GAO round 19 (2026-09-14): this file list had drifted since round 18
+# (2026-09-05) -- missing rtl/pce_scandoubler.v + rtl/pce_hdmi_di.v entirely
+# (both added by #106/#34, after this tcl was last touched) and still carried
+# the pre-#104/#101 source/nanomig/sdram.sv + rtl/clocks.v pair instead of
+# rtl/sdram_ungated.sv + rtl/clocks_slow.v. Synced to build_nano.tcl's current
+# list (incl. -place_option 2/-route_option 2/-timing_driven 1) below --
+# diff the two files' `add_file`/`set_option` lines before trusting either one
+# stale again.
+#
 # PCEHeroTN - THE REAL BUILD. The PC Engine on NanoMig's SDRAM controller.
 #
 # build_rom.tcl is the reference and is NOT touched by this. That build boots
@@ -67,10 +78,20 @@ add_file rtl/pcehero_nano_top.v
 add_file rtl/rom_loader.v
 add_file rtl/wram_sdram.v   ;# 103: CPU work RAM -> SDRAM client (inert at WRAM_SDRAM=0)
 add_file rtl/flash_reader.v
-add_file rtl/pce_video.v
+add_file rtl/pce_scandoubler.v   ;# #106: console-timed video -> bare DVI encoder
+add_file rtl/pce_hdmi_di.v        ;# #34: data-island layer on the scandoubler raster (audio + InfoFrames)
+add_file rtl/pce_video.v         ;# #106: no longer instantiated by pcehero_nano_top; kept in the list
 add_file rtl/pce_sdram_ctrl.v
-add_file source/nanomig/sdram.sv   ;# GPLv3, unmodified -- see source/nanomig/README.md
-add_file rtl/clocks.v
+# #101: rtl/sdram_ungated.sv is source/nanomig/sdram.sv + one knob (UNGATE_CHIPSET,
+# default 0 = byte-identical bitstream). Set by pcehero_nano_top.v localparam
+# UNGATE_VDC_SYNC. To revert: restore `add_file source/nanomig/sdram.sv` here.
+add_file rtl/sdram_ungated.sv       ;# GPLv3, adaptation of source/nanomig/sdram.sv -- see its header
+# #104: clocks_slow.v (27*25/8 = 84.375 MHz -> clk_sys 42.1875) in place of the
+# protected rtl/clocks.v, so route B (WRAM_SDRAM=1 + VRAM_BRAM=1) builds at a
+# clock it meets. To revert: restore `add_file rtl/clocks.v` here and flip the
+# two localparams in pcehero_nano_top.v. rtl/clocks.v is untouched -- the
+# reference build (build_rom.tcl) still uses it at 86.4/43.2.
+add_file rtl/clocks_slow.v
 add_file rtl/init_pkg.vhd  ;# generated -- tools/hex2vhdl.py
 add_file rtl/dpram.vhd
 add_file rtl/vram_bram.vhd ;# #96: VRAM-as-BSRAM wrapper, only elaborated when VRAM_BRAM=1
@@ -119,5 +140,11 @@ set_option -use_sspi_as_gpio 1
 set_option -use_ready_as_gpio 1
 set_option -use_done_as_gpio 1
 set_option -rw_check_on_ram 1
+# Matched to build_nano.tcl's #28 placement-effort settings (added after this
+# GAO tcl was last synced) -- the GAO build needs the same headroom to clear
+# the floor with the extra taps on top.
+set_option -timing_driven 1
+set_option -place_option 2
+set_option -route_option 2
 
 run all

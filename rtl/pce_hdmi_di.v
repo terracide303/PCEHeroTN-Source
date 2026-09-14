@@ -162,7 +162,15 @@ module pce_hdmi_di #(
     output reg  [2:0]  tmds_mode,
     output reg  [23:0] tmds_video_data,
     output reg  [5:0]  tmds_control_data,
-    output reg  [11:0] tmds_island_data
+    output reg  [11:0] tmds_island_data,
+
+    // #34 GAO round 19 (docs/captures/r19_plan.md): sticky, clk_pixel domain,
+    // never cleared (this module's `reset` is tied 1'b0 -- power-up value
+    // only, same rule as the raster/tmds regs above).  Read from
+    // `header`/`sub`, packet_picker's OWN output ports and already wires in
+    // THIS file -- no tap goes inside the borrowed packet_picker.sv.
+    output wire          dbg_hb0_acr_seen,    // header[7:0]==8'h01 ever -- self-check
+    output wire          dbg_hb0_audio_seen   // header[7:0]==8'h02 ever -- the question
 );
 
     // ---- align the sync inputs to `de`, THEN rebuild the raster position ----
@@ -333,6 +341,23 @@ module pce_hdmi_di #(
         .header              (header),
         .sub                 (sub)
     );
+
+    // #34 GAO round 19: HB0 (header[7:0]) is the HDMI packet-type byte --
+    // 8'h01 = Audio Clock Regeneration (build 58 already proved this class
+    // reachable in synthesis; here it is the "did the tap/capture chain
+    // itself work" self-check), 8'h02 = Audio Sample Packet, the swept
+    // target (docs/PLAN.md #34, six builds 53-59 exhausted every RTL/synth
+    // theory reachable by reading the RTL -- this is the one thing left that
+    // only hardware can answer: does `sample_buffer_ready`'s real PSG data/
+    // CDC chain, entirely internal to packet_picker.sv, ever actually fire).
+    reg dbg_hb0_acr_seen_r   = 1'b0;
+    reg dbg_hb0_audio_seen_r = 1'b0;
+    always @(posedge clk_pixel) begin
+        if (header[7:0] == 8'h01) dbg_hb0_acr_seen_r   <= 1'b1;
+        if (header[7:0] == 8'h02) dbg_hb0_audio_seen_r <= 1'b1;
+    end
+    assign dbg_hb0_acr_seen   = dbg_hb0_acr_seen_r;
+    assign dbg_hb0_audio_seen = dbg_hb0_audio_seen_r;
 
     packet_assembler packet_assembler (
         .clk_pixel         (clk_pixel),

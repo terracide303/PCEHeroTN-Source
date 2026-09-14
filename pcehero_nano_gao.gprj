@@ -7,13 +7,17 @@
     <FileList>
         <File path="rtl/pcehero_nano_top.v" type="file.verilog" enable="1"/>
         <File path="rtl/rom_loader.v" type="file.verilog" enable="1"/>
+        <File path="rtl/wram_sdram.v" type="file.verilog" enable="1"/>
         <File path="rtl/flash_reader.v" type="file.verilog" enable="1"/>
+        <File path="rtl/pce_scandoubler.v" type="file.verilog" enable="1"/>
+        <File path="rtl/pce_hdmi_di.v" type="file.verilog" enable="1"/>
         <File path="rtl/pce_video.v" type="file.verilog" enable="1"/>
         <File path="rtl/pce_sdram_ctrl.v" type="file.verilog" enable="1"/>
-        <File path="source/nanomig/sdram.sv" type="file.verilog" enable="1"/>
-        <File path="rtl/clocks.v" type="file.verilog" enable="1"/>
+        <File path="rtl/sdram_ungated.sv" type="file.verilog" enable="1"/>
+        <File path="rtl/clocks_slow.v" type="file.verilog" enable="1"/>
         <File path="rtl/init_pkg.vhd" type="file.vhdl" enable="1"/>
         <File path="rtl/dpram.vhd" type="file.vhdl" enable="1"/>
+        <File path="rtl/vram_bram.vhd" type="file.vhdl" enable="1"/>
         <File path="rtl/dprom.vhd" type="file.vhdl" enable="1"/>
         <File path="rtl/pce_top_extram.vhd" type="file.vhdl" enable="1"/>
         <File path="rtl/huc6270.vhd" type="file.vhdl" enable="1"/>
