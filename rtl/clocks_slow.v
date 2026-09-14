@@ -261,7 +261,16 @@ rPLL rpll_hdmi (
     .FDLY     ({vcc,vcc,vcc,vcc})
 );
 
-defparam rpll_hdmi.FCLKIN = "39";           // #118: was "27" (crystal, #117) -- back to clk_sys
+defparam rpll_hdmi.FCLKIN = "43";           // #105: was "39" (#117b/#118), "27" (crystal, #117)
+                                            // -- rpll_hdmi's actual input is clk_sys, so this
+                                            // should always track it; the primitive's own
+                                            // documented FCLKIN range is integer MHz (no
+                                            // "43.2" option), so nearest whole MHz, same as
+                                            // every prior value here. Cosmetic per @build
+                                            // (WARN CK3000/TA1123, self-check string only --
+                                            // clk_pixel_x5/clk_pixel report correctly off the
+                                            // real IDIV/FBDIV ratio regardless), fixed anyway
+                                            // so the next person reading this isn't misled.
 defparam rpll_hdmi.DYN_IDIV_SEL = "false";
 defparam rpll_hdmi.IDIV_SEL = 2;            // #118: divide by 3 (was /5 at #117; /3 pre-#117 too)
 defparam rpll_hdmi.DYN_FBDIV_SEL = "false";

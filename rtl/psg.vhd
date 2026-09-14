@@ -77,6 +77,20 @@ constant LFO_SIGN_CONVERT : std_logic_vector(4 downto 0) := "10000";
 
 -- R0 - Channel Selection
 signal CHSEL	: integer range 0 to 7;
+
+-- #105: pipeline the WF_DATA(WF_ADDR) <= DI indexed write (below) the same
+-- way rtl/huc6270.vhd's REGS write was split -- @build flagged this as the
+-- #117 PSG-reset cone's binding constraint once the analogous VDC cone was
+-- fixed (ALUCtrl_0_s19/DO[6] -> PSG/CH[2,4,5].WF_DATA[*]_*_s0/RESET, Setup
+-- TNS -0.470 ns / 8 endpoints at 43.2 MHz, docs/BUILD_NOTES.md 2026-09-14).
+-- Latch the request (cheap, no decode) the cycle it arrives; perform the
+-- indexed write the cycle after, off the stable latch, not off DI's live
+-- combinational value. WF_DATA's only consumer (WF_OUT <= WF_DATA(WF_ADDR))
+-- is CLKEN-gated, many clk_sys cycles between samples, so this is inaudible.
+signal WFWR_PEND	: std_logic;
+signal WFWR_CHSEL	: integer range 0 to 7;
+signal WFWR_ADDR	: std_logic_vector(4 downto 0);
+signal WFWR_DATA	: std_logic_vector(4 downto 0);
 -- R1 - Main Volume Adjustement
 signal LMAL		: std_logic_vector(3 downto 0);
 signal RMAL		: std_logic_vector(3 downto 0);
@@ -152,6 +166,17 @@ process( CLK )
 begin
 	if rising_edge( CLK ) then
 
+		-- #105 pipeline stage 2: perform a WF_DATA write latched last cycle,
+		-- from the now-stable latch. Reads WFWR_PEND/CHSEL/ADDR/DATA as they
+		-- stood BEFORE this edge (VHDL signal semantics), i.e. one cycle
+		-- behind whatever the WE branch below latches now. Unconditional
+		-- (not RESET_N-gated), mirroring WF_RES/WF_INC's own default-clear
+		-- below -- WF_DATA was never part of this process's reset set.
+		WFWR_PEND <= '0';
+		if WFWR_PEND = '1' then
+			CH(WFWR_CHSEL).WF_DATA(conv_integer(WFWR_ADDR)) <= WFWR_DATA;
+		end if;
+
 		for i in 0 to 5 loop
 			CH(i).WF_RES <= '0';
 			CH(i).WF_INC <= '0';
@@ -206,7 +231,10 @@ begin
 
 				when "0110" =>
 					if CH(CHSEL).DDA = '0' then
-						CH(CHSEL).WF_DATA(conv_integer(CH(CHSEL).WF_ADDR)) <= DI(4 downto 0);
+						WFWR_PEND  <= '1';
+						WFWR_CHSEL <= CHSEL;
+						WFWR_ADDR  <= CH(CHSEL).WF_ADDR;
+						WFWR_DATA  <= DI(4 downto 0);
 					end if;
 					if CH(CHSEL).CHON = '1' then
 						CH(CHSEL).DA_OUT <= DI(4 downto 0);
