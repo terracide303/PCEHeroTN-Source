@@ -446,12 +446,32 @@ wire       w_dbg_vdc_initdone;
 // restore the functional baseline.
 localparam WRAM_SDRAM = 1;
 
+// #120 (2026-09-14): non-booting synthesis PROBE, Dennis's first-choice fix
+// for the work-RAM slowdown (#111) -- can the CPU's 8 KB work RAM fit into
+// block RAM too, the way VRAM_BRAM did (#100), instead of bank-interleaving
+// the SDRAM controller (#112, the fallback if this doesn't fit)? Set to 1 for
+// the probe build only: @build reports BSRAM count and clk_sys Fmax / Setup
+// TNS with rtl/wram_bram.vhd in the design. NOT the real client -- see that
+// file's header. Default 0 ships bit-identical to before this ticket.
+localparam WRAM_BRAM = 0;
+
 wire        wram_active, wram_rdy;
 wire        wram_cpu_ce;              // #103: HuC6280 CPU_CE from the pce instance
 wire [22:0] wc_ram_addr;
 wire [7:0]  wc_ram_din;
 wire        wc_ram_req, wc_ram_write;
 wire [7:0]  wram_ext_di;
+wire [7:0]  wram_sdram_ext_di;     // #120: wram_sdram's own ext_di, pre-mux
+wire [7:0]  wram_bram_dout;        // #120: the wram_bram probe's output
+wire        wram_bram_rdy = 1'b1;  // #120: probe has no stall -- see wram_bram.vhd
+
+// #120: which client drives EXT_RAM_DI / the CPU stall / the p2 SDRAM port.
+// WRAM_BRAM=0 (default): wram_sdram unchanged, byte for byte. WRAM_BRAM=1:
+// the block-RAM probe's output feeds the CPU instead, and the SDRAM p2 port
+// is freed back to rom_loader (the block-RAM path never touches it).
+wire        wram_active_eff = WRAM_BRAM ? 1'b0          : wram_active;
+wire        wram_rdy_eff    = WRAM_BRAM ? wram_bram_rdy : wram_rdy;
+assign      wram_ext_di     = WRAM_BRAM ? wram_bram_dout : wram_sdram_ext_di;
 
 wire        rom_rdy_ldr;
 wire [22:0] ldr_ram_addr;
@@ -462,18 +482,19 @@ wire [15:0] ldr_ram_din16;
 
 // The muxed CPU/ROM port that feeds pce_sdram_ctrl. Names kept so the `memory`
 // instance and every debug tap downstream are unchanged.
-wire [22:0] ram_addr   = wram_active ? wc_ram_addr  : ldr_ram_addr;
-wire [7:0]  ram_din    = wram_active ? wc_ram_din   : ldr_ram_din;
-wire        ram_req    = wram_active ? wc_ram_req   : ldr_ram_req;
-wire        ram_write  = wram_active ? wc_ram_write : ldr_ram_write;
-wire        ram_wword  = wram_active ? 1'b0 : ldr_ram_wword;   // wram byte-masks
+wire [22:0] ram_addr   = wram_active_eff ? wc_ram_addr  : ldr_ram_addr;
+wire [7:0]  ram_din    = wram_active_eff ? wc_ram_din   : ldr_ram_din;
+wire        ram_req    = wram_active_eff ? wc_ram_req   : ldr_ram_req;
+wire        ram_write  = wram_active_eff ? wc_ram_write : ldr_ram_write;
+wire        ram_wword  = wram_active_eff ? 1'b0 : ldr_ram_wword;   // wram byte-masks
 wire [15:0] ram_din16  = ldr_ram_din16;
 // ROM_RDY -> HuC6280 WAIT_N: low while EITHER master has an access outstanding.
-wire        rom_rdy    = rom_rdy_ldr & wram_rdy;
+wire        rom_rdy    = rom_rdy_ldr & wram_rdy_eff;
 
-// #103: USE_INTERNAL_RAM follows the WRAM_SDRAM knob. 1 = the four on-chip
-// work-RAM blocks; 0 = freed, work RAM served from SDRAM by rtl/wram_sdram.v.
-pce_top #(.USE_INTERNAL_RAM(WRAM_SDRAM ? 0 : 1)) pce (
+// #103: USE_INTERNAL_RAM follows the WRAM_SDRAM / WRAM_BRAM knobs -- either
+// external client needs pce_top's own four work-RAM blocks freed. 1 = the
+// four on-chip work-RAM blocks; 0 = freed, work RAM served externally.
+pce_top #(.USE_INTERNAL_RAM((WRAM_SDRAM || WRAM_BRAM) ? 0 : 1)) pce (
 .RESET            (core_reset),
     .COLD_RESET       (cold_reset),
     .CLK              (clk_sys),
@@ -849,7 +870,10 @@ rom_loader #(.WORD_WRITE(0)) loader (
 
 // #103: the work-RAM SDRAM client. Inert at WRAM_SDRAM = 0 (EXT_RAM_SEL is
 // constant 0 with USE_INTERNAL_RAM = 1, so its FSM never leaves idle:
-// wram_active = 0, wram_rdy = 1). See the localparam note above.
+// wram_active = 0, wram_rdy = 1). See the localparam note above. Still
+// instantiated unconditionally at WRAM_BRAM = 1 -- EXT_RAM_SEL is real either
+// way -- but wram_active_eff / wram_rdy_eff / wram_ext_di ignore its outputs
+// then, in favour of the probe below.
 wram_sdram wram (
     .clk       (clk_sys),
     .rstn      (rst_cnt[17]),
@@ -860,7 +884,7 @@ wram_sdram wram (
     .ext_wr    (o_ext_ram_wr),
     .ext_a     (o_ext_ram_a),
     .ext_do    (o_ext_ram_do),
-    .ext_di    (wram_ext_di),
+    .ext_di    (wram_sdram_ext_di),
     .cpu_ce    (wram_cpu_ce),   // #103: release W_REL on the CPU's advance
     .wram_rdy  (wram_rdy),
     .ram_addr  (wc_ram_addr),
@@ -871,6 +895,27 @@ wram_sdram wram (
     .ram_busy  (ram_busy),
     .active    (wram_active)
 );
+
+// #120: the WRAM_BRAM synthesis probe -- see rtl/wram_bram.vhd's header.
+// Real fan-in (the same EXT_RAM_A/_DO/_WR nets wram_sdram taps above), so
+// this is a live instance for BSRAM/placement purposes at WRAM_BRAM = 1, not
+// dead logic Gowin can strip. Instantiation itself is gated, not just its
+// output -- WRAM_BRAM = 0 must elaborate with NO extra block RAM in the
+// design, or the "ships bit-identical" claim above is false and every
+// non-probe build silently spends an 8 KB BSRAM instance on nothing.
+generate
+if (WRAM_BRAM) begin : g_wram_bram
+    wram_bram wram_bram_probe (
+        .clk  (clk_sys),
+        .addr (o_ext_ram_a[12:0]),
+        .din  (o_ext_ram_do),
+        .we   (o_ext_ram_ce & o_ext_ram_wr),
+        .dout (wram_bram_dout)
+    );
+end else begin : g_no_wram_bram
+    assign wram_bram_dout = 8'h00;   // unused -- WRAM_BRAM=0 never selects it
+end
+endgenerate
 
 // ---------------------------------------------------------------------------
 // SDRAM refresh. **This was tied to 1'b1, which disabled refresh entirely.**
