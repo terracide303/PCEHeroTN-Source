@@ -1029,6 +1029,22 @@ localparam integer      AUD_ACC_W = 25;              // > clog2(clk_pixel + 48k)
 localparam [AUD_ACC_W-1:0] AUD_INC = 25'd61947;      // round(48000 * 2**25 / 26_000_000)
                                                     // -- MSB of a 25-bit acc has
                                                     //    posedges at ~48 kHz
+// #119 (2026-09-14): first hardware listen (build 62, 0x7AE2) -- Dennis:
+// "the sound is working too but it's crazy loud.. super over loud." The raw
+// PSG mix was going out at full digital scale with no headroom -- real HDMI
+// sinks/TVs expect line-level PCM, not 0 dBFS peaks, and the PC Engine's own
+// analog output stage would never have presented this level either. Attenuate
+// the SIGNED value before the offset-binary conversion (attenuating after
+// would shift around the wrong zero point -- offset-binary's zero code is
+// 16'h8000, not 0). ATT_SHIFT=3 (>>>3, -18.06 dB, an eighth of full scale) is
+// the standard "0 VU" broadcast/consumer digital-audio headroom convention
+// (-18 to -20 dBFS nominal), not a guess pulled from nowhere -- but it is a
+// starting point, not a measured-correct value; adjust after Dennis confirms
+// the level on the actual TV.
+localparam integer ATT_SHIFT = 3;
+wire signed [15:0] psg_sl_att = $signed(o_psg_sl) >>> ATT_SHIFT;
+wire signed [15:0] psg_sr_att = $signed(o_psg_sr) >>> ATT_SHIFT;
+
 reg  [AUD_ACC_W-1:0] aud_acc    = {AUD_ACC_W{1'b0}};
 reg                  clk_audio  = 1'b0;
 reg                  aud_tick   = 1'b0;
@@ -1039,8 +1055,8 @@ always @(posedge clk_pixel) begin
     clk_audio <= aud_acc[AUD_ACC_W-1];
     aud_tick  <= (clk_audio != aud_acc[AUD_ACC_W-1]);   // 1 clk_pixel after each edge
     if (aud_tick) begin
-        aud_word_l <= {~o_psg_sl[15], o_psg_sl[14:0]};
-        aud_word_r <= {~o_psg_sr[15], o_psg_sr[14:0]};
+        aud_word_l <= {~psg_sl_att[15], psg_sl_att[14:0]};
+        aud_word_r <= {~psg_sr_att[15], psg_sr_att[14:0]};
     end
 end
 
