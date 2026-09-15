@@ -47,4 +47,23 @@ set_option -top_module pcehero_sdtest2_top
 # reported almost nothing, which looked like a result rather than a mistake.
 set_option -rw_check_on_ram 1
 
+# #112 gate 1 (2026-09-15): this build never carried the placement-effort
+# escalation build_nano.tcl and build_sdtest2_gao.tcl both already use.
+# 2026-09-15's plain run of this file (git 5afac10) found the newly-added
+# clk_ram_sdram/set_input_delay constraint (#75, ported into pcehero_sdtest.sdc
+# same session) genuinely violating -- Path Slack -2.620 ns, uniform across
+# every IO_sdram_dq bit checked, Data Delay 7.714 ns on a path that is a plain
+# pad-to-flop connection with NO logic in between (rtl/pce_sdram_bank2.v's
+# sd_data_q register is byte-identical to source/nanomig/sdram.sv's own #75-fixed
+# capture register -- confirmed by diff, not assumed -- so a 7.7 ns data delay
+# with zero logic between pad and flop is a routing/placement distance, not an
+# RTL difference). This exact toolchain has already shown, on this exact ticket
+# (docs/captures/r20_plan.md, GAO attempt 6->7), that a design with real slack
+# available can still fail a newly-checked path at DEFAULT placement effort and
+# then clear it (+0.199 MHz -> +5.683 MHz) purely from this escalation, no RTL
+# change. Same one-variable move, applied here for the same reason.
+set_option -timing_driven 1
+set_option -place_option 2
+set_option -route_option 2
+
 run all
