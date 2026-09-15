@@ -138,11 +138,24 @@ reg         rom_we,    wram_we;
 wire        rom_ack,   wram_ack;
 
 // GAO round 20 (#112 gate 1, 2026-09-15) -- docs/captures/r20_plan.md.
-wire [2:0] dbg_sd_cmd;
-wire [1:0] dbg_ras1_port, dbg_cas1_port;
-wire [4:0] dbg_bankbusy0, dbg_bankbusy1;
-wire       dbg_need_refresh_rom, dbg_need_refresh_wram;
-wire       dbg_force_refresh_rom, dbg_force_refresh_wram;
+// `/* synthesis syn_keep=1 */`, the COMMENT form, not `(* syn_keep="true" *)`
+// -- ../Workshop/PARTS_CATALOGUE.md "Gowin toolchain": gowinsynthesis
+// silently ignores the attribute form (confirmed 2026-09-02, GAO taps still
+// pruned, no synth-log mention) but nand2mario's comment form is reported to
+// hold. One signal per line so the pragma unambiguously attaches to each --
+// each of these has zero fanout otherwise (no other reader anywhere in the
+// design), which is exactly what the round-20 build's first attempt lost to
+// gowinsynthesis's dead-net prune before GAO's post-synthesis attach step
+// ever ran (e92cd7a, @build).
+wire [2:0] dbg_sd_cmd            /* synthesis syn_keep=1 */;
+wire [1:0] dbg_ras1_port         /* synthesis syn_keep=1 */;
+wire [1:0] dbg_cas1_port         /* synthesis syn_keep=1 */;
+wire [4:0] dbg_bankbusy0         /* synthesis syn_keep=1 */;
+wire [4:0] dbg_bankbusy1         /* synthesis syn_keep=1 */;
+wire       dbg_need_refresh_rom  /* synthesis syn_keep=1 */;
+wire       dbg_need_refresh_wram /* synthesis syn_keep=1 */;
+wire       dbg_force_refresh_rom /* synthesis syn_keep=1 */;
+wire       dbg_force_refresh_wram /* synthesis syn_keep=1 */;
 
 pce_sdram_bank2 #(
     .RAM_CLOCK_SPEED(86_400_000),  // rtl/clocks.v's real, unmodified output
@@ -303,8 +316,8 @@ end
 // GAO can trigger on the failing-read EVENT itself instead of inferring it
 // from the saturating counter's post-hoc value. No new state, no change to
 // mism_rom's own logic.
-wire mismatch_pulse_rom = (tstate_rom == T_RDACK) && ack_edge_rom &&
-                           (rom_dout != rom_pattern);
+wire mismatch_pulse_rom /* synthesis syn_keep=1 */ =
+     (tstate_rom == T_RDACK) && ack_edge_rom && (rom_dout != rom_pattern);
 
 // ---- WRAM channel ------------------------------------------------------
 reg ack_d_wram = 0;
@@ -374,8 +387,8 @@ end
 
 // GAO round 20 tap (#112 gate 1, 2026-09-15) -- same idiom as the ROM channel
 // above.
-wire mismatch_pulse_wram = (tstate_wram == T_RDACK) && ack_edge_wram &&
-                            (wram_dout != wram_pattern);
+wire mismatch_pulse_wram /* synthesis syn_keep=1 */ =
+     (tstate_wram == T_RDACK) && ack_edge_wram && (wram_dout != wram_pattern);
 
 // The GAO trigger: first failing read on EITHER channel. Two independent
 // pulses OR'd, not a single shared one, because the two engines run
@@ -383,7 +396,8 @@ wire mismatch_pulse_wram = (tstate_wram == T_RDACK) && ack_edge_wram &&
 // would lose which channel fired first, which is why both mismatch_pulse_rom
 // and mismatch_pulse_wram are ALSO captured signals in their own right (see
 // pcehero_sdtest2.gao), not just folded into this trigger term.
-wire g20_mismatch_pulse = mismatch_pulse_rom | mismatch_pulse_wram;
+wire g20_mismatch_pulse /* synthesis syn_keep=1 */ =
+     mismatch_pulse_rom | mismatch_pulse_wram;
 
 // ---------------------------------------------------------------------------
 // LEDs. Active low: lit = true. His LED 6 is led[0], counting from the USB-C
