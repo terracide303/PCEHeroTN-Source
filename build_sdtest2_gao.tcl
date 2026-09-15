@@ -38,4 +38,21 @@ set_option -output_base_name pcehero_sdtest2_gao
 set_option -top_module pcehero_sdtest2_top
 set_option -rw_check_on_ram 1
 
+# Added attempt 7 (#112 gate 1, 2026-09-15): attempt 6's clean build closed
+# clk_ram at only 86.599 MHz vs the 86.400 MHz floor -- +0.199 MHz margin,
+# worst Setup Path Slack +0.027 ns, critical path
+# ram/sd_data_q_27_s0/Q -> gao_keep_s0/D (the 130-bit gao_keep XOR reduction
+# is now the tightest cone in the design). Two orders of magnitude thinner
+# than either non-GAO soak this round (129.293 / 146.105 MHz). This project's
+# own precedent for exactly this situation -- a GAO build that needs the same
+# headroom as its non-GAO twin to clear a floor with extra taps on top -- is
+# build_nano_gao.tcl matching build_nano.tcl's placement-effort settings
+# (docs/DIAGNOSTICS.md / build_nano_gao.tcl's own header). Same move here:
+# this base .tcl never needed it (huge margin without GAO), so it was never
+# copied in. Not a guess -- the identical fix already proven twice in this
+# repo for the identical symptom.
+set_option -timing_driven 1
+set_option -place_option 2
+set_option -route_option 2
+
 run all
