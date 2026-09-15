@@ -58,3 +58,34 @@ create_generated_clock -name clk_ram -source [get_ports {ex_clk_27m}] -master_cl
 create_generated_clock -name clk_ram_sdram -source [get_pins {clocks_inst/rpll_inst/CLKOUT}] -master_clock clk_ram -edges {1 2 3} -edge_shift {8.681 8.681 8.681} [get_pins {clocks_inst/rpll_inst/CLKOUTP}]
 set_input_delay -clock clk_ram_sdram -max 5.4 [get_ports {IO_sdram_dq[*]}]
 set_input_delay -clock clk_ram_sdram -min 2.5 [get_ports {IO_sdram_dq[*]}]
+
+# #112 gate 1, next hypothesis (2026-09-15): the address/command bus has never
+# had ANY timing constraint anywhere in this project, old engine or new --
+# unlike IO_sdram_dq above, which at least had #75's fix (even if pcehero.sdc's
+# own copy of it turned out to be silently inert, #121). This one has no
+# precedent to port; the values below are read directly from Table 16,
+# docs/datasheets/EM638325_Rev-3.2.pdf -- tIS (Data/Address/Control input
+# setup) = 1.5 ns, tIH (input hold) = 1.0 ns, constant across all speed grades
+# (-5/-6/-7 all show the same figure in that row, unlike tRC/tRCD/tRRD which
+# scale with grade). This matters here specifically because #112's own GAO
+# capture named the ADDRESS/COMMAND side as the actual fault -- the row driven
+# on sd_addr at ACTIVATE is wrong, while the data later read back from that
+# (wrong but real) row is clean and self-consistent. That is a symptom of the
+# address bus, not the data bus -- #121's DQ-read finding is real but lives on
+# a different signal path and does not explain this one.
+#
+# clk_ram_sdram is the correct reference clock, same reasoning as the DQ
+# block above: it is the SDRAM chip's own clock edge (O_sdram_clk), the edge
+# the chip actually samples every one of these signals against, not clk_ram.
+# Standard SDC output-delay convention for an external synchronous receiver:
+# -max models the receiver's setup requirement, -min the (negative) hold
+# requirement.
+#
+# #121's own lesson applies here too, stated up front rather than re-learned:
+# a set_input_delay/set_output_delay-only constraint on a bus with no
+# register of its own to be captured BY clk_ram_sdram can be invisible to the
+# per-clock Total Negative Slack summary table even when a real violation
+# exists underneath -- check with a filtered report_timing query
+# (-from_clock/-to_clock), do not trust the summary alone.
+set_output_delay -clock clk_ram_sdram -max 1.5 [get_ports {O_sdram_addr[*] O_sdram_ba[*] O_sdram_ras_n O_sdram_cas_n O_sdram_wen_n O_sdram_cke O_sdram_dqm[*]}]
+set_output_delay -clock clk_ram_sdram -min -1.0 [get_ports {O_sdram_addr[*] O_sdram_ba[*] O_sdram_ras_n O_sdram_cas_n O_sdram_wen_n O_sdram_cke O_sdram_dqm[*]}]
