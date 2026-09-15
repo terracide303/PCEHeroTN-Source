@@ -469,6 +469,40 @@ wire g20_mismatch_pulse /* synthesis syn_keep=1 */ =
 // prunable as attempt 1's wires were, so this still needs the fanout half
 // of the fix too, just applied to the new registers instead of the old
 // wires.
+//
+// ATTEMPT 5's RESULT (@build, 7a607fc): big improvement, not full -- 167 ->
+// 65 errors, 15/20 signals now fully clean (all 4 original regs, all 12
+// attempt-3 taps, and 3 of the 8 stubborn ones: sd_addr, rom_dout,
+// wram_dout). A NEW, different failure shape on the remaining 5: SPARSE
+// PER-BIT gaps inside an otherwise-resolving signal, not whole-signal
+// absence -- cap20_sd_ba fails only bit 1; cap20_rom_addr/cap20_wram_addr
+// (19 bits each, genuine full-range 0..524287 counters, confirmed not
+// compile-time-constant) fail 6 bits apiece, sharing {3,7,11} and diverging
+// on the rest; cap20_rom_pattern/cap20_wram_pattern (32 bits each) fail 26
+// of 32 bits apiece. Simple bit-for-bit inheritance from address into
+// pattern was checked and ruled out (some resolving pattern bits sit behind
+// failing address bits and vice versa).
+//
+// ONE OF THE FIVE IS FULLY EXPLAINED, NOT A SYNTHESIS QUIRK: cap20_sd_ba's
+// bit 1 is a REAL, PERMANENT CONSTANT in this design -- grep every
+// assignment to sd_ba/ras_ba/cas_ba in pce_sdram_bank2.v and the only
+// values ever written are 2'd0/2'b00/2'b01 (banks 2/3 are never
+// instantiated, per that module's own header). A register bit that is
+// provably always 0 has nothing for GAO to bind to; dropping it from the
+// capture costs zero information, not a compromise.
+//
+// THE OTHER FOUR (address/pattern bit subsets) are NOT fully explained --
+// plausibly Gowin's technology mapper retiming/merging specific carry-chain
+// or duplicate-register positions in a way that (unlike attempts 1-4)
+// doesn't respond to more fanout, since these are now real, kept registers
+// and still partially fail. Not chased further: `docs/captures/r20_plan.md`
+// "Fix attempt 6" lays out why the diagnostic doesn't need a full guess at
+// Gowin's internals to be sufficient -- rom_pattern/wram_pattern are cut
+// entirely (pure deterministic functions of rom_addr/wram_addr, recomputable
+// off-line), and rom_addr/wram_addr keep their resolving 13/19 bits each
+// (a simple, proven +1-per-access counter -- the handful of missing bits per
+// sample are reconstructable from the counter's own continuity across the
+// capture window, not lost information, just not free).
 reg [24:0] gao_keep_ctr = 0;
 reg        gao_keep     = 0;
 always @(posedge clk_ram)
@@ -483,9 +517,17 @@ reg        cap20_need_refresh_rom,  cap20_need_refresh_wram;
 reg        cap20_force_refresh_rom, cap20_force_refresh_wram;
 reg        cap20_mismatch_rom, cap20_mismatch_wram;
 reg [18:0] cap20_rom_addr, cap20_wram_addr;
-reg [31:0] cap20_rom_dout, cap20_rom_pattern, cap20_wram_dout, cap20_wram_pattern;
+reg [31:0] cap20_rom_dout, cap20_wram_dout;
 reg        cap20_pass_tog_rom, cap20_pass_tog_wram;
 reg        cap20_rstn, cap20_ram_ready;
+
+// cap20_rom_pattern/cap20_wram_pattern (the EXPECTED-data mirrors) were cut
+// entirely from attempt 6 (#112 gate 1, 2026-09-15) -- see the block comment
+// above this one for why: 26/32 bits of each failed GAO attach even as a
+// register, a different and still-unexplained failure mode, and both are
+// pure deterministic functions of rom_addr/wram_addr
+// ({addr,addr[12:0]}^32'hA5A5A5A5) -- recomputable from the mostly-resolved
+// address capture rather than worth its own probe budget and synthesis risk.
 
 always @(posedge clk_ram) begin
     cap20_sd_cmd             <= dbg_sd_cmd;
@@ -504,9 +546,7 @@ always @(posedge clk_ram) begin
     cap20_rom_addr            <= rom_addr;
     cap20_wram_addr           <= wram_addr;
     cap20_rom_dout            <= rom_dout;
-    cap20_rom_pattern         <= rom_pattern;
     cap20_wram_dout           <= wram_dout;
-    cap20_wram_pattern        <= wram_pattern;
     cap20_pass_tog_rom        <= pass_tog_rom;
     cap20_pass_tog_wram       <= pass_tog_wram;
     cap20_rstn                <= rstn;
@@ -521,8 +561,7 @@ always @(posedge clk_ram)
                    cap20_force_refresh_rom, cap20_force_refresh_wram,
                    cap20_mismatch_rom, cap20_mismatch_wram,
                    cap20_rom_addr, cap20_wram_addr,
-                   cap20_rom_dout, cap20_rom_pattern,
-                   cap20_wram_dout, cap20_wram_pattern,
+                   cap20_rom_dout, cap20_wram_dout,
                    cap20_pass_tog_rom, cap20_pass_tog_wram,
                    cap20_rstn, cap20_ram_ready,
                    g20_mismatch_pulse };
