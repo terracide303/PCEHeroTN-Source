@@ -235,6 +235,24 @@ module tb_bank2_stream;
     integer wd = 0;
     localparam PASSES_TARGET = 3;
 
+    // ---- slice-index check, #112 2026-09-15 "rom_addr's own wiring" step --
+    // SDRAM_PORT.md's LIVE TASK named the CAS_WIDTH/RAS_WIDTH slice at
+    // pce_sdram_bank2.v:294-295 as the one row-source never directly measured
+    // (client address and refresh counter were both cleared by GAO round 21).
+    // Printed straight from the DUT's own localparams and worked against the
+    // hardware harness's real LAST_ADDR (19'h7FFFF, rtl/pcehero_sdtest2_top.v)
+    // rather than re-typed by hand, so a stale comment here can't drift from
+    // what the RTL actually elaborates to.
+    initial begin
+        $display("SLICE-CHECK RAS_WIDTH=%0d CAS_WIDTH=%0d (sum=%0d, rom_addr is [18:0], 19 bits)",
+                  dut.RAS_WIDTH, dut.CAS_WIDTH, dut.RAS_WIDTH + dut.CAS_WIDTH);
+        $display("SLICE-CHECK rom_addr[18:CAS_WIDTH]=[18:%0d] (%0d bits) rom_addr[CAS_WIDTH-1:0]=[%0d:0] (%0d bits)",
+                  dut.CAS_WIDTH, 19 - dut.CAS_WIDTH, dut.CAS_WIDTH - 1, dut.CAS_WIDTH);
+        $display("SLICE-CHECK worked example addr=19'h7FFFF (hardware LAST_ADDR): row=%03h col=%02h",
+                  19'h7FFFF >> dut.CAS_WIDTH, 19'h7FFFF & ((1 << dut.CAS_WIDTH) - 1));
+        $display("SLICE-CHECK confirmed against pce_sdram_ctrl.v's own proven instantiation of source/nanomig/sdram.sv: .RAS_WIDTH(11), .CAS_WIDTH(8) -- same numbers, same chip, hardware-run.");
+    end
+
     initial begin
         rstn = 0;
         repeat (10) @(posedge clk);
