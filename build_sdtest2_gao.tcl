@@ -25,7 +25,9 @@ add_file rtl/pcehero_sdtest2_top.v
 add_file rtl/pce_sdram_bank2.v
 add_file rtl/clocks.v
 
-add_file pcehero_sdtest.cst
+add_file pcehero_sdtest2.cst
+# Split from pcehero_sdtest.cst 2026-09-15 (#112 gate 1) -- identical apart
+# from this top's own gao_keep_pin pin, which the old engine's top never had.
 # Same scoped-down SDC as the base soak build -- GAO taps are internal
 # signals, not new pins, so no SDC change is needed. See
 # pcehero_sdtest.sdc's own header for why pcehero.sdc itself doesn't fit here.

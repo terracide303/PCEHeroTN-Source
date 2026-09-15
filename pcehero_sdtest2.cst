@@ -1,0 +1,44 @@
+// PCEHeroTN - SDRAM controller test (stage 1 of the memory-controller swap).
+//
+// Clock and LEDs only. No HDMI, no flash, no SD.
+//
+// The SDRAM itself needs no entries here: the GW2AR has it in package and Gowin
+// infers the connection from the O_sdram_*/IO_sdram_dq port names on the top
+// module. MSXHeroTN's .cst has no SDRAM entries either, for the same reason.
+//
+// NEW-ENGINE variant (pcehero_sdtest2_top.v, build_sdtest2.tcl /
+// build_sdtest2_gao.tcl) -- split from pcehero_sdtest.cst 2026-09-15 (#112
+// gate 1) because this top has a gao_keep_pin output the OLD engine
+// (pcehero_sdtest_top.v, build_sdtest.tcl) never had. Keep this file and
+// pcehero_sdtest.cst identical apart from the gao_keep_pin block below --
+// any other divergence breaks the #112 old-vs-new harness-diff discipline
+// (docs/SDRAM_PORT.md, "harness gap" entries).
+
+IO_LOC "ex_clk_27m" 4;
+IO_PORT "ex_clk_27m" IO_TYPE=LVCMOS33;
+
+// LEDs, active low. led[0] is the pin FURTHEST from the USB-C connector, so
+// counting from the USB-C end the index runs backwards -- Dennis's LED 6 is
+// led[0]. Same mapping as every other build in this repo; do not renumber it.
+IO_LOC  "led[0]" 20;
+IO_PORT "led[0]" IO_TYPE=LVCMOS33;
+IO_LOC  "led[1]" 19;
+IO_PORT "led[1]" IO_TYPE=LVCMOS33;
+IO_LOC  "led[2]" 18;
+IO_PORT "led[2]" IO_TYPE=LVCMOS33;
+IO_LOC  "led[3]" 17;
+IO_PORT "led[3]" IO_TYPE=LVCMOS33;
+IO_LOC  "led[4]" 16;
+IO_PORT "led[4]" IO_TYPE=LVCMOS33;
+IO_LOC  "led[5]" 15;
+IO_PORT "led[5]" IO_TYPE=LVCMOS33;
+
+// GAO round 20 keep-sink (#112 gate 1, 2026-09-15, docs/captures/r20_plan.md).
+// Pin 27 = silk "LCD_B7" / IOB8A -- one of the board's 34 free 2x20 header
+// IOs (Sipeed datasheet v1.3 pinout), unused by anything in this project.
+// Not a flash/BL616/WS2812/SD-card/clock-network pin -- checked against
+// ../Workshop/tang-nano-20k-debug-hazards and the datasheet's own pinout
+// page before picking it. DRIVE=4, same convention as the LEDs above --
+// this toggles at ~2.6 Hz, nothing fast.
+IO_LOC  "gao_keep_pin" 27;
+IO_PORT "gao_keep_pin" IO_TYPE=LVCMOS33 DRIVE=4;

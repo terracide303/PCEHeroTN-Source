@@ -27,14 +27,18 @@ add_file rtl/pcehero_sdtest2_top.v
 add_file rtl/pce_sdram_bank2.v
 add_file rtl/clocks.v
 
-add_file pcehero_sdtest.cst
-# Same scoped-down SDC as the old sdtest build -- reused verbatim. This
-# design's top-level clock/reset/SDRAM-pin shape (ex_clk_27m -> clocks_inst,
-# clk_ram/clk_sys via the same clocks module, same magic O_sdram_*/IO_sdram_dq
-# port names) is identical to pcehero_sdtest_top.v's; only the engine inside
-# changed, so the same clock-domain constraints apply unmodified. See
-# pcehero_sdtest.sdc's own header for why pcehero.sdc itself doesn't fit here
-# (HDMI PLL gets pruned, clk_pixel_x5 constraint fails to attach).
+add_file pcehero_sdtest2.cst
+# Split from pcehero_sdtest.cst 2026-09-15 (#112 gate 1) -- identical apart
+# from this top's own gao_keep_pin pin, which the old engine's top never had
+# (build_sdtest.tcl broke when that pin's constraint lived in the shared
+# file). Same scoped-down SDC as the old sdtest build -- reused verbatim.
+# This design's top-level clock/reset/SDRAM-pin shape (ex_clk_27m ->
+# clocks_inst, clk_ram/clk_sys via the same clocks module, same magic
+# O_sdram_*/IO_sdram_dq port names) is identical to pcehero_sdtest_top.v's;
+# only the engine inside changed, so the same clock-domain constraints apply
+# unmodified. See pcehero_sdtest.sdc's own header for why pcehero.sdc itself
+# doesn't fit here (HDMI PLL gets pruned, clk_pixel_x5 constraint fails to
+# attach).
 add_file pcehero_sdtest.sdc
 
 set_option -verilog_std sysv2017
