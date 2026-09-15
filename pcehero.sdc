@@ -80,7 +80,20 @@ create_generated_clock -name clk_pixel -source [get_pins {clocks_inst/rpll_hdmi/
 # build 52's `create_clock` had ZERO of.  NanoMig's Lattice tool tolerates that;
 # GowinSynthesis' STA does not.  Reverted to build 52's treatment (a declared
 # 48 kHz clock, grouped async) -- proven, 0 clk_audio violations.
-set_clock_groups -asynchronous -group [get_clocks {clk_sys clk_ram}] -group [get_clocks {clk_pixel clk_pixel_x5}] -group [get_clocks {ex_clk_27m}] -group [get_clocks {clk_audio}]
+# #112 (2026-09-15): clk_ram_sdram was missing from every group below -- this
+# line predates it by ten days (`#75` declared clk_ram_sdram at :100, never
+# added here). Confirmed on a throwaway copy of this file: with clk_ram_sdram
+# grouped with its own master clk_ram, `#75`'s set_input_delay constraint
+# finally gets a real clk_ram_sdram -> clk_ram Setup check -- and this build
+# (build_nano.tcl, the flashed golden core) shows a REAL violation on all 32
+# IO_sdram_dq bits, worst -6.060 ns, ~-119 ns total across the endpoints
+# (docs/BUILD_NOTES.md 2026-09-15, docs/SDRAM_PORT.md LIVE TASK). Before this
+# fix, the tool treated clk_ram_sdram as its own ungrouped, effectively
+# unrelated clock -- so this exact bus has been UNCHECKED by STA on every
+# golden build since `#75`, including whatever is currently flashed. This
+# line only makes the check real; it does not fix the violation it now
+# reveals. New ticket filed for that: docs/PLAN.md.
+set_clock_groups -asynchronous -group [get_clocks {clk_sys clk_ram clk_ram_sdram}] -group [get_clocks {clk_pixel clk_pixel_x5}] -group [get_clocks {ex_clk_27m}] -group [get_clocks {clk_audio}]
 
 # #75: the SDRAM DQ read capture. rPLL CLKOUTP (clocks.v, PSDA_SEL "1100") is a
 # 270-deg shifted copy of clk_ram that clocks the embedded SDRAM chip; nothing
