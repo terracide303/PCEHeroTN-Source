@@ -431,41 +431,101 @@ wire g20_mismatch_pulse /* synthesis syn_keep=1 */ =
 // top has no such spare register, so a dedicated one is added here, driving
 // a DEDICATED new pin (gao_keep_pin) rather than borrowing a meaningful LED.
 //
-// ATTEMPT 3's OWN RESULT (@build, d550772): this fix resolved exactly the 12
-// signals folded in below the first time (167->143 errors, 24 bits, matches
-// exactly) -- direct proof the fanout theory was right for THOSE. But 8
+// ATTEMPT 3's RESULT (@build, d550772): this fix resolved exactly the 12
+// signals folded in the first time (167->143 errors, 24 bits, matches
+// exactly) -- direct proof the fanout theory was right for THOSE 12. But 8
 // OTHER, pre-existing signals (sd_addr, sd_ba, rom_dout, rom_pattern,
-// wram_dout, wram_pattern, rstn, ram_ready) still fail the same way, despite
-// ALREADY having real, heavy functional fanout (sd_addr/sd_ba drive the
-// physical SDRAM pins; rom_dout/rom_pattern/wram_dout/wram_pattern feed the
-// mismatch compare; rstn/ram_ready gate both FSMs) -- because I never added
-// THEM to this XOR, only the 12 signals that existed for no other reason
-// than this round. @build's own retraction (their report, "Gowin's .vg
-// apparently uses auto-generated net names post-optimization, not RTL
-// identifiers") explains why "has real fanout" alone wasn't sufficient: a
-// wire that's just a straight pass-through (sd_addr -> O_sdram_addr with no
-// logic between) or a simple combinational expression (rom_pattern) can get
-// algebraically absorbed into whatever consumes it during technology
-// mapping, losing its RTL name even though the VALUE survives -- exactly
-// the class the previously-working rom_addr/wram_addr/pass_tog_rom/
-// pass_tog_wram (all plain `reg`s, FF-anchored names) never hit. Fixed by
-// applying the SAME already-proven mechanism to these 8 too, rather than
-// inventing a third one (a register stage) that hasn't been shown necessary
-// yet -- if this ALSO fails, that would be the next thing to try.
+// wram_dout, wram_pattern, rstn, ram_ready) still failed the same way.
+//
+// ATTEMPT 4's RESULT (@build, d31c742): folding those exact 8 into gao_keep
+// too -- the identical mechanism that just worked for the first 12 --
+// changed NOTHING. Same 143 errors, same 8 names, same bit widths, not one
+// bit resolved, despite them now provably being part of gao_keep's fan-in
+// (which drives a real physical pin). **This falsifies "real fanout via
+// gao_keep is sufficient," full stop** -- it worked for 12/12 purpose-built
+// wires and did nothing for 8/8 pre-existing ones.
+//
+// The pattern across all four attempts, read plainly: the ONLY signals that
+// have EVER resolved on the first try, zero fixes needed, are rom_addr,
+// wram_addr, pass_tog_rom, pass_tog_wram -- plain `reg`s, names anchored to
+// a real flip-flop. Every `wire` has needed help, and for these 8 the
+// fanout-only help didn't work -- they are specifically a straight
+// pass-through (sd_addr/sd_ba, a module-output wire with no logic of its
+// own between it and O_sdram_addr/O_sdram_ba) or a simple combinational
+// expression feeding one consumer (rom_pattern/wram_pattern/rstn) -- exactly
+// the shape a technology-mapping pass absorbs into its consumer's logic
+// cone, which @build's own retraction already pointed at (Gowin's `.vg`
+// carries auto-generated post-optimization names, not RTL ones -- the NAME
+// is what's disappearing, not the logic or its fanout).
+//
+// FIX, ATTEMPT 5: stop patching wires and use the one mechanism that has
+// gone 4-for-4 the whole time -- make every round-20 capture signal a real
+// register. `cap20_*` below is a dedicated capture bank: one always block,
+// one clk_ram edge, every signal of interest (the 4 already-working regs
+// included, so the WHOLE trace stays on one uniform 1-cycle-behind-live
+// timebase rather than mixing delayed and undelayed columns) latched into
+// its own FF-anchored name. `gao_keep` now folds the `cap20_*` registers
+// themselves (not their sources) -- a register with no reader is exactly as
+// prunable as attempt 1's wires were, so this still needs the fanout half
+// of the fix too, just applied to the new registers instead of the old
+// wires.
 reg [24:0] gao_keep_ctr = 0;
 reg        gao_keep     = 0;
 always @(posedge clk_ram)
     gao_keep_ctr <= gao_keep_ctr + 1'b1 + {24'd0, gao_keep};
 
+reg [2:0]  cap20_sd_cmd;
+reg [10:0] cap20_sd_addr;
+reg [1:0]  cap20_sd_ba;
+reg [1:0]  cap20_ras1_port, cap20_cas1_port;
+reg [4:0]  cap20_bankbusy0, cap20_bankbusy1;
+reg        cap20_need_refresh_rom,  cap20_need_refresh_wram;
+reg        cap20_force_refresh_rom, cap20_force_refresh_wram;
+reg        cap20_mismatch_rom, cap20_mismatch_wram;
+reg [18:0] cap20_rom_addr, cap20_wram_addr;
+reg [31:0] cap20_rom_dout, cap20_rom_pattern, cap20_wram_dout, cap20_wram_pattern;
+reg        cap20_pass_tog_rom, cap20_pass_tog_wram;
+reg        cap20_rstn, cap20_ram_ready;
+
+always @(posedge clk_ram) begin
+    cap20_sd_cmd             <= dbg_sd_cmd;
+    cap20_sd_addr            <= sd_addr;
+    cap20_sd_ba               <= sd_ba;
+    cap20_ras1_port           <= dbg_ras1_port;
+    cap20_cas1_port           <= dbg_cas1_port;
+    cap20_bankbusy0           <= dbg_bankbusy0;
+    cap20_bankbusy1           <= dbg_bankbusy1;
+    cap20_need_refresh_rom    <= dbg_need_refresh_rom;
+    cap20_need_refresh_wram   <= dbg_need_refresh_wram;
+    cap20_force_refresh_rom   <= dbg_force_refresh_rom;
+    cap20_force_refresh_wram  <= dbg_force_refresh_wram;
+    cap20_mismatch_rom        <= mismatch_pulse_rom;
+    cap20_mismatch_wram       <= mismatch_pulse_wram;
+    cap20_rom_addr            <= rom_addr;
+    cap20_wram_addr           <= wram_addr;
+    cap20_rom_dout            <= rom_dout;
+    cap20_rom_pattern         <= rom_pattern;
+    cap20_wram_dout           <= wram_dout;
+    cap20_wram_pattern        <= wram_pattern;
+    cap20_pass_tog_rom        <= pass_tog_rom;
+    cap20_pass_tog_wram       <= pass_tog_wram;
+    cap20_rstn                <= rstn;
+    cap20_ram_ready           <= ram_ready;
+end
+
 always @(posedge clk_ram)
-    gao_keep <= ^{ dbg_sd_cmd, dbg_ras1_port, dbg_cas1_port,
-                   dbg_bankbusy0, dbg_bankbusy1,
-                   dbg_need_refresh_rom, dbg_need_refresh_wram,
-                   dbg_force_refresh_rom, dbg_force_refresh_wram,
-                   mismatch_pulse_rom, mismatch_pulse_wram,
-                   g20_mismatch_pulse,
-                   sd_addr, sd_ba, rstn, ram_ready,
-                   rom_dout, rom_pattern, wram_dout, wram_pattern };
+    gao_keep <= ^{ cap20_sd_cmd, cap20_sd_addr, cap20_sd_ba,
+                   cap20_ras1_port, cap20_cas1_port,
+                   cap20_bankbusy0, cap20_bankbusy1,
+                   cap20_need_refresh_rom, cap20_need_refresh_wram,
+                   cap20_force_refresh_rom, cap20_force_refresh_wram,
+                   cap20_mismatch_rom, cap20_mismatch_wram,
+                   cap20_rom_addr, cap20_wram_addr,
+                   cap20_rom_dout, cap20_rom_pattern,
+                   cap20_wram_dout, cap20_wram_pattern,
+                   cap20_pass_tog_rom, cap20_pass_tog_wram,
+                   cap20_rstn, cap20_ram_ready,
+                   g20_mismatch_pulse };
 
 // Bit 24, same choice as the main core's heartbeat: ~2.6 Hz at this build's
 // clk_ram (129-146 MHz measured), slow enough that even if this pin somehow
