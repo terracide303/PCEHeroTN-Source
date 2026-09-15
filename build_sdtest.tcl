@@ -47,4 +47,13 @@ set_option -top_module pcehero_sdtest_top
 # reported almost nothing, which looked like a result rather than a mistake.
 set_option -rw_check_on_ram 1
 
+# #112 gate 1 (2026-09-15): matched to build_sdtest2.tcl's effort level so a
+# comparison between the two engines' address/command and DQ Setup numbers
+# is one variable (the RTL) rather than two (RTL + placement effort). This
+# build's own Fmax has run without these before; this only matters for the
+# side-by-side #112 read, not as a regression baseline change.
+set_option -timing_driven 1
+set_option -place_option 2
+set_option -route_option 2
+
 run all
