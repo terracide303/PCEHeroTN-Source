@@ -123,7 +123,30 @@ reg         rom_we,    wram_we;
 wire        rom_ack,   wram_ack;
 
 pce_sdram_bank2 #(
-    .RAM_CLOCK_SPEED(86_400_000)   // rtl/clocks.v's real, unmodified output
+    .RAM_CLOCK_SPEED(86_400_000),  // rtl/clocks.v's real, unmodified output
+    // DIAGNOSTIC OVERRIDE, 2026-09-15 -- NOT a confirmed value, do not carry
+    // into pcehero_nano_top.v. The module's own default (12) was flagged from
+    // the start as an unconfirmed placeholder (pce_sdram_bank2.v's own header,
+    // "NOT hardware-validated the way BANK_DELAY is"), and the first hardware
+    // soak (build 768b8bf) came back with BOTH channels' mismatch counters
+    // pinned to their max (Dennis, 2026-09-15: LEDs 4/3/2/1 all lit) while
+    // both heartbeats stayed alive -- corruption, not a stall. Mechanism read
+    // (this top's own T_WR/T_WRACK loop, above): each of the 524,288 words
+    // per bank is WRITTEN EXACTLY ONCE, then read forever in a loop with no
+    // further writes -- so a too-short BANK_WRITE_DELAY corrupting some
+    // fraction of the initial back-to-back writes would show up exactly this
+    // way, immediately and permanently (every later read of a corrupted
+    // address fails forever, not intermittently), on both channels
+    // independently since both run the identical write-then-loop-read shape.
+    // One variable (rule 16): BANK_DELAY stays at its hardware-validated-by-
+    // reuse default (10, see that parameter's own header comment); only the
+    // genuinely unconfirmed one moves. 12 -> 28 is a deliberately oversized
+    // probe (not a tuned minimum) to test the hypothesis cheaply: if the
+    // corruption clears, BANK_WRITE_DELAY was the cause and a tighter real
+    // minimum can be found later if it matters; if it does NOT clear, this
+    // hypothesis is falsified and the search moves to a GAO capture of the
+    // actual SDRAM command/address bus rather than another guessed number.
+    .BANK_WRITE_DELAY(28)
 ) ram (
     .clk     (clk_ram),
     .reset_n (rstn),
