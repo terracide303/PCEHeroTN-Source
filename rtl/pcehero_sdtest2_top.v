@@ -430,6 +430,28 @@ wire g20_mismatch_pulse /* synthesis syn_keep=1 */ =
 // nudge because it is a WIDE free-running counter with no other job -- this
 // top has no such spare register, so a dedicated one is added here, driving
 // a DEDICATED new pin (gao_keep_pin) rather than borrowing a meaningful LED.
+//
+// ATTEMPT 3's OWN RESULT (@build, d550772): this fix resolved exactly the 12
+// signals folded in below the first time (167->143 errors, 24 bits, matches
+// exactly) -- direct proof the fanout theory was right for THOSE. But 8
+// OTHER, pre-existing signals (sd_addr, sd_ba, rom_dout, rom_pattern,
+// wram_dout, wram_pattern, rstn, ram_ready) still fail the same way, despite
+// ALREADY having real, heavy functional fanout (sd_addr/sd_ba drive the
+// physical SDRAM pins; rom_dout/rom_pattern/wram_dout/wram_pattern feed the
+// mismatch compare; rstn/ram_ready gate both FSMs) -- because I never added
+// THEM to this XOR, only the 12 signals that existed for no other reason
+// than this round. @build's own retraction (their report, "Gowin's .vg
+// apparently uses auto-generated net names post-optimization, not RTL
+// identifiers") explains why "has real fanout" alone wasn't sufficient: a
+// wire that's just a straight pass-through (sd_addr -> O_sdram_addr with no
+// logic between) or a simple combinational expression (rom_pattern) can get
+// algebraically absorbed into whatever consumes it during technology
+// mapping, losing its RTL name even though the VALUE survives -- exactly
+// the class the previously-working rom_addr/wram_addr/pass_tog_rom/
+// pass_tog_wram (all plain `reg`s, FF-anchored names) never hit. Fixed by
+// applying the SAME already-proven mechanism to these 8 too, rather than
+// inventing a third one (a register stage) that hasn't been shown necessary
+// yet -- if this ALSO fails, that would be the next thing to try.
 reg [24:0] gao_keep_ctr = 0;
 reg        gao_keep     = 0;
 always @(posedge clk_ram)
@@ -441,7 +463,9 @@ always @(posedge clk_ram)
                    dbg_need_refresh_rom, dbg_need_refresh_wram,
                    dbg_force_refresh_rom, dbg_force_refresh_wram,
                    mismatch_pulse_rom, mismatch_pulse_wram,
-                   g20_mismatch_pulse };
+                   g20_mismatch_pulse,
+                   sd_addr, sd_ba, rstn, ram_ready,
+                   rom_dout, rom_pattern, wram_dout, wram_pattern };
 
 // Bit 24, same choice as the main core's heartbeat: ~2.6 Hz at this build's
 // clk_ram (129-146 MHz measured), slow enough that even if this pin somehow
