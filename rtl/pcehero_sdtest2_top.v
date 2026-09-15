@@ -96,7 +96,16 @@ module pcehero_sdtest2_top (
     inout  wire [31:0] IO_sdram_dq,
     output wire [10:0] O_sdram_addr,
     output wire [1:0]  O_sdram_ba,
-    output wire [3:0]  O_sdram_dqm
+    output wire [3:0]  O_sdram_dqm,
+
+    // GAO round 20 keep-sink (#112 gate 1, 2026-09-15) -- see the gao_keep_ctr
+    // block below. Not read by anything; its only job is being a real,
+    // provably-non-constant top-level output so gowinsynthesis can't prune
+    // whatever feeds it. pcehero_sdtest.cst pin 27 (silk "LCD_B7" / IOB8A) --
+    // one of the board's 34 free header IOs (Sipeed datasheet v1.3 pinout),
+    // unused by anything in this project, not a flash/BL616/WS2812/SD/clock
+    // net (tang-nano-20k-debug-hazards).
+    output wire        gao_keep_pin
 );
 
 // ---------------------------------------------------------------------------
@@ -138,15 +147,18 @@ reg         rom_we,    wram_we;
 wire        rom_ack,   wram_ack;
 
 // GAO round 20 (#112 gate 1, 2026-09-15) -- docs/captures/r20_plan.md.
-// `/* synthesis syn_keep=1 */`, the COMMENT form, not `(* syn_keep="true" *)`
-// -- ../Workshop/PARTS_CATALOGUE.md "Gowin toolchain": gowinsynthesis
-// silently ignores the attribute form (confirmed 2026-09-02, GAO taps still
-// pruned, no synth-log mention) but nand2mario's comment form is reported to
-// hold. One signal per line so the pragma unambiguously attaches to each --
-// each of these has zero fanout otherwise (no other reader anywhere in the
-// design), which is exactly what the round-20 build's first attempt lost to
-// gowinsynthesis's dead-net prune before GAO's post-synthesis attach step
-// ever ran (e92cd7a, @build).
+// The `/* synthesis syn_keep=1 */` comment-form pragma below did NOT work
+// either (confirmed 2026-09-15, @build `004f14d`: identical 167 PA2091
+// errors, same 20 signal names, nothing about syn_keep anywhere in the
+// synthesis log) -- ../Workshop/PARTS_CATALOGUE.md's nand2mario note was
+// wrong for THIS toolchain/flow, or this specific dead-net-prune class isn't
+// what that note was about. Left in place as a harmless no-op (a future
+// Gowin version might honour it) but it is NOT what keeps these signals
+// alive -- that is now gao_keep_ctr/gao_keep_pin below, real fanout to a
+// physical pin, the only mechanism actually confirmed to work in this repo
+// (the main core's own `gao_keep`-into-`heartbeat` idiom, adapted here onto
+// a dedicated new pin because this top's own heartbeats, pass_tog_rom/wram,
+// are toggle-once-per-pass stall detectors that must not absorb noise).
 wire [2:0] dbg_sd_cmd            /* synthesis syn_keep=1 */;
 wire [1:0] dbg_ras1_port         /* synthesis syn_keep=1 */;
 wire [1:0] dbg_cas1_port         /* synthesis syn_keep=1 */;
@@ -398,6 +410,47 @@ wire mismatch_pulse_wram /* synthesis syn_keep=1 */ =
 // pcehero_sdtest2.gao), not just folded into this trigger term.
 wire g20_mismatch_pulse /* synthesis syn_keep=1 */ =
      mismatch_pulse_rom | mismatch_pulse_wram;
+
+// ---------------------------------------------------------------------------
+// GAO round 20 keep-sink, attempt 3 (#112 gate 1, 2026-09-15). Attempt 1 (no
+// keep mechanism) and attempt 2 (the syn_keep comment pragma above) both
+// failed identically -- gowinsynthesis pruned every round-20 tap before
+// GAO's post-synthesis attach step could bind to them (e92cd7a, 004f14d,
+// both @build). The one mechanism already CONFIRMED to work in this repo
+// (not a new idea) is the main core's own trick, `pcehero_nano_top.v`'s
+// `gao_keep`/`heartbeat`: give every tap real fanout by XORing it into a
+// register, then fold THAT into a wide free-running counter whose only job
+// is driving a real, physical, unprunable output pin.
+//
+// NOT folded into pass_tog_rom/pass_tog_wram (this top's own heartbeats):
+// those are single-bit TOGGLE-ONCE-PER-COMPLETED-PASS stall detectors
+// Dennis's read procedure depends on (header, "one channel's LED frozen ->
+// that engine stalled"); nudging them with tap noise would make a genuinely
+// stalled engine's LED still blink. The main core's `heartbeat` is safe to
+// nudge because it is a WIDE free-running counter with no other job -- this
+// top has no such spare register, so a dedicated one is added here, driving
+// a DEDICATED new pin (gao_keep_pin) rather than borrowing a meaningful LED.
+reg [24:0] gao_keep_ctr = 0;
+reg        gao_keep     = 0;
+always @(posedge clk_ram)
+    gao_keep_ctr <= gao_keep_ctr + 1'b1 + {24'd0, gao_keep};
+
+always @(posedge clk_ram)
+    gao_keep <= ^{ dbg_sd_cmd, dbg_ras1_port, dbg_cas1_port,
+                   dbg_bankbusy0, dbg_bankbusy1,
+                   dbg_need_refresh_rom, dbg_need_refresh_wram,
+                   dbg_force_refresh_rom, dbg_force_refresh_wram,
+                   mismatch_pulse_rom, mismatch_pulse_wram,
+                   g20_mismatch_pulse };
+
+// Bit 24, same choice as the main core's heartbeat: ~2.6 Hz at this build's
+// clk_ram (129-146 MHz measured), slow enough that even if this pin somehow
+// coupled noise into something (it drives nothing else on this board -- see
+// the port comment), it would be nowhere near the LED-trap's MHz-range
+// precondition. gao_keep folding in only occasionally adds 2 instead of 1 --
+// negligible against a 25-bit counter, same reasoning as the main core's own
+// comment on this exact idiom.
+assign gao_keep_pin = gao_keep_ctr[24];
 
 // ---------------------------------------------------------------------------
 // LEDs. Active low: lit = true. His LED 6 is led[0], counting from the USB-C
