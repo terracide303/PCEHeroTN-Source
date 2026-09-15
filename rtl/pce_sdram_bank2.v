@@ -125,7 +125,22 @@ module pce_sdram_bank2 #(
     output wire        sd_cs,
     output wire        sd_we,
     output wire        sd_ras,
-    output wire        sd_cas
+    output wire        sd_cas,
+
+    // ---- GAO round 20 debug taps, #112 gate 1 diagnosis (2026-09-15) ------
+    // Plain combinational mirrors of internal pipeline/refresh state, added
+    // for GAO capture only -- docs/captures/r20_plan.md. No effect on any
+    // existing signal or timing; every RHS below already exists in this
+    // module. sd_addr/sd_ba need no mirror, already module outputs.
+    output wire [2:0] dbg_sd_cmd,
+    output wire [1:0] dbg_ras1_port,
+    output wire [1:0] dbg_cas1_port,
+    output wire [4:0] dbg_bankbusy0,
+    output wire [4:0] dbg_bankbusy1,
+    output wire       dbg_need_refresh_rom,
+    output wire       dbg_need_refresh_wram,
+    output wire       dbg_force_refresh_rom,
+    output wire       dbg_force_refresh_wram
 );
 
 localparam RAS_WIDTH = 11;
@@ -518,6 +533,19 @@ always @(posedge clk, negedge reset_n) begin
         endcase
     end
 end
+
+// ---------------------------------------------------------------------
+// GAO round 20 debug taps (#112 gate 1, 2026-09-15) -- see the port block
+// above and docs/captures/r20_plan.md.
+assign dbg_sd_cmd    = sd_cmd;
+assign dbg_ras1_port = ras1_port;
+assign dbg_cas1_port = cas1_port;
+assign dbg_bankbusy0 = bankbusy0;
+assign dbg_bankbusy1 = bankbusy1;
+assign dbg_need_refresh_rom   = need_refresh_rom;
+assign dbg_need_refresh_wram  = need_refresh_wram;
+assign dbg_force_refresh_rom  = force_refresh_rom;
+assign dbg_force_refresh_wram = force_refresh_wram;
 
 endmodule
 

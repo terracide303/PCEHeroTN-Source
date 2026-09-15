@@ -64,6 +64,21 @@
 // client's bank is silently answered by the other's, the mismatch is
 // guaranteed to be visible rather than accidentally passing.
 //
+// GAO ROUND 20 TAPS (#112 gate 1, 2026-09-15) -- ADDED, ENGINE UNCHANGED
+// ---------------------------------------------------------------------------
+// The BANK_WRITE_DELAY 12 and 28 soaks both came back corrupted, identically
+// (docs/SDRAM_PORT.md, 2026-09-15) -- falsifying that parameter as the sole
+// cause and ruling out the LED trap. Next instrument is GAO, not a third
+// guessed number (CLAUDE.md). This top now also carries: a standalone
+// mismatch-detected pulse per channel (mismatch_pulse_rom/wram, the same
+// condition mism_rom/wram already use, pulled out so GAO can trigger on the
+// event); and debug mirrors of pce_sdram_bank2.v's internal command/pipeline/
+// refresh state (dbg_sd_cmd, dbg_ras1_port, dbg_cas1_port, dbg_bankbusy0/1,
+// dbg_need_refresh_*, dbg_force_refresh_*). All purely combinational reads of
+// existing signals -- no change to any state, FSM, or timing path already
+// proven by sim/tb_bank2.v or the two hardware soaks. Full plan, signal list
+// and Dennis procedure: docs/captures/r20_plan.md.
+//
 
 module pcehero_sdtest2_top (
     input  wire ex_clk_27m,
@@ -122,6 +137,13 @@ reg         rom_req,   wram_req;
 reg         rom_we,    wram_we;
 wire        rom_ack,   wram_ack;
 
+// GAO round 20 (#112 gate 1, 2026-09-15) -- docs/captures/r20_plan.md.
+wire [2:0] dbg_sd_cmd;
+wire [1:0] dbg_ras1_port, dbg_cas1_port;
+wire [4:0] dbg_bankbusy0, dbg_bankbusy1;
+wire       dbg_need_refresh_rom, dbg_need_refresh_wram;
+wire       dbg_force_refresh_rom, dbg_force_refresh_wram;
+
 pce_sdram_bank2 #(
     .RAM_CLOCK_SPEED(86_400_000),  // rtl/clocks.v's real, unmodified output
     // DIAGNOSTIC OVERRIDE, 2026-09-15 -- NOT a confirmed value, do not carry
@@ -167,7 +189,17 @@ pce_sdram_bank2 #(
     .sd_cs   (sd_cs),
     .sd_we   (sd_we),
     .sd_ras  (sd_ras),
-    .sd_cas  (sd_cas)
+    .sd_cas  (sd_cas),
+
+    .dbg_sd_cmd   (dbg_sd_cmd),
+    .dbg_ras1_port(dbg_ras1_port),
+    .dbg_cas1_port(dbg_cas1_port),
+    .dbg_bankbusy0(dbg_bankbusy0),
+    .dbg_bankbusy1(dbg_bankbusy1),
+    .dbg_need_refresh_rom  (dbg_need_refresh_rom),
+    .dbg_need_refresh_wram (dbg_need_refresh_wram),
+    .dbg_force_refresh_rom (dbg_force_refresh_rom),
+    .dbg_force_refresh_wram(dbg_force_refresh_wram)
 );
 
 // **THE CHIP GETS THE SHIFTED CLOCK, THE CONTROLLER GETS clk_ram** -- same
@@ -266,6 +298,14 @@ always @(posedge clk_ram) begin
     end
 end
 
+// GAO round 20 tap (#112 gate 1, 2026-09-15): the exact same condition that
+// increments mism_rom above, pulled out to its own combinational signal so
+// GAO can trigger on the failing-read EVENT itself instead of inferring it
+// from the saturating counter's post-hoc value. No new state, no change to
+// mism_rom's own logic.
+wire mismatch_pulse_rom = (tstate_rom == T_RDACK) && ack_edge_rom &&
+                           (rom_dout != rom_pattern);
+
 // ---- WRAM channel ------------------------------------------------------
 reg ack_d_wram = 0;
 always @(posedge clk_ram) ack_d_wram <= wram_ack;
@@ -331,6 +371,19 @@ always @(posedge clk_ram) begin
         endcase
     end
 end
+
+// GAO round 20 tap (#112 gate 1, 2026-09-15) -- same idiom as the ROM channel
+// above.
+wire mismatch_pulse_wram = (tstate_wram == T_RDACK) && ack_edge_wram &&
+                            (wram_dout != wram_pattern);
+
+// The GAO trigger: first failing read on EITHER channel. Two independent
+// pulses OR'd, not a single shared one, because the two engines run
+// unsynchronised (header, "why not one") -- collapsing them before the OR
+// would lose which channel fired first, which is why both mismatch_pulse_rom
+// and mismatch_pulse_wram are ALSO captured signals in their own right (see
+// pcehero_sdtest2.gao), not just folded into this trigger term.
+wire g20_mismatch_pulse = mismatch_pulse_rom | mismatch_pulse_wram;
 
 // ---------------------------------------------------------------------------
 // LEDs. Active low: lit = true. His LED 6 is led[0], counting from the USB-C

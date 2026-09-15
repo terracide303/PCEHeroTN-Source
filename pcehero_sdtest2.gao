@@ -1,0 +1,260 @@
+<?xml version="1" encoding="UTF-8"?>
+<GAO_CONFIG>
+    <Version>3.0</Version>
+    <Mode>Standard</Mode>
+    <AoCore index="0" sample_clock="clk_ram" trig_type="0" storage_depth="1024" window_num="1" capture_amount="1024" implementation="0" trigger_pos="200" module_name="pcehero_sdtest2_top" force_trigger_by_falling_edge="false" capture_init_data_enabled="false">
+        <SignalList>
+            <Signal capture_enable="true">dbg_sd_cmd[2]</Signal>
+            <Signal capture_enable="true">dbg_sd_cmd[1]</Signal>
+            <Signal capture_enable="true">dbg_sd_cmd[0]</Signal>
+            <Signal capture_enable="true">sd_addr[10]</Signal>
+            <Signal capture_enable="true">sd_addr[9]</Signal>
+            <Signal capture_enable="true">sd_addr[8]</Signal>
+            <Signal capture_enable="true">sd_addr[7]</Signal>
+            <Signal capture_enable="true">sd_addr[6]</Signal>
+            <Signal capture_enable="true">sd_addr[5]</Signal>
+            <Signal capture_enable="true">sd_addr[4]</Signal>
+            <Signal capture_enable="true">sd_addr[3]</Signal>
+            <Signal capture_enable="true">sd_addr[2]</Signal>
+            <Signal capture_enable="true">sd_addr[1]</Signal>
+            <Signal capture_enable="true">sd_addr[0]</Signal>
+            <Signal capture_enable="true">sd_ba[1]</Signal>
+            <Signal capture_enable="true">sd_ba[0]</Signal>
+            <Signal capture_enable="true">dbg_ras1_port[1]</Signal>
+            <Signal capture_enable="true">dbg_ras1_port[0]</Signal>
+            <Signal capture_enable="true">dbg_cas1_port[1]</Signal>
+            <Signal capture_enable="true">dbg_cas1_port[0]</Signal>
+            <Signal capture_enable="true">dbg_bankbusy0[4]</Signal>
+            <Signal capture_enable="true">dbg_bankbusy0[3]</Signal>
+            <Signal capture_enable="true">dbg_bankbusy0[2]</Signal>
+            <Signal capture_enable="true">dbg_bankbusy0[1]</Signal>
+            <Signal capture_enable="true">dbg_bankbusy0[0]</Signal>
+            <Signal capture_enable="true">dbg_bankbusy1[4]</Signal>
+            <Signal capture_enable="true">dbg_bankbusy1[3]</Signal>
+            <Signal capture_enable="true">dbg_bankbusy1[2]</Signal>
+            <Signal capture_enable="true">dbg_bankbusy1[1]</Signal>
+            <Signal capture_enable="true">dbg_bankbusy1[0]</Signal>
+            <Signal capture_enable="true">dbg_need_refresh_rom</Signal>
+            <Signal capture_enable="true">dbg_need_refresh_wram</Signal>
+            <Signal capture_enable="true">dbg_force_refresh_rom</Signal>
+            <Signal capture_enable="true">dbg_force_refresh_wram</Signal>
+            <Signal capture_enable="true">mismatch_pulse_rom</Signal>
+            <Signal capture_enable="true">mismatch_pulse_wram</Signal>
+            <Signal capture_enable="true">g20_mismatch_pulse</Signal>
+            <Signal capture_enable="true">rom_addr[18]</Signal>
+            <Signal capture_enable="true">rom_addr[17]</Signal>
+            <Signal capture_enable="true">rom_addr[16]</Signal>
+            <Signal capture_enable="true">rom_addr[15]</Signal>
+            <Signal capture_enable="true">rom_addr[14]</Signal>
+            <Signal capture_enable="true">rom_addr[13]</Signal>
+            <Signal capture_enable="true">rom_addr[12]</Signal>
+            <Signal capture_enable="true">rom_addr[11]</Signal>
+            <Signal capture_enable="true">rom_addr[10]</Signal>
+            <Signal capture_enable="true">rom_addr[9]</Signal>
+            <Signal capture_enable="true">rom_addr[8]</Signal>
+            <Signal capture_enable="true">rom_addr[7]</Signal>
+            <Signal capture_enable="true">rom_addr[6]</Signal>
+            <Signal capture_enable="true">rom_addr[5]</Signal>
+            <Signal capture_enable="true">rom_addr[4]</Signal>
+            <Signal capture_enable="true">rom_addr[3]</Signal>
+            <Signal capture_enable="true">rom_addr[2]</Signal>
+            <Signal capture_enable="true">rom_addr[1]</Signal>
+            <Signal capture_enable="true">rom_addr[0]</Signal>
+            <Signal capture_enable="true">wram_addr[18]</Signal>
+            <Signal capture_enable="true">wram_addr[17]</Signal>
+            <Signal capture_enable="true">wram_addr[16]</Signal>
+            <Signal capture_enable="true">wram_addr[15]</Signal>
+            <Signal capture_enable="true">wram_addr[14]</Signal>
+            <Signal capture_enable="true">wram_addr[13]</Signal>
+            <Signal capture_enable="true">wram_addr[12]</Signal>
+            <Signal capture_enable="true">wram_addr[11]</Signal>
+            <Signal capture_enable="true">wram_addr[10]</Signal>
+            <Signal capture_enable="true">wram_addr[9]</Signal>
+            <Signal capture_enable="true">wram_addr[8]</Signal>
+            <Signal capture_enable="true">wram_addr[7]</Signal>
+            <Signal capture_enable="true">wram_addr[6]</Signal>
+            <Signal capture_enable="true">wram_addr[5]</Signal>
+            <Signal capture_enable="true">wram_addr[4]</Signal>
+            <Signal capture_enable="true">wram_addr[3]</Signal>
+            <Signal capture_enable="true">wram_addr[2]</Signal>
+            <Signal capture_enable="true">wram_addr[1]</Signal>
+            <Signal capture_enable="true">wram_addr[0]</Signal>
+            <Signal capture_enable="true">rom_dout[31]</Signal>
+            <Signal capture_enable="true">rom_dout[30]</Signal>
+            <Signal capture_enable="true">rom_dout[29]</Signal>
+            <Signal capture_enable="true">rom_dout[28]</Signal>
+            <Signal capture_enable="true">rom_dout[27]</Signal>
+            <Signal capture_enable="true">rom_dout[26]</Signal>
+            <Signal capture_enable="true">rom_dout[25]</Signal>
+            <Signal capture_enable="true">rom_dout[24]</Signal>
+            <Signal capture_enable="true">rom_dout[23]</Signal>
+            <Signal capture_enable="true">rom_dout[22]</Signal>
+            <Signal capture_enable="true">rom_dout[21]</Signal>
+            <Signal capture_enable="true">rom_dout[20]</Signal>
+            <Signal capture_enable="true">rom_dout[19]</Signal>
+            <Signal capture_enable="true">rom_dout[18]</Signal>
+            <Signal capture_enable="true">rom_dout[17]</Signal>
+            <Signal capture_enable="true">rom_dout[16]</Signal>
+            <Signal capture_enable="true">rom_dout[15]</Signal>
+            <Signal capture_enable="true">rom_dout[14]</Signal>
+            <Signal capture_enable="true">rom_dout[13]</Signal>
+            <Signal capture_enable="true">rom_dout[12]</Signal>
+            <Signal capture_enable="true">rom_dout[11]</Signal>
+            <Signal capture_enable="true">rom_dout[10]</Signal>
+            <Signal capture_enable="true">rom_dout[9]</Signal>
+            <Signal capture_enable="true">rom_dout[8]</Signal>
+            <Signal capture_enable="true">rom_dout[7]</Signal>
+            <Signal capture_enable="true">rom_dout[6]</Signal>
+            <Signal capture_enable="true">rom_dout[5]</Signal>
+            <Signal capture_enable="true">rom_dout[4]</Signal>
+            <Signal capture_enable="true">rom_dout[3]</Signal>
+            <Signal capture_enable="true">rom_dout[2]</Signal>
+            <Signal capture_enable="true">rom_dout[1]</Signal>
+            <Signal capture_enable="true">rom_dout[0]</Signal>
+            <Signal capture_enable="true">rom_pattern[31]</Signal>
+            <Signal capture_enable="true">rom_pattern[30]</Signal>
+            <Signal capture_enable="true">rom_pattern[29]</Signal>
+            <Signal capture_enable="true">rom_pattern[28]</Signal>
+            <Signal capture_enable="true">rom_pattern[27]</Signal>
+            <Signal capture_enable="true">rom_pattern[26]</Signal>
+            <Signal capture_enable="true">rom_pattern[25]</Signal>
+            <Signal capture_enable="true">rom_pattern[24]</Signal>
+            <Signal capture_enable="true">rom_pattern[23]</Signal>
+            <Signal capture_enable="true">rom_pattern[22]</Signal>
+            <Signal capture_enable="true">rom_pattern[21]</Signal>
+            <Signal capture_enable="true">rom_pattern[20]</Signal>
+            <Signal capture_enable="true">rom_pattern[19]</Signal>
+            <Signal capture_enable="true">rom_pattern[18]</Signal>
+            <Signal capture_enable="true">rom_pattern[17]</Signal>
+            <Signal capture_enable="true">rom_pattern[16]</Signal>
+            <Signal capture_enable="true">rom_pattern[15]</Signal>
+            <Signal capture_enable="true">rom_pattern[14]</Signal>
+            <Signal capture_enable="true">rom_pattern[13]</Signal>
+            <Signal capture_enable="true">rom_pattern[12]</Signal>
+            <Signal capture_enable="true">rom_pattern[11]</Signal>
+            <Signal capture_enable="true">rom_pattern[10]</Signal>
+            <Signal capture_enable="true">rom_pattern[9]</Signal>
+            <Signal capture_enable="true">rom_pattern[8]</Signal>
+            <Signal capture_enable="true">rom_pattern[7]</Signal>
+            <Signal capture_enable="true">rom_pattern[6]</Signal>
+            <Signal capture_enable="true">rom_pattern[5]</Signal>
+            <Signal capture_enable="true">rom_pattern[4]</Signal>
+            <Signal capture_enable="true">rom_pattern[3]</Signal>
+            <Signal capture_enable="true">rom_pattern[2]</Signal>
+            <Signal capture_enable="true">rom_pattern[1]</Signal>
+            <Signal capture_enable="true">rom_pattern[0]</Signal>
+            <Signal capture_enable="true">wram_dout[31]</Signal>
+            <Signal capture_enable="true">wram_dout[30]</Signal>
+            <Signal capture_enable="true">wram_dout[29]</Signal>
+            <Signal capture_enable="true">wram_dout[28]</Signal>
+            <Signal capture_enable="true">wram_dout[27]</Signal>
+            <Signal capture_enable="true">wram_dout[26]</Signal>
+            <Signal capture_enable="true">wram_dout[25]</Signal>
+            <Signal capture_enable="true">wram_dout[24]</Signal>
+            <Signal capture_enable="true">wram_dout[23]</Signal>
+            <Signal capture_enable="true">wram_dout[22]</Signal>
+            <Signal capture_enable="true">wram_dout[21]</Signal>
+            <Signal capture_enable="true">wram_dout[20]</Signal>
+            <Signal capture_enable="true">wram_dout[19]</Signal>
+            <Signal capture_enable="true">wram_dout[18]</Signal>
+            <Signal capture_enable="true">wram_dout[17]</Signal>
+            <Signal capture_enable="true">wram_dout[16]</Signal>
+            <Signal capture_enable="true">wram_dout[15]</Signal>
+            <Signal capture_enable="true">wram_dout[14]</Signal>
+            <Signal capture_enable="true">wram_dout[13]</Signal>
+            <Signal capture_enable="true">wram_dout[12]</Signal>
+            <Signal capture_enable="true">wram_dout[11]</Signal>
+            <Signal capture_enable="true">wram_dout[10]</Signal>
+            <Signal capture_enable="true">wram_dout[9]</Signal>
+            <Signal capture_enable="true">wram_dout[8]</Signal>
+            <Signal capture_enable="true">wram_dout[7]</Signal>
+            <Signal capture_enable="true">wram_dout[6]</Signal>
+            <Signal capture_enable="true">wram_dout[5]</Signal>
+            <Signal capture_enable="true">wram_dout[4]</Signal>
+            <Signal capture_enable="true">wram_dout[3]</Signal>
+            <Signal capture_enable="true">wram_dout[2]</Signal>
+            <Signal capture_enable="true">wram_dout[1]</Signal>
+            <Signal capture_enable="true">wram_dout[0]</Signal>
+            <Signal capture_enable="true">wram_pattern[31]</Signal>
+            <Signal capture_enable="true">wram_pattern[30]</Signal>
+            <Signal capture_enable="true">wram_pattern[29]</Signal>
+            <Signal capture_enable="true">wram_pattern[28]</Signal>
+            <Signal capture_enable="true">wram_pattern[27]</Signal>
+            <Signal capture_enable="true">wram_pattern[26]</Signal>
+            <Signal capture_enable="true">wram_pattern[25]</Signal>
+            <Signal capture_enable="true">wram_pattern[24]</Signal>
+            <Signal capture_enable="true">wram_pattern[23]</Signal>
+            <Signal capture_enable="true">wram_pattern[22]</Signal>
+            <Signal capture_enable="true">wram_pattern[21]</Signal>
+            <Signal capture_enable="true">wram_pattern[20]</Signal>
+            <Signal capture_enable="true">wram_pattern[19]</Signal>
+            <Signal capture_enable="true">wram_pattern[18]</Signal>
+            <Signal capture_enable="true">wram_pattern[17]</Signal>
+            <Signal capture_enable="true">wram_pattern[16]</Signal>
+            <Signal capture_enable="true">wram_pattern[15]</Signal>
+            <Signal capture_enable="true">wram_pattern[14]</Signal>
+            <Signal capture_enable="true">wram_pattern[13]</Signal>
+            <Signal capture_enable="true">wram_pattern[12]</Signal>
+            <Signal capture_enable="true">wram_pattern[11]</Signal>
+            <Signal capture_enable="true">wram_pattern[10]</Signal>
+            <Signal capture_enable="true">wram_pattern[9]</Signal>
+            <Signal capture_enable="true">wram_pattern[8]</Signal>
+            <Signal capture_enable="true">wram_pattern[7]</Signal>
+            <Signal capture_enable="true">wram_pattern[6]</Signal>
+            <Signal capture_enable="true">wram_pattern[5]</Signal>
+            <Signal capture_enable="true">wram_pattern[4]</Signal>
+            <Signal capture_enable="true">wram_pattern[3]</Signal>
+            <Signal capture_enable="true">wram_pattern[2]</Signal>
+            <Signal capture_enable="true">wram_pattern[1]</Signal>
+            <Signal capture_enable="true">wram_pattern[0]</Signal>
+            <Signal capture_enable="true">pass_tog_rom</Signal>
+            <Signal capture_enable="true">pass_tog_wram</Signal>
+            <Signal capture_enable="true">rstn</Signal>
+            <Signal capture_enable="true">ram_ready</Signal>
+        </SignalList>
+        <Triggers>
+            <Trigger index="0">
+                <SignalList>
+                    <Signal>g20_mismatch_pulse</Signal>
+                </SignalList>
+            </Trigger>
+            <Trigger index="1"/>
+            <Trigger index="2"/>
+            <Trigger index="3"/>
+            <Trigger index="4"/>
+            <Trigger index="5"/>
+            <Trigger index="6"/>
+            <Trigger index="7"/>
+            <Trigger index="8"/>
+            <Trigger index="9"/>
+            <Trigger index="10"/>
+            <Trigger index="11"/>
+            <Trigger index="12"/>
+            <Trigger index="13"/>
+            <Trigger index="14"/>
+            <Trigger index="15"/>
+        </Triggers>
+        <MatchUnits>
+            <MatchUnit index="0" enabled="1" match_type="0" counter_enable="0" counter_width="2" counter="2" countinuous="0" func="0" value0="1" value1="" trigger="0"/>
+            <MatchUnit index="1" enabled="0" match_type="0" counter_enable="0" counter_width="2" counter="2" countinuous="0" func="0" value0="" value1=""/>
+            <MatchUnit index="2" enabled="0" match_type="0" counter_enable="0" counter_width="2" counter="2" countinuous="0" func="0" value0="" value1=""/>
+            <MatchUnit index="3" enabled="0" match_type="0" counter_enable="0" counter_width="2" counter="2" countinuous="0" func="0" value0="" value1=""/>
+            <MatchUnit index="4" enabled="0" match_type="0" counter_enable="0" counter_width="2" counter="2" countinuous="0" func="0" value0="" value1=""/>
+            <MatchUnit index="5" enabled="0" match_type="0" counter_enable="0" counter_width="2" counter="2" countinuous="0" func="0" value0="" value1=""/>
+            <MatchUnit index="6" enabled="0" match_type="0" counter_enable="0" counter_width="2" counter="2" countinuous="0" func="0" value0="" value1=""/>
+            <MatchUnit index="7" enabled="0" match_type="0" counter_enable="0" counter_width="2" counter="2" countinuous="0" func="0" value0="" value1=""/>
+            <MatchUnit index="8" enabled="0" match_type="0" counter_enable="0" counter_width="2" counter="2" countinuous="0" func="0" value0="" value1=""/>
+            <MatchUnit index="9" enabled="0" match_type="0" counter_enable="0" counter_width="2" counter="2" countinuous="0" func="0" value0="" value1=""/>
+            <MatchUnit index="10" enabled="0" match_type="0" counter_enable="0" counter_width="2" counter="2" countinuous="0" func="0" value0="" value1=""/>
+            <MatchUnit index="11" enabled="0" match_type="0" counter_enable="0" counter_width="2" counter="2" countinuous="0" func="0" value0="" value1=""/>
+            <MatchUnit index="12" enabled="0" match_type="0" counter_enable="0" counter_width="2" counter="2" countinuous="0" func="0" value0="" value1=""/>
+            <MatchUnit index="13" enabled="0" match_type="0" counter_enable="0" counter_width="2" counter="2" countinuous="0" func="0" value0="" value1=""/>
+            <MatchUnit index="14" enabled="0" match_type="0" counter_enable="0" counter_width="2" counter="2" countinuous="0" func="0" value0="" value1=""/>
+            <MatchUnit index="15" enabled="0" match_type="0" counter_enable="0" counter_width="2" counter="2" countinuous="0" func="0" value0="" value1=""/>
+        </MatchUnits>
+        <Expressions type="Static">
+            <Expression>M0</Expression>
+        </Expressions>
+    </AoCore>
+    <GAO_ID>0000111101110100</GAO_ID>
+</GAO_CONFIG>
