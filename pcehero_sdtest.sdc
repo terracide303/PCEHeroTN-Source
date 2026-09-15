@@ -37,3 +37,24 @@ create_generated_clock -name clk_ram -source [get_ports {ex_clk_27m}] -master_cl
 #
 # Put this line back the moment anything real runs on clk_sys again -- stage 2
 # onwards, when the core arrives.
+
+# #112 gate 1 (2026-09-15): this file has NEVER carried the clk_ram_sdram /
+# set_input_delay block pcehero.sdc gained at #75 (a83ad58, 2026-09-03) --
+# confirmed by git history, not assumed: this file's only two commits
+# (9cc7832, aa271cd) both predate a83ad58 by several days and neither was
+# ever revisited. #75's own root cause was a real hardware corruption traced
+# to exactly this gap on IO_sdram_dq -- Setup TNS read clean because nothing
+# told the tool what the SDRAM chip's own clk_ram_sdram edge actually
+# requires of that bus, so the placer had no target to balance the four DQ
+# byte lanes against and lane 2 landed outside its capture window
+# (docs/captures/r8b_75_analysis.md). Every sdtest build -- old serial engine
+# AND the new bank-interleaved one -- has run under this same blind spot ever
+# since; #112 gate 1's own capture (docs/captures/r20_gao_p1.csv) shows a
+# bus-level symptom (real data, wrong address) in the same family #75 already
+# diagnosed once on this board. One variable: port the already-proven fix
+# verbatim, do not also touch the address/command bus this session (a
+# separate, unprecedented set_output_delay hypothesis -- see docs/SDRAM_PORT.md
+# LIVE TASK -- kept for its own build, not bundled here).
+create_generated_clock -name clk_ram_sdram -source [get_pins {clocks_inst/rpll_inst/CLKOUT}] -master_clock clk_ram -edges {1 2 3} -edge_shift {8.681 8.681 8.681} [get_pins {clocks_inst/rpll_inst/CLKOUTP}]
+set_input_delay -clock clk_ram_sdram -max 5.4 [get_ports {IO_sdram_dq[*]}]
+set_input_delay -clock clk_ram_sdram -min 2.5 [get_ports {IO_sdram_dq[*]}]
