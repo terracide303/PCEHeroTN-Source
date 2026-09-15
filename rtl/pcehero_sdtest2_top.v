@@ -168,6 +168,11 @@ wire       dbg_need_refresh_rom  /* synthesis syn_keep=1 */;
 wire       dbg_need_refresh_wram /* synthesis syn_keep=1 */;
 wire       dbg_force_refresh_rom /* synthesis syn_keep=1 */;
 wire       dbg_force_refresh_wram /* synthesis syn_keep=1 */;
+// GAO round 21, #112 gate 1 (2026-09-15) -- the refresh row-source counters
+// themselves, per docs/SDRAM_PORT.md's "@design's next step": round 20 only
+// ever saw the row/tag AFTER the bank_row0/1 latch, never these.
+wire [10:0] dbg_refresh_addr_rom  /* synthesis syn_keep=1 */;
+wire [10:0] dbg_refresh_addr_wram /* synthesis syn_keep=1 */;
 
 pce_sdram_bank2 #(
     .RAM_CLOCK_SPEED(86_400_000),  // rtl/clocks.v's real, unmodified output
@@ -224,7 +229,9 @@ pce_sdram_bank2 #(
     .dbg_need_refresh_rom  (dbg_need_refresh_rom),
     .dbg_need_refresh_wram (dbg_need_refresh_wram),
     .dbg_force_refresh_rom (dbg_force_refresh_rom),
-    .dbg_force_refresh_wram(dbg_force_refresh_wram)
+    .dbg_force_refresh_wram(dbg_force_refresh_wram),
+    .dbg_refresh_addr_rom  (dbg_refresh_addr_rom),
+    .dbg_refresh_addr_wram (dbg_refresh_addr_wram)
 );
 
 // **THE CHIP GETS THE SHIFTED CLOCK, THE CONTROLLER GETS clk_ram** -- same
@@ -515,6 +522,7 @@ reg [1:0]  cap20_ras1_port, cap20_cas1_port;
 reg [4:0]  cap20_bankbusy0, cap20_bankbusy1;
 reg        cap20_need_refresh_rom,  cap20_need_refresh_wram;
 reg        cap20_force_refresh_rom, cap20_force_refresh_wram;
+reg [10:0] cap20_refresh_addr_rom, cap20_refresh_addr_wram;
 reg        cap20_mismatch_rom, cap20_mismatch_wram;
 reg [18:0] cap20_rom_addr, cap20_wram_addr;
 reg [31:0] cap20_rom_dout, cap20_wram_dout;
@@ -541,6 +549,8 @@ always @(posedge clk_ram) begin
     cap20_need_refresh_wram   <= dbg_need_refresh_wram;
     cap20_force_refresh_rom   <= dbg_force_refresh_rom;
     cap20_force_refresh_wram  <= dbg_force_refresh_wram;
+    cap20_refresh_addr_rom    <= dbg_refresh_addr_rom;
+    cap20_refresh_addr_wram   <= dbg_refresh_addr_wram;
     cap20_mismatch_rom        <= mismatch_pulse_rom;
     cap20_mismatch_wram       <= mismatch_pulse_wram;
     cap20_rom_addr            <= rom_addr;
@@ -559,6 +569,7 @@ always @(posedge clk_ram)
                    cap20_bankbusy0, cap20_bankbusy1,
                    cap20_need_refresh_rom, cap20_need_refresh_wram,
                    cap20_force_refresh_rom, cap20_force_refresh_wram,
+                   cap20_refresh_addr_rom, cap20_refresh_addr_wram,
                    cap20_mismatch_rom, cap20_mismatch_wram,
                    cap20_rom_addr, cap20_wram_addr,
                    cap20_rom_dout, cap20_wram_dout,

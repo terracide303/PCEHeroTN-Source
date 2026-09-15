@@ -140,7 +140,16 @@ module pce_sdram_bank2 #(
     output wire       dbg_need_refresh_rom,
     output wire       dbg_need_refresh_wram,
     output wire       dbg_force_refresh_rom,
-    output wire       dbg_force_refresh_wram
+    output wire       dbg_force_refresh_wram,
+
+    // ---- GAO round 21 debug taps, #112 gate 1 -- the row-source counters
+    // themselves (docs/SDRAM_PORT.md 2026-09-15 "@design's next step"),
+    // never tapped by round 20. Same plain mirror idiom as the taps above.
+    // Width hardcoded to match RAS_WIDTH (11) the same way sd_addr's own
+    // port declaration above does -- RAS_WIDTH is a body localparam, not
+    // visible this early in an ANSI port list.
+    output wire [10:0] dbg_refresh_addr_rom,
+    output wire [10:0] dbg_refresh_addr_wram
 );
 
 localparam RAS_WIDTH = 11;
@@ -546,6 +555,8 @@ assign dbg_need_refresh_rom   = need_refresh_rom;
 assign dbg_need_refresh_wram  = need_refresh_wram;
 assign dbg_force_refresh_rom  = force_refresh_rom;
 assign dbg_force_refresh_wram = force_refresh_wram;
+assign dbg_refresh_addr_rom   = refresh_addr_rom;
+assign dbg_refresh_addr_wram  = refresh_addr_wram;
 
 endmodule
 
