@@ -1,6 +1,22 @@
 //
 // clocks_slow.v - PCEHeroTN clock generation, SLOWED for #104, SLOWED AGAIN for
-// #117 (2026-09-14).
+// #117 (2026-09-14), SLOWED AGAIN for #112 (2026-09-16).
+//
+// #112 (2026-09-16): the bank-interleaved SDRAM engine (SDRAM_BANK2=1) froze on
+// hardware -- 198078e, 2 of 16 cold power-ups showed a static logo fragment
+// then froze, 14 of 16 pure black from the first frame, same bitstream every
+// time. Five RTL/sim-reachable theories were ruled out (docs/SDRAM_PORT.md
+// #112 close-out, 2026-09-16); what is left is a real-silicon timing-margin
+// question STA cannot answer (real PLL-lock-instant variance, not a logic
+// bug). This is that experiment: reuse the EXACT #117b/#118 cascaded config
+// below (78.0/39.0, proven to lock and run on this real board, not a new
+// guess) rather than #104's/#117's own intermediate steps. If the freeze rate
+// drops a lot at this clock, that is real evidence for a margin problem; if
+// it does not change, the theory is wrong and it is a logic bug independent
+// of speed. Diagnostic-only -- not a candidate to ship regardless of outcome,
+// board stays on 505120e/0x5A69 either way. NOT retuning AUD_INC/audio pitch
+// for this -- the observable for this trial is purely visual (does a frame
+// draw), audio correctness is out of scope this session.
 //
 // A copy of the protected rtl/clocks.v with core PLL ratio changes, so clk_sys
 // lands at a frequency the current build actually meets. #103 measured route B
@@ -125,10 +141,10 @@
 module clocks_slow (
     input  wire clkin_27m,
 
-    output wire clk_sys,      // 39.0 MHz     -> pce_top CLK (#117b, was 40.5/42.1875)
-    output wire clk_ram,      // 78.0 MHz     -> the SDRAM CONTROLLER's logic (#117b, was 81.0/84.375)
-    output wire clk_pixel,    // 26.0 MHz     -> DVI pixel clock = clk_sys*2/3 (#118, was 28.08/28.125)
-    output wire clk_pixel_x5, // 130.0 MHz    -> DVI serialiser = clk_sys*10/3 (#118, was 140.4/140.625)
+    output wire clk_sys,      // 39.0 MHz     -> pce_top CLK (#112, reusing #117b's value; was 43.2 at #105)
+    output wire clk_ram,      // 78.0 MHz     -> the SDRAM CONTROLLER's logic (#112, reusing #117b's value; was 86.4 at #105)
+    output wire clk_pixel,    // 26.0 MHz     -> DVI pixel clock = clk_sys*2/3 (#112, reusing #118's value; was 28.8 at #105)
+    output wire clk_pixel_x5, // 130.0 MHz    -> DVI serialiser = clk_sys*10/3 (#112, reusing #118's value; was 144.0 at #105)
 
     // 78.0 MHz, PHASE SHIFTED 270 deg -> the SDRAM CHIP's clock pin.
     //
@@ -168,22 +184,17 @@ rPLL rpll_inst (
 
 defparam rpll_inst.FCLKIN = "27";
 defparam rpll_inst.DYN_IDIV_SEL = "false";
-defparam rpll_inst.IDIV_SEL = 4;            // #105 (2026-09-14): divide by 5 (was /9 at
-                                            // #117b) -- back to the ORIGINAL 16/5 ratio.
-                                            // The #117b clock cut existed only because the
-                                            // CPU->VDC0-REGS cone (builds 28/30/36/37/94/
-                                            // 103) and the #117 PSG-reset cone left no
-                                            // margin with audio live. #105's huc6270.vhd
-                                            // fix pipelines the VDC cone; a first retest at
-                                            // 25/8 (42.1875) cleared BOTH cones with 1.581
-                                            // MHz of Fmax margin (docs/BUILD_NOTES.md
-                                            // 2026-09-14 #105, a02a35a) -- enough headroom
-                                            // to go straight back to the real target instead
-                                            // of settling for the intermediate floor.
+defparam rpll_inst.IDIV_SEL = 8;            // #112 (2026-09-16): divide by 9 (was /5 at
+                                            // #105) -- reusing #117b's exact proven-safe
+                                            // value, not a new guess. This is a diagnostic
+                                            // for the #112 hardware freeze (see header),
+                                            // not a #105-style timing-closure retune -- the
+                                            // #105 fix (huc6270.vhd CPU->VDC0-REGS pipeline)
+                                            // is untouched and still gives comfortable
+                                            // margin at this slower clock too.
 defparam rpll_inst.DYN_FBDIV_SEL = "false";
-defparam rpll_inst.FBDIV_SEL = 15;          // #105: multiply by 16 -> 86.4 MHz, clk_sys 43.2
-                                            // (the ORIGINAL ratio, `rtl/clocks.v`'s own --
-                                            // this is the #105 closing bar, not a new one)
+defparam rpll_inst.FBDIV_SEL = 25;          // #112: multiply by 26 -> 78.0 MHz, clk_sys 39.0
+                                            // (reusing #117b's exact value)
 defparam rpll_inst.DYN_ODIV_SEL = "false";
 defparam rpll_inst.ODIV_SEL = 8;
 defparam rpll_inst.PSDA_SEL = "1100";   // 12/16 = 270 deg, matching NanoMig

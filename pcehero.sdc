@@ -16,26 +16,23 @@
 
 create_clock -name ex_clk_27m -period 37.037 -waveform {0 18.518} [get_ports {ex_clk_27m}]
 
-# #105 (2026-09-14): back to 27 MHz * 16 / 5 = 86.4 MHz -- SDRAM, the ORIGINAL
-# ratio (rtl/clocks.v's own). clocks_slow.v (rtl/) carries the matching
-# defparam edit, same commit -- see its #105 header entry for the full story:
-# a retest at 25/8 (84.375/42.1875) cleared the #105 huc6270.vhd CPU->VDC0-REGS
-# fix's target cone AND #117's PSG-reset cone with 1.581 MHz of Fmax margin
-# (docs/BUILD_NOTES.md 2026-09-14 #105, a02a35a), but THIS FILE had not been
-# reverted with it -- that run's STA checked the real 84.375/42.1875 hardware
-# against these lines still declaring 78.0/39.0 (WARN CK3000/TA1123, correctly
-# flagged by @build rather than silently trusted). Fixed here, and going
-# straight to the real 86.4/43.2 target rather than re-confirming the
-# intermediate 42.1875 floor first -- the measured margin covers it.
-# Revert together with build_nano.tcl (rtl/clocks.v) and the two
-# pcehero_nano_top.v localparams if going back to the protected reference path.
-# rtl/clocks.v / build_rom.tcl keep 16/5 throughout regardless -- unaffected.
+# #112 (2026-09-16): DIAGNOSTIC retune to 27 MHz * 26 / 9 = 78.0 MHz -- SDRAM,
+# reusing #117b's exact proven-safe cascaded config verbatim (not a new ratio),
+# to test whether the #112 bank-interleave hardware freeze is a real-silicon
+# timing-margin problem (see rtl/clocks_slow.v's #112 header for the full
+# story and the freeze data this answers). Was 27*16/5 = 86.4 (#105, the real
+# target) -- this is a deliberate step BACKWARD from #105 for this one
+# diagnostic build, not a new steady state. clocks_slow.v carries the matching
+# defparam edit, same commit. Revert together with build_nano.tcl
+# (rtl/clocks.v) and the two pcehero_nano_top.v localparams if going back to
+# the protected reference path. rtl/clocks.v / build_rom.tcl keep 16/5
+# throughout regardless -- unaffected.
 # Flattened to one line per statement -- Gowin's SDC reader does not splice
 # backslash-newline continuations the way standard Tcl/SDC does; it read each
 # physical line as its own statement and choked on the trailing '\' as a
 # syntax error (found 2026-08-24, Windows side, while rebuilding after this
 # file was first added).
-create_generated_clock -name clk_ram -source [get_ports {ex_clk_27m}] -master_clock ex_clk_27m -multiply_by 16 -divide_by 5 [get_pins {clocks_inst/rpll_inst/CLKOUT}]
+create_generated_clock -name clk_ram -source [get_ports {ex_clk_27m}] -master_clock ex_clk_27m -multiply_by 26 -divide_by 9 [get_pins {clocks_inst/rpll_inst/CLKOUT}]
 
 # #105: 86.4 / 2 = 43.2 MHz -- the PC Engine core (was 39.0 at #117b, 40.5 at
 # #117, 42.1875 at #104). A CLKDIV off clk_ram, so these two are phase-locked
@@ -103,14 +100,12 @@ set_clock_groups -asynchronous -group [get_clocks {clk_sys clk_ram clk_ram_sdram
 # EM638325 -6/-7 grade at CAS Latency=3 (docs/datasheets/EM638325_Rev-3.2.pdf,
 # Table 16) -- the conservative (looser-margin) end of the two grades this
 # board could carry, and CL=3 is the case this design instantiates.
-# #105: 270 deg of an 11.574 ns period (1/86.4MHz) = 8.681 ns (was 9.615 at
-# #117b's 78.0, 9.259 at #117's 81.0, 8.889 at #104's 84.375) -- the ORIGINAL
-# value, restored verbatim (git history, commit before 3fe6259) now that
-# clk_ram is back to 86.4 MHz. -edges {1 2 3} keeps the generated clock at the
-# master's own edges (not halved, as -edges {1 3 5} would give); -edge_shift
-# delays all three by that amount -- the standard SDC idiom for a
-# same-frequency phase-shifted clock when -phase is not available.
-create_generated_clock -name clk_ram_sdram -source [get_pins {clocks_inst/rpll_inst/CLKOUT}] -master_clock clk_ram -edges {1 2 3} -edge_shift {8.681 8.681 8.681} [get_pins {clocks_inst/rpll_inst/CLKOUTP}]
+# #112: 270 deg of a 12.821 ns period (1/78.0MHz) = 9.615 ns -- reusing #117b's
+# exact value verbatim (was 8.681 at #105's 86.4 MHz). -edges {1 2 3} keeps the
+# generated clock at the master's own edges (not halved, as -edges {1 3 5}
+# would give); -edge_shift delays all three by that amount -- the standard SDC
+# idiom for a same-frequency phase-shifted clock when -phase is not available.
+create_generated_clock -name clk_ram_sdram -source [get_pins {clocks_inst/rpll_inst/CLKOUT}] -master_clock clk_ram -edges {1 2 3} -edge_shift {9.615 9.615 9.615} [get_pins {clocks_inst/rpll_inst/CLKOUTP}]
 set_input_delay -clock clk_ram_sdram -max 5.4 [get_ports {IO_sdram_dq[*]}]
 set_input_delay -clock clk_ram_sdram -min 2.5 [get_ports {IO_sdram_dq[*]}]
 
