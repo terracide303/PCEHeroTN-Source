@@ -272,7 +272,10 @@ rPLL rpll_hdmi (
     .FDLY     ({vcc,vcc,vcc,vcc})
 );
 
-defparam rpll_hdmi.FCLKIN = "43";           // #105: was "39" (#117b/#118), "27" (crystal, #117)
+defparam rpll_hdmi.FCLKIN = "39";           // #112 (2026-09-16): back to "39" -- clk_sys is
+                                            // 39.0 again (reused #117b/#118 config), missed in
+                                            // the same commit as the IDIV/FBDIV retune above.
+                                            // Was "43" (#105), "27" (crystal, #117)
                                             // -- rpll_hdmi's actual input is clk_sys, so this
                                             // should always track it; the primitive's own
                                             // documented FCLKIN range is integer MHz (no
