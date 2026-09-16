@@ -160,10 +160,17 @@ module tb_romload_bank2;
         end
         rom_rd <= 1'b0;
 
+        // #112 (2026-09-16 follow-up): gate on sdram_model.v's own
+        // ACTIVATE-while-open protocol checker (added in ee07276, the
+        // auto-precharge bit-10 fix) -- this bench never read it before, so
+        // a real client adapter re-breaking that same protocol would have
+        // printed a PROTOCOL VIOLATION line and still reported PASS.
+        $display("RESULT activate_while_open_violations=%0d (sdram_model.v protocol check)",
+                  mem.activate_while_open_violations);
         $display("----------------------------------------------------------");
         $display("  bytes checked : %0d", SIZE);
         $display("  mismatches    : %0d", bad);
-        $display("  %s", bad ? "FAIL" : "PASS -- every byte read back");
+        $display("  %s", (bad || mem.activate_while_open_violations != 0) ? "FAIL" : "PASS -- every byte read back, no protocol violations");
         $display("----------------------------------------------------------");
         $finish;
     end

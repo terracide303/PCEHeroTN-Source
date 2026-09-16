@@ -197,9 +197,19 @@ module tb_wram_bank2;
             $display("============================================================");
             $display("RESULT WREL_LEGACY=%0d rd_checked=%0d rd_bad=%0d rom_checked=%0d rom_bad=%0d rdy_bad=%0d wr_done=%0d",
                      WREL_LEGACY, rd_checked, rd_bad, rom_checked, rom_bad, rdy_bad, wr_done);
+            // #112 (2026-09-16 follow-up): gate on sdram_model.v's own
+            // ACTIVATE-while-open protocol checker, same as sim/tb_bank2.v /
+            // sim/tb_bank2_stream.v already do -- this bench (the real
+            // wram_sdram.v/rom_loader.v adapters, not a synthetic driver)
+            // never read it before.
+            $display("RESULT activate_while_open_violations=%0d (sdram_model.v protocol check)",
+                      mem.activate_while_open_violations);
             if (!failed && rd_bad == 0 && rom_bad == 0 && rdy_bad == 0
-                && rd_checked > 0 && rom_checked > 0)
-                $display("PASS  work-RAM read-after-write coherent at real CPU cadence; ROM fetch unaffected; no W_REL jam");
+                && rd_checked > 0 && rom_checked > 0
+                && mem.activate_while_open_violations == 0)
+                $display("PASS  work-RAM read-after-write coherent at real CPU cadence; ROM fetch unaffected; no W_REL jam; no protocol violations");
+            else if (mem.activate_while_open_violations > 0)
+                $display("FAIL  ACTIVATE-while-open protocol violation(s) -- see PROTOCOL VIOLATION lines above");
             else
                 $display("FAIL  see lines above%s", failed ? " (jam watchdog)" : "");
             dump111;
@@ -430,9 +440,14 @@ module tb_wram_bank2;
         $display("============================================================");
         $display("RESULT WREL_LEGACY=%0d rd_checked=%0d rd_bad=%0d rom_checked=%0d rom_bad=%0d rdy_bad=%0d wr_done=%0d",
                  WREL_LEGACY, rd_checked, rd_bad, rom_checked, rom_bad, rdy_bad, wr_done);
+        $display("RESULT activate_while_open_violations=%0d (sdram_model.v protocol check)",
+                  mem.activate_while_open_violations);
         if (!failed && rd_bad == 0 && rom_bad == 0 && rdy_bad == 0
-            && rd_checked > 0 && rom_checked > 0 && done)
-            $display("PASS  work-RAM read-after-write coherent at real CPU cadence; ROM fetch unaffected; no W_REL jam");
+            && rd_checked > 0 && rom_checked > 0 && done
+            && mem.activate_while_open_violations == 0)
+            $display("PASS  work-RAM read-after-write coherent at real CPU cadence; ROM fetch unaffected; no W_REL jam; no protocol violations");
+        else if (mem.activate_while_open_violations > 0)
+            $display("FAIL  ACTIVATE-while-open protocol violation(s) -- see PROTOCOL VIOLATION lines above");
         else
             $display("FAIL  see lines above%s", (!done) ? " (stream did not finish)" : "");
         dump111;
