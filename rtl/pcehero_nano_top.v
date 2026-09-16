@@ -2896,13 +2896,17 @@ reg        g10_wen_n_l;   // O_sdram_wen_n at that write (active low)
 reg [15:1] g10_wraddr;    // live loader ram_addr[15:1] -- bit 0 is a hardware
                           // constant 0 (S_WRITE word-aligned, S_RUN reads 4-byte
                           // aligned), no register there for GAO to place
-reg        g10_p2we;      // live pce_sdram_ctrl.p2_we
+// g10_p2we (memory.p2_we) dropped 2026-09-16, #112: at SDRAM_BANK2=1 ram_req/
+// vram_write are forced 0 (see that localparam's own comment), so p2_we is
+// provably always 0 and GowinSynthesis swept the register -- PA2091 "cannot
+// find object" on GAO attach. The round-10/11 diagnostic it served (#75) has
+// been closed since 2026-09-05; not replacing it under the new engine, it
+// answered a question that's already answered.
 always @(posedge clk_sys or negedge sys_rst_n) begin
     if (!sys_rst_n) begin
         g10_seen <= 1'b0;
     end else begin
         g10_wraddr <= ram_addr[15:1];
-        g10_p2we   <= memory.p2_we;
         if ((loader.state == 3'd2) && (ram_addr == 23'h000138)) begin
             g10_seen     <= 1'b1;
             // updates every cycle the write holds -- the settled value wins
@@ -3168,7 +3172,7 @@ always @(posedge clk_sys)
                    g6_sync_seen, g6_p2ack_seen, g6_sync_beat, g6_sync_div,
                    g7_linedat_hi,
                    g10_seen, g10_sddin_l,
-                   g10_dq_l, g10_wen_n_l, g10_wraddr, g10_p2we,
+                   g10_dq_l, g10_wen_n_l, g10_wraddr,
                    g12_verify_seen, g13_vclrcnt, g14_s1db,
                    g15_pin_low_seen, g15_pin_low_during_copy,
                    g16_vramwe_seen, g17_vramwecnt,

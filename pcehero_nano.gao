@@ -83,7 +83,6 @@
             <Signal capture_enable="true">g10_wraddr[3]</Signal>
             <Signal capture_enable="true">g10_wraddr[2]</Signal>
             <Signal capture_enable="true">g10_wraddr[1]</Signal>
-            <Signal capture_enable="true">g10_p2we</Signal>
             <Signal capture_enable="true">g12_verify_seen</Signal>
             <Signal capture_enable="true">g13_vclrcnt[15]</Signal>
             <Signal capture_enable="true">g13_vclrcnt[14]</Signal>
