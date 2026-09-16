@@ -83,6 +83,11 @@ add_file rtl/pce_scandoubler.v   ;# #106: console-timed video -> bare DVI encode
 add_file rtl/pce_hdmi_di.v        ;# #34: data-island layer on the scandoubler raster (audio + InfoFrames)
 add_file rtl/pce_video.v         ;# #106: no longer instantiated by pcehero_nano_top; kept in the list
 add_file rtl/pce_sdram_ctrl.v
+# #112: pce_sdram_bank2.v + its per-client adapter -- generate-gated out of
+# elaboration entirely at SDRAM_BANK2=0, but the module still has to be in
+# the file list for SDRAM_BANK2=1 to elaborate at all (EX3937 otherwise).
+add_file rtl/pce_sdram_bank2.v
+add_file rtl/pce_sdram_bank2_client.v
 # #101: rtl/sdram_ungated.sv is source/nanomig/sdram.sv + one knob (UNGATE_CHIPSET,
 # default 0 = byte-identical bitstream). Set by pcehero_nano_top.v localparam
 # UNGATE_VDC_SYNC. To revert: restore `add_file source/nanomig/sdram.sv` here.
