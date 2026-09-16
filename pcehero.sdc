@@ -127,8 +127,10 @@ set_input_delay -clock clk_ram_sdram -min 2.5 [get_ports {IO_sdram_dq[*]}]
 # Declared as its own clock at its nominal 48 kHz average (not "generated" off
 # clk_pixel -- the accumulator's period is not a fixed ratio) and grouped async
 # with clk_pixel above: the RTL's own synchronizer is what makes the crossing
-# safe, not a phase relationship. The set_false_path below is NanoMig's belt-and-
-# braces on the one transfer->buffer path and is kept as a documented exception;
-# it is redundant given the async group but harmless.
+# safe, not a phase relationship. NanoMig's own belt-and-braces set_false_path
+# on packet_picker's one transfer->buffer path used to sit here too, but it
+# was already documented as redundant given the async group above ("harmless"
+# -- never load-bearing) -- dropped 2026-09-16 (#112) because it hard-errors
+# (TA2003) the moment packet_picker doesn't exist in the netlist at all
+# (DI_ENABLE=0), which the async group alone does not.
 create_clock -name clk_audio -period 20833.333 [get_nets {clk_audio}]
-set_false_path -from [get_regs {*packet_picker/audio_sample_word_transfer*}] -to [get_regs {*packet_picker/audio_sample_word_buffer*}]
