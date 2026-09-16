@@ -1370,17 +1370,20 @@ pce_hdmi_di #(
     // identity), desyncing packet_picker from packet_assembler.counter.  Fixed in
     // pce_hdmi_di.v (3773524).  This build re-enables the layer with the fix in.
     //
-    // TEMPORARILY 0 (2026-09-16, @design, #112): a one-line, one-commit,
-    // trivially-revertible knob -- flip back to 1 to restore audio, nothing
-    // else changes. Needed to free BSRAM for a #112 hang-diagnosis capture:
-    // DI_ENABLE=0 already proved (build 1d84408, docs/BUILD_NOTES.md
-    // 2026-09-08) that the whole packet_picker/psg/dprom-VT chain sweeps as
-    // dead logic when nothing downstream reads it -- that VT ROM alone is
-    // ~8 of the 46 BSRAM blocks (pcehero_nano_top.v's own VRAM_BRAM budget
-    // comment above). Diagnostic build only: not the shipped/known_good
-    // bitstream, board stays on 505120e/0x5A69 regardless of what this
-    // builds to.
-    .DI_ENABLE(0),
+    // Tried DI_ENABLE=0 2026-09-16 (#112) to free BSRAM for a hang-diagnosis
+    // capture -- reverted, put back to 1, because it didn't work: @build's
+    // 659fcbe confirmed the whole packet_picker/psg/dprom-VT chain really
+    // does sweep to dead logic (Register 4109->2893, Logic 7148->5130), but
+    // BSRAM stayed exactly 46/46 -- that reduction landed in SSRAM (77->53),
+    // a separate, non-scarce resource, not the one that's full. The "~8 for
+    // the PSG volume table" line in the VRAM_BRAM budget comment above was
+    // simply wrong (or describes a since-changed inference choice) -- the
+    // real per-module breakdown (impl/gwsynthesis/*_syn_rsc.xml) says
+    // g_vram_bram.vram0_bram 32, pce.CPU.CORE.MCODE (HuC6280 microcode!) 9,
+    // VCE palette 1, VDC0.SAT 1, 2 sprite line buffers, scandoubler 1 --
+    // both big consumers (VRAM, CPU microcode) are load-bearing for this
+    // diagnostic to mean anything, so this specific lever is a dead end.
+    .DI_ENABLE(1),
     // #105 (2026-09-14): 28_800_000.0 -- clk_pixel is really 28.8 MHz on this
     // build (clk_sys back to 43.2, rtl/clocks_slow.v's #105 note), not 26.0
     // (#117b/39.0) or 28.125 (#104/42.1875). This feeds the ACR N/CTS math
