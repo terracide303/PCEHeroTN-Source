@@ -1369,7 +1369,18 @@ pce_hdmi_di #(
     // ticks past DI_PER_LO (H_ACT_HI=815 breaks hdl-util's mod-16 slot-marker
     // identity), desyncing packet_picker from packet_assembler.counter.  Fixed in
     // pce_hdmi_di.v (3773524).  This build re-enables the layer with the fix in.
-    .DI_ENABLE(1),
+    //
+    // TEMPORARILY 0 (2026-09-16, @design, #112): a one-line, one-commit,
+    // trivially-revertible knob -- flip back to 1 to restore audio, nothing
+    // else changes. Needed to free BSRAM for a #112 hang-diagnosis capture:
+    // DI_ENABLE=0 already proved (build 1d84408, docs/BUILD_NOTES.md
+    // 2026-09-08) that the whole packet_picker/psg/dprom-VT chain sweeps as
+    // dead logic when nothing downstream reads it -- that VT ROM alone is
+    // ~8 of the 46 BSRAM blocks (pcehero_nano_top.v's own VRAM_BRAM budget
+    // comment above). Diagnostic build only: not the shipped/known_good
+    // bitstream, board stays on 505120e/0x5A69 regardless of what this
+    // builds to.
+    .DI_ENABLE(0),
     // #105 (2026-09-14): 28_800_000.0 -- clk_pixel is really 28.8 MHz on this
     // build (clk_sys back to 43.2, rtl/clocks_slow.v's #105 note), not 26.0
     // (#117b/39.0) or 28.125 (#104/42.1875). This feeds the ACR N/CTS math
