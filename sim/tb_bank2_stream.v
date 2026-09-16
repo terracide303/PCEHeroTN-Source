@@ -221,12 +221,108 @@ module tb_bank2_stream;
     end
 
     // ---- refresh-activity monitor -- same idiom as tb_bank2.v, proves
-    // refresh genuinely fires during this run (not just theoretically).
+    // refresh genuinely fires during this run (not just theoretically). Also
+    // the ground truth for the staleness check below: last_*_refresh_cyc
+    // tracks real elapsed time since each bank's last ACTUAL completion.
     integer rom_refresh_n = 0, wram_refresh_n = 0;
+    integer last_rom_refresh_cyc = 0, last_wram_refresh_cyc = 0;
+    integer max_gap_rom = 0, max_gap_wram = 0;
     always @(posedge clk) begin
-        if (dut.cas2_port == 2'd3 && dut.cas2_ba == 2'b00) rom_refresh_n  = rom_refresh_n + 1;
-        if (dut.cas2_port == 2'd3 && dut.cas2_ba == 2'b01) wram_refresh_n = wram_refresh_n + 1;
+        if (dut.cas2_port == 2'd3 && dut.cas2_ba == 2'b00) begin
+            rom_refresh_n  = rom_refresh_n + 1;
+            if (last_rom_refresh_cyc > 0 && (cyc - last_rom_refresh_cyc) > max_gap_rom)
+                max_gap_rom = cyc - last_rom_refresh_cyc;
+            last_rom_refresh_cyc = cyc;
+        end
+        if (dut.cas2_port == 2'd3 && dut.cas2_ba == 2'b01) begin
+            wram_refresh_n = wram_refresh_n + 1;
+            if (last_wram_refresh_cyc > 0 && (cyc - last_wram_refresh_cyc) > max_gap_wram)
+                max_gap_wram = cyc - last_wram_refresh_cyc;
+            last_wram_refresh_cyc = cyc;
+        end
     end
+
+    // ---- #123: ground-truth REFRESH bank-tag checker -----------------------
+    // The theory: `cas2_ba` (our extra pipeline stage, added so cas2_port and
+    // the bank tag are read at matching pipeline depth -- rtl/pce_sdram_bank2.v's
+    // own header comment on this) could still be overwritten by a LATER
+    // transaction's `ras_ba` before an EARLIER refresh transaction's `cas2_port`
+    // reaches the CAS2 stage, under sustained back-to-back dispatch to the
+    // OTHER bank -- mistagging which bank's refresh_schedule instance sees its
+    // own completion. The reference (source/turbografx16_fpga/sdram_amr.sv)
+    // has the exact same structural shape (a HELD `cas_ba`, no second pipeline
+    // register) -- diffed directly, not assumed (`grep -n cas_ba` both files).
+    //
+    // A ground truth independent of cas_ba/cas2_ba entirely: `sd_ba` is set
+    // UNAMBIGUOUSLY the same cycle `ras1_port` becomes PORT_REFRESH (the
+    // RAS-pick block sets both in the same branch -- rtl/pce_sdram_bank2.v
+    // :459-480), so capturing sd_ba at that exact moment tags THIS SPECIFIC
+    // refresh transaction's real bank, before either cas_ba or cas2_ba could
+    // possibly have been touched by it. Queued (not a fixed-depth shift
+    // register) so this is robust to getting the exact pipeline depth wrong by
+    // hand -- FIFO order must hold regardless: a refresh transaction that
+    // enters PORT_REFRESH order N must be the one whose ba is checked when
+    // PORT_REFRESH reaches cas2 for the Nth time. Checked against BOTH
+    // `cas2_ba` (what we actually ship) and the raw `cas_ba` (what the
+    // reference's own unmodified approach would have compared) -- the second
+    // check tells us whether our extra pipeline stage helped, changed nothing,
+    // or made this worse, not just whether it works.
+    localparam [1:0] PORT_REFRESH = 2'd3;
+    reg [1:0] gt_ba_q [0:31];
+    integer   gt_wr = 0, gt_rd = 0;
+    integer   tag_checked = 0, tag_mismatch_cas2ba = 0, tag_mismatch_rawcasba = 0;
+    integer   tag_phantom = 0;
+
+    always @(posedge clk) begin
+        if (dut.ras1_port == PORT_REFRESH) begin
+            gt_ba_q[gt_wr[4:0]] <= dut.sd_ba;
+            gt_wr = gt_wr + 1;
+        end
+        if (dut.cas2_port == PORT_REFRESH) begin
+            if (gt_rd < gt_wr) begin
+                if (gt_ba_q[gt_rd[4:0]] !== dut.cas2_ba) begin
+                    tag_mismatch_cas2ba = tag_mismatch_cas2ba + 1;
+                    $display("REFRESH-TAG-MISMATCH(cas2_ba) expected_ba=%b got_cas2_ba=%b cyc=%0d",
+                              gt_ba_q[gt_rd[4:0]], dut.cas2_ba, cyc);
+                end
+                if (gt_ba_q[gt_rd[4:0]] !== dut.cas_ba) begin
+                    tag_mismatch_rawcasba = tag_mismatch_rawcasba + 1;
+                    $display("REFRESH-TAG-MISMATCH(raw cas_ba, reference shape) expected_ba=%b got_cas_ba=%b cyc=%0d",
+                              gt_ba_q[gt_rd[4:0]], dut.cas_ba, cyc);
+                end
+                tag_checked = tag_checked + 1;
+                gt_rd = gt_rd + 1;
+            end else begin
+                tag_phantom = tag_phantom + 1;
+                $display("REFRESH-TAG-PHANTOM cas2_port==PORT_REFRESH with no matching RAS-stage pick queued, cyc=%0d", cyc);
+            end
+        end
+    end
+
+    // ---- #123: refresh staleness monitor, real elapsed time -----------------
+    // Directly checks the failure mode #123 names: a bank's refresh staying
+    // stuck (never actually completing) across MULTIPLE TICKS_PER_REFRESH
+    // periods -- the observable symptom if a mistagged `refreshing` pulse
+    // keeps crediting the WRONG bank's refresh_schedule instance while the
+    // right one never gets told it completed.
+    //
+    // First attempt checked `need_refresh_r` at the exact TICKS_PER_REFRESH
+    // wrap boundary and fired on EVERY period (41/41) -- turned out to be the
+    // NORMAL case under this saturated-traffic test, not a bug: FORCE_TIME
+    // (TICKS_PER_REFRESH-4) forces the refresh right at the deadline when the
+    // bank stays busy with real client traffic almost the whole period, so
+    // `need_refresh_r` legitimately reads 1 right at the boundary and clears
+    // a cycle or two later -- tight by design, not stuck. Real elapsed time
+    // since each bank's LAST ACTUAL completion (the refresh-activity monitor
+    // above, ground truth already used for rom_refresh_n/wram_refresh_n) is
+    // the correct measure: only flag a gap of more than 2 full
+    // TICKS_PER_REFRESH periods with no completion at all, which #123's own
+    // wording means ("staying stuck across multiple periods"), not "cut it
+    // close once." max_gap_rom/max_gap_wram (the refresh-activity monitor
+    // above) already measure exactly this in real elapsed cycles between
+    // consecutive real completions -- checked against 2x TICKS_PER_REFRESH in
+    // the final report below, no separate tracking needed here.
+    integer TPR = dut.refresh_rom.TICKS_PER_REFRESH;   // same for both instances (same ROWBITS)
 
     // ---- run until each channel has completed several full read passes
     // over RANGE (several refresh intervals each, given the ratio above) --
@@ -281,18 +377,31 @@ module tb_bank2_stream;
         // this ticket ran while every check above stayed clean.
         $display("RESULT activate_while_open_violations=%0d (sdram_model.v protocol check)",
                   mem.activate_while_open_violations);
+        // #123
+        $display("RESULT #123 refresh-tag: tag_checked=%0d tag_mismatch_cas2ba=%0d tag_mismatch_rawcasba=%0d tag_phantom=%0d  TICKS_PER_REFRESH=%0d",
+                  tag_checked, tag_mismatch_cas2ba, tag_mismatch_rawcasba, tag_phantom, TPR);
+        $display("RESULT #123 refresh-staleness: max_gap_rom=%0d max_gap_wram=%0d clk_ram cycles between consecutive real completions (TICKS_PER_REFRESH=%0d, flag threshold=%0d)",
+                  max_gap_rom, max_gap_wram, TPR, 2*TPR);
 
         if (rom_bad == 0 && wram_bad == 0 && row_mismatch_rom == 0 && row_mismatch_wram == 0
             && rom_passes >= PASSES_TARGET && wram_passes >= PASSES_TARGET
             && rom_refresh_n > 0 && wram_refresh_n > 0
-            && mem.activate_while_open_violations == 0)
-            $display("PASS  no corruption, no row/tag desync, both banks refreshed repeatedly under the exact sdtest2 access shape, no protocol violations");
+            && mem.activate_while_open_violations == 0
+            && tag_checked > 0 && tag_mismatch_cas2ba == 0 && tag_phantom == 0
+            && max_gap_rom <= 2*TPR && max_gap_wram <= 2*TPR)
+            $display("PASS  no corruption, no row/tag desync, both banks refreshed repeatedly under the exact sdtest2 access shape, no protocol violations, #123's refresh-tag theory NOT reproduced (cas2_ba stayed correct every time, no bank ever went stale)");
         else if (rom_bad > 0 || wram_bad > 0)
             $display("FAIL  data corruption reproduced in sim -- see FAIL lines above");
         else if (row_mismatch_rom > 0 || row_mismatch_wram > 0)
             $display("FAIL  row/tag desync reproduced in sim -- see ROW-MISMATCH lines above");
         else if (mem.activate_while_open_violations > 0)
             $display("FAIL  ACTIVATE-while-open protocol violations reproduced in sim -- see PROTOCOL VIOLATION lines above");
+        else if (tag_mismatch_cas2ba > 0 || tag_phantom > 0)
+            $display("FAIL  #123 CONFIRMED: cas2_ba mistagged which bank's refresh completed -- see REFRESH-TAG-MISMATCH/PHANTOM lines above");
+        else if (max_gap_rom > 2*TPR || max_gap_wram > 2*TPR)
+            $display("FAIL  #123 CONFIRMED: a bank's refresh went stale across multiple TICKS_PER_REFRESH periods -- see max_gap above");
+        else if (tag_checked == 0)
+            $display("FAIL  watchdog/coverage shortfall -- no REFRESH transaction ever reached cas2 in this run, #123 not actually exercised");
         else
             $display("FAIL  watchdog/coverage shortfall, not a DUT failure -- see lines above");
         $finish;
