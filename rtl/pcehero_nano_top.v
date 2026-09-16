@@ -241,10 +241,13 @@ wire mem_sync_tick;
 //
 // **#112: this sequencing now lives in rtl/pce_reset_seq.v** (pulled out
 // verbatim, sim-proven byte-identical in sim/tb_reset_seq.v's OLD_STYLE case
-// against this exact tick source) so it can also be driven by
-// pce_sdram_bank2.v's free-running tick once that engine is wired in --
-// SDRAM_BANK2 is still 0 everywhere in this file, so `clear_tick` stays
-// `mem_sync_tick` and nothing below behaves any differently than before.
+// against this exact tick source). Turns out `clear_tick` never needs
+// `pce_sdram_bank2.v`'s own tick at either SDRAM_BANK2 setting: it comes from
+// `memory.sync_tick_27m`, which `pce_sdram_ctrl` derives from `video_ce` with
+// its own free-running failsafe, independent of `ram_req`/refresh -- so it
+// keeps ticking even with the CPU port forced idle at SDRAM_BANK2=1
+// (docs/SDRAM_PORT.md #112). `clear_tick` stays `mem_sync_tick` at both
+// settings.
 wire        vram_clearing;
 wire [15:0] vclr_cnt;
 wire        clear_done;
@@ -484,10 +487,13 @@ localparam WRAM_BRAM = 0;
 // disconnected local nets, so it can never issue a real command and,
 // critically, can never assert its own DQ driver -- the one signal still
 // wired straight to the real pin either way (`bank2`'s own tri-state driver
-// is the only one that can ever actually drive it once that holds). Not yet
-// built or flashed at 1 -- implementation-order step 3, docs/SDRAM_PORT.md
-// top.
-localparam SDRAM_BANK2 = 0;
+// is the only one that can ever actually drive it once that holds).
+// Flipped to 1 (2026-09-16, @design): SDRAM_BANK2=0 already confirmed
+// zero-cost on real synthesis (docs/BUILD_NOTES.md 2026-09-16, bb814e9) --
+// this is the next single variable, a report-only build to get real Fmax/TNS
+// for the engine actually live. Not yet flashed -- docs/SDRAM_PORT.md #112
+// top has the LIVE TASK.
+localparam SDRAM_BANK2 = 1;
 
 wire        wram_active, wram_rdy;
 wire        wram_cpu_ce;              // #103: HuC6280 CPU_CE from the pce instance
