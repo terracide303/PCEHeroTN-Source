@@ -7,6 +7,7 @@
 set_device GW2AR-LV18QN88C8/I7 -device_version C
 
 add_file rtl/pcehero_nano_top.v
+add_file rtl/pce_reset_seq.v   ;# #112: core-release sequencing, pulled out for reuse/test
 add_file rtl/rom_loader.v
 add_file rtl/flash_reader.v
 add_file rtl/pce_video.v

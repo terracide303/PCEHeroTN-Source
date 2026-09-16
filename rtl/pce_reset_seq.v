@@ -57,10 +57,14 @@ module pce_reset_seq (
     input  wire        clear_tick,    // one pulse per clear-counter step -- see header
     output wire         vram_clearing,
     output wire         clear_done,    // vclr_cnt[15] -- the clear pass finished
+    output wire [15:0]  vclr_cnt_out,  // raw count -- pcehero_nano_top.v's vram_addr
+                                        // during the clear, and the g13 GAO tap, both
+                                        // need the full value, not just the done bit
     output wire         reset_n
 );
 
 reg [15:0] vclr_cnt = 16'd0;   // bit 15 set = done
+assign vclr_cnt_out = vclr_cnt;
 
 always @(posedge clk_sys) begin
     if (!sys_rst_n || loading) begin

@@ -215,7 +215,6 @@ wire mem_sync_tick;
 // guarantees it keeps running through the VDC's core-reset stall, so the
 // circular deadlock cannot re-form. `frp_*`, `video_dhclk/video_dlclk` and the
 // `pce_slots` instance are all gone with this.
-reg  [15:0] vclr_cnt = 0;         // bit 15 set = done
 // **The clear must not run while the ROM is being copied.** `loading` gates
 // both the counter and the writes.
 //
@@ -239,19 +238,28 @@ reg  [15:0] vclr_cnt = 0;         // bit 15 set = done
 // gets it. Worth doing properly later; gating the clear is the one-line version
 // and it removes the contention entirely, because the two now run in sequence:
 // copy, then clear, then release the core.
-wire        vram_clearing = ~vclr_cnt[15] & ~loading;
+//
+// **#112: this sequencing now lives in rtl/pce_reset_seq.v** (pulled out
+// verbatim, sim-proven byte-identical in sim/tb_reset_seq.v's OLD_STYLE case
+// against this exact tick source) so it can also be driven by
+// pce_sdram_bank2.v's free-running tick once that engine is wired in --
+// SDRAM_BANK2 is still 0 everywhere in this file, so `clear_tick` stays
+// `mem_sync_tick` and nothing below behaves any differently than before.
+wire        vram_clearing;
+wire [15:0] vclr_cnt;
+wire        clear_done;
+wire        reset_n;
 
-always @(posedge clk_sys) begin
-    if (!sys_rst_n || loading) begin
-        vclr_cnt <= 16'd0;        // rerun the clear after any reload
-    end else if (!vclr_cnt[15] && !loading && mem_sync_tick) begin
-        // One word per controller memory cycle. `mem_sync_tick` pulses once per
-        // `sync`, which is exactly when the controller latches a new chipset
-        // access -- so `vclr_cnt[14:0]` (the clear address, held on vram_addr
-        // while vram_clearing) is stable for the whole access it drives.
-        vclr_cnt <= vclr_cnt + 1'b1;
-    end
-end
+pce_reset_seq reset_seq (
+    .clk_sys       (clk_sys),
+    .sys_rst_n     (sys_rst_n),
+    .loading       (loading),
+    .clear_tick    (mem_sync_tick),
+    .vram_clearing (vram_clearing),
+    .clear_done    (clear_done),
+    .vclr_cnt_out  (vclr_cnt),
+    .reset_n       (reset_n)
+);
 
 // ---------------------------------------------------------------------------
 // S1 -- the manual CPU reset. This board has no reset line, and its one USB-C
@@ -336,7 +344,8 @@ wire s1_core_rst = ~s1_db;                // pressed (low) => hold the core in r
 //
 // The core stays in reset until the ROM is loaded AND VRAM is zeroed --
 // unconditionally now, S1 no longer has a say in it.
-wire reset_n    = sys_rst_n & ~loading & ~vram_clearing;
+// `reset_n` itself (= sys_rst_n & ~loading & ~vram_clearing) is now
+// pce_reset_seq's own output (#112), declared above.
 wire core_reset = ~reset_n;
 wire cold_reset = ~reset_n;
 
@@ -1514,7 +1523,7 @@ always @(posedge clk_sys) if (reset_n) core_ran <= 1'b1;
 // ~6-12 ms -- one step per `mem_sync_tick`, which the controller's failsafe
 // keeps pulsing while the core (and VIDEO_CE) is in reset. If this stays dark
 // the clear is stalled and the core can never be released.
-wire clear_done = vclr_cnt[15];
+// `clear_done` is now pce_reset_seq's own output (#112), declared above.
 
 // **CONTROLLER state, not the loader's.** The loader is stuck in S_VERIFY --
 // established on hardware -- and that verify is the FIRST READ this controller
