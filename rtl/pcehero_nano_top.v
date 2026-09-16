@@ -464,6 +464,31 @@ localparam WRAM_SDRAM = 1;
 // file's header. Default 0 ships bit-identical to before this ticket.
 localparam WRAM_BRAM = 0;
 
+// #112: bank-interleaved SDRAM engine build-time knob. 0 (default): ships
+// bit-identical to before this ticket -- pce_sdram_ctrl.v (`memory`, below)
+// is unchanged and alone drives the physical SDRAM pins; pce_sdram_bank2.v
+// is not instantiated at all (fully excluded by the generate guard below,
+// the same "must not exist in the off state" guarantee WRAM_BRAM's own
+// probe gives -- @build's synthesis-neutral check for this side of the
+// commit is docs/SDRAM_PORT.md top). 1: pce_sdram_bank2.v + a dedicated
+// pce_sdram_bank2_client.v adapter per client (ROM, WRAM) replace
+// pce_sdram_ctrl.v as the thing that actually talks to the chip -- ROM and
+// WRAM each get an exclusive bank instead of queueing behind one another on
+// pce_sdram_ctrl's single shared CPU/ROM port, which is this whole ticket's
+// point (docs/captures/bank_interleave_spec.md). `memory` (pce_sdram_ctrl)
+// stays instantiated either way -- every GAO/debug tap below (`mem_cstate`,
+// `mem_sync`, `memory.ram.ram_din`, ...) references it by name and would
+// fail to elaborate if it vanished -- but at SDRAM_BANK2=1 its CPU-port
+// request (`ram_req`) and chipset-port write (`vram_write`) are both forced
+// to 0 below and its physical command/address pins are rerouted to
+// disconnected local nets, so it can never issue a real command and,
+// critically, can never assert its own DQ driver -- the one signal still
+// wired straight to the real pin either way (`bank2`'s own tri-state driver
+// is the only one that can ever actually drive it once that holds). Not yet
+// built or flashed at 1 -- implementation-order step 3, docs/SDRAM_PORT.md
+// top.
+localparam SDRAM_BANK2 = 0;
+
 wire        wram_active, wram_rdy;
 wire        wram_cpu_ce;              // #103: HuC6280 CPU_CE from the pce instance
 wire [22:0] wc_ram_addr;
@@ -490,15 +515,62 @@ wire        ldr_ram_wword;
 wire [15:0] ldr_ram_din16;
 
 // The muxed CPU/ROM port that feeds pce_sdram_ctrl. Names kept so the `memory`
-// instance and every debug tap downstream are unchanged.
+// instance and every debug tap downstream are unchanged. #112: at
+// SDRAM_BANK2=1 `ram_req` is forced 0 -- see that localparam's own comment --
+// so `memory` never sees a CPU-port request at all; ROM and WRAM instead go
+// straight to their own pce_sdram_bank2_client.v adapter, below.
 wire [22:0] ram_addr   = wram_active_eff ? wc_ram_addr  : ldr_ram_addr;
 wire [7:0]  ram_din    = wram_active_eff ? wc_ram_din   : ldr_ram_din;
-wire        ram_req    = wram_active_eff ? wc_ram_req   : ldr_ram_req;
+wire        ram_req    = SDRAM_BANK2 ? 1'b0 : (wram_active_eff ? wc_ram_req : ldr_ram_req);
 wire        ram_write  = wram_active_eff ? wc_ram_write : ldr_ram_write;
 wire        ram_wword  = wram_active_eff ? 1'b0 : ldr_ram_wword;   // wram byte-masks
 wire [15:0] ram_din16  = ldr_ram_din16;
 // ROM_RDY -> HuC6280 WAIT_N: low while EITHER master has an access outstanding.
 wire        rom_rdy    = rom_rdy_ldr & wram_rdy_eff;
+
+// #112 (SDRAM_BANK2=1 only, dead wiring at 0): each client's own dedicated,
+// unmuxed path to pce_sdram_bank2.v via its own adapter -- no shared port,
+// unlike pce_sdram_ctrl's CPU/ROM port above. That mux (`wram_active_eff`)
+// IS the queueing this ticket exists to remove; ROM and WRAM each get an
+// uncontended path start to finish, exactly as sim/tb_wram_bank2.v already
+// proved (docs/SDRAM_PORT.md 2026-09-16: rd_checked=3597 rd_bad=0
+// rom_checked=628 rom_bad=0 rdy_bad=0, identical to the old engine's own
+// counts). Declared here, driven by the generate block further down
+// (either the real adapter/engine instances at SDRAM_BANK2=1, or plain 0/
+// idle defaults at 0 -- same idiom WRAM_BRAM's own probe output uses).
+wire [7:0]  rom_b2_dout;
+wire [31:0] rom_b2_dout_w;
+wire        rom_b2_busy;
+wire [18:0] rom_b2_addr;
+wire [31:0] rom_b2_din, rom_b2_dout32;
+wire [3:0]  rom_b2_dqm;
+wire        rom_b2_req, rom_b2_we, rom_b2_ack;
+
+wire [7:0]  wram_b2_dout;
+wire        wram_b2_busy;
+wire [18:0] wram_b2_addr;
+wire [31:0] wram_b2_din, wram_b2_dout32;
+wire [3:0]  wram_b2_dqm;
+wire        wram_b2_req, wram_b2_we, wram_b2_ack;
+
+wire        bank2_ready;
+wire [10:0] bank2_sd_addr;
+wire [3:0]  bank2_sd_dqm;
+wire [1:0]  bank2_sd_ba;
+wire        bank2_sd_cke, bank2_sd_cs, bank2_sd_we, bank2_sd_ras, bank2_sd_cas;
+
+// #112: pce_sdram_ctrl's own physical-pin outputs, rerouted to local nets
+// instead of the bare top-level ports so the final mux (after its
+// instantiation, below) can decide whether they -- or pce_sdram_bank2's --
+// actually reach the chip. IO_sdram_dq is the one exception, wired straight
+// through in both directions; see SDRAM_BANK2's own comment for why that's
+// safe.
+wire        ctrl_O_sdram_clk, ctrl_O_sdram_cke, ctrl_O_sdram_cs_n;
+wire        ctrl_O_sdram_cas_n, ctrl_O_sdram_ras_n, ctrl_O_sdram_wen_n;
+wire [10:0] ctrl_O_sdram_addr;
+wire [1:0]  ctrl_O_sdram_ba;
+wire [3:0]  ctrl_O_sdram_dqm;
+wire        ctrl_mem_ready;
 
 // #103: USE_INTERNAL_RAM follows the WRAM_SDRAM / WRAM_BRAM knobs -- either
 // external client needs pce_top's own four work-RAM blocks freed. 1 = the
@@ -853,7 +925,7 @@ rom_loader #(.WORD_WRITE(0)) loader (
     .clk        (clk_sys),
     .rstn       (rst_cnt[17]),
     .mem_ready  (mem_ready),
-    .ram_dout_w (ram_dout_w),
+    .ram_dout_w (SDRAM_BANK2 ? rom_b2_dout_w : ram_dout_w),
     .mspi_sclk  (mspi_sclk),
     .mspi_cs    (mspi_cs),
     .mspi_mosi  (mspi_mosi),
@@ -864,8 +936,8 @@ rom_loader #(.WORD_WRITE(0)) loader (
     .ram_wword  (ldr_ram_wword),
     .ram_req    (ldr_ram_req),
     .ram_write  (ldr_ram_write),
-    .ram_dout   (ram_dout),
-    .ram_busy   (ram_busy),
+    .ram_dout   (SDRAM_BANK2 ? rom_b2_dout : ram_dout),
+    .ram_busy   (SDRAM_BANK2 ? rom_b2_busy : ram_busy),
     .rom_a      (o_rom_a),
     .rom_rd     (o_rom_rd),
     .rom_clken  (o_rom_clken),
@@ -900,8 +972,8 @@ wram_sdram wram (
     .ram_din   (wc_ram_din),
     .ram_req   (wc_ram_req),
     .ram_write (wc_ram_write),
-    .ram_dout  (ram_dout),
-    .ram_busy  (ram_busy),
+    .ram_dout  (SDRAM_BANK2 ? wram_b2_dout : ram_dout),
+    .ram_busy  (SDRAM_BANK2 ? wram_b2_busy : ram_busy),
     .active    (wram_active)
 );
 
@@ -995,7 +1067,7 @@ pce_sdram_ctrl #(
     .ram_write    (ram_write),
     .ram_addr     (ram_addr),
     .bus_rfsh_n   (rfsh_n),   // NOT 1'b1 -- see above
-    .mem_ready    (mem_ready),
+    .mem_ready    (ctrl_mem_ready),   // #112: muxed into the real `mem_ready` below
     .ram_dout_w   (ram_dout_w),
     .ram_dout     (ram_dout),
     .ram_busy     (ram_busy),
@@ -1003,9 +1075,14 @@ pce_sdram_ctrl #(
     // VRAM port, from REGISTERED copies -- see the always block above.
     // With VRAM in block RAM the VDP port is unused. Writes are held off so
     // the controller never issues a VDP access; its slots simply go idle.
+    // #112: also forced off at SDRAM_BANK2=1, on top of VRAM_BRAM -- see
+    // that localparam's comment. This is the other half (with `ram_req`
+    // above) of guaranteeing `memory` can never assert a real write, hence
+    // never drive IO_sdram_dq, which the real engine shares this pin with.
     .vram_din     (vram_clearing ? 16'd0 : vram_din_r),
-    .vram_write   (vram_clearing ? 1'b1
-                                 : (VRAM_BRAM ? 1'b0 : vram_we_r)),
+    .vram_write   (SDRAM_BANK2 ? 1'b0
+                                : (vram_clearing ? 1'b1
+                                                  : (VRAM_BRAM ? 1'b0 : vram_we_r))),
     .vram_addr    (vram_clearing ? {2'b00, vclr_cnt[14:0]}
                                  : {2'b00, vram_addr_r}),
     .vram_dout    (vram_dout_sdram),
@@ -1019,17 +1096,147 @@ pce_sdram_ctrl #(
     .dbg_sdst     (mem_sdst),
     .dbg_p2ack    (mem_p2ack),
 
-    .O_sdram_clk  (O_sdram_clk),
-    .O_sdram_cke  (O_sdram_cke),
-    .O_sdram_cs_n (O_sdram_cs_n),
-    .O_sdram_cas_n(O_sdram_cas_n),
-    .O_sdram_ras_n(O_sdram_ras_n),
-    .O_sdram_wen_n(O_sdram_wen_n),
+    // #112: rerouted to local nets -- the mux after this instance (and
+    // pce_sdram_bank2's own instance, in the generate block below) decides
+    // which of these actually reaches the chip. IO_sdram_dq is the one
+    // exception, wired straight through either way -- see SDRAM_BANK2's
+    // comment for why that's safe once ram_req/vram_write are both forced 0.
+    .O_sdram_clk  (ctrl_O_sdram_clk),
+    .O_sdram_cke  (ctrl_O_sdram_cke),
+    .O_sdram_cs_n (ctrl_O_sdram_cs_n),
+    .O_sdram_cas_n(ctrl_O_sdram_cas_n),
+    .O_sdram_ras_n(ctrl_O_sdram_ras_n),
+    .O_sdram_wen_n(ctrl_O_sdram_wen_n),
     .IO_sdram_dq  (IO_sdram_dq),
-    .O_sdram_addr (O_sdram_addr),
-    .O_sdram_ba   (O_sdram_ba),
-    .O_sdram_dqm  (O_sdram_dqm)
+    .O_sdram_addr (ctrl_O_sdram_addr),
+    .O_sdram_ba   (ctrl_O_sdram_ba),
+    .O_sdram_dqm  (ctrl_O_sdram_dqm)
 );
+
+// #112 (SDRAM_BANK2=1 only): the bank-interleaved engine + its two client
+// adapters. Fully excluded by this generate at SDRAM_BANK2=0 -- no extra
+// LUT/BSRAM/pin from this block in that build, same guarantee WRAM_BRAM's
+// own probe gives.
+generate
+if (SDRAM_BANK2) begin : g_sdram_bank2
+
+    pce_sdram_bank2_client rom_client (
+        .clk        (clk_sys),
+        .rstn       (rst_cnt[17]),
+        .ram_din16  (ldr_ram_din16),
+        .ram_wword  (ldr_ram_wword),
+        .ram_din    (ldr_ram_din),
+        .ram_req    (ldr_ram_req),
+        .ram_write  (ldr_ram_write),
+        .ram_addr   (ldr_ram_addr),
+        .ram_dout   (rom_b2_dout),
+        .ram_dout_w (rom_b2_dout_w),
+        .ram_busy   (rom_b2_busy),
+        .b2_addr    (rom_b2_addr),
+        .b2_din     (rom_b2_din),
+        .b2_dout    (rom_b2_dout32),
+        .b2_dqm     (rom_b2_dqm),
+        .b2_req     (rom_b2_req),
+        .b2_we      (rom_b2_we),
+        .b2_ack     (rom_b2_ack)
+    );
+
+    // wram_sdram never word-writes (ram_wword/ram_din16 tied off the same
+    // way the old shared `ram_wword` mux already does for it above).
+    pce_sdram_bank2_client wram_client (
+        .clk        (clk_sys),
+        .rstn       (rst_cnt[17]),
+        .ram_din16  (16'd0),
+        .ram_wword  (1'b0),
+        .ram_din    (wc_ram_din),
+        .ram_req    (wc_ram_req),
+        .ram_write  (wc_ram_write),
+        .ram_addr   (wc_ram_addr),
+        .ram_dout   (wram_b2_dout),
+        .ram_dout_w (),   // wram_sdram has no ram_dout_w port -- unused
+        .ram_busy   (wram_b2_busy),
+        .b2_addr    (wram_b2_addr),
+        .b2_din     (wram_b2_din),
+        .b2_dout    (wram_b2_dout32),
+        .b2_dqm     (wram_b2_dqm),
+        .b2_req     (wram_b2_req),
+        .b2_we      (wram_b2_we),
+        .b2_ack     (wram_b2_ack)
+    );
+
+    pce_sdram_bank2 #(
+        .RAM_CLOCK_SPEED(86_400_000)   // rtl/clocks.v's real, unmodified clk_ram
+        // BANK_DELAY/BANK_WRITE_DELAY: module defaults (10/12), NOT
+        // pcehero_sdtest2_top.v's BANK_WRITE_DELAY(28) diagnostic override --
+        // that was an unconfirmed probe for a hypothesis the #112 root-cause
+        // fix (auto-precharge bit 8->10) already falsified and superseded
+        // (docs/SDRAM_PORT.md 2026-09-16).
+    ) bank2 (
+        .clk      (clk_ram),
+        .reset_n  (sys_rst_n),
+        .ready    (bank2_ready),
+
+        .rom_addr (rom_b2_addr), .rom_din (rom_b2_din), .rom_dout (rom_b2_dout32),
+        .rom_dqm  (rom_b2_dqm),  .rom_req (rom_b2_req), .rom_we  (rom_b2_we), .rom_ack(rom_b2_ack),
+
+        .wram_addr(wram_b2_addr), .wram_din(wram_b2_din), .wram_dout(wram_b2_dout32),
+        .wram_dqm (wram_b2_dqm),  .wram_req(wram_b2_req), .wram_we (wram_b2_we), .wram_ack(wram_b2_ack),
+
+        .sd_data (IO_sdram_dq),
+        .sd_addr (bank2_sd_addr),
+        .sd_dqm  (bank2_sd_dqm),
+        .sd_ba   (bank2_sd_ba),
+        .sd_cke  (bank2_sd_cke),
+        .sd_cs   (bank2_sd_cs),
+        .sd_we   (bank2_sd_we),
+        .sd_ras  (bank2_sd_ras),
+        .sd_cas  (bank2_sd_cas),
+
+        .dbg_sd_cmd(), .dbg_ras1_port(), .dbg_cas1_port(),
+        .dbg_bankbusy0(), .dbg_bankbusy1(),
+        .dbg_need_refresh_rom(), .dbg_need_refresh_wram(),
+        .dbg_force_refresh_rom(), .dbg_force_refresh_wram(),
+        .dbg_refresh_addr_rom(), .dbg_refresh_addr_wram(),
+        .dbg_bank_row0(), .dbg_bank_row1(),
+        .dbg_bank_rfsh0(), .dbg_bank_rfsh1()
+    );
+
+end else begin : g_no_sdram_bank2
+    assign bank2_ready   = 1'b0;
+    assign bank2_sd_addr = 11'd0;
+    assign bank2_sd_dqm  = 4'd0;
+    assign bank2_sd_ba   = 2'd0;
+    assign bank2_sd_cke  = 1'b0;
+    assign bank2_sd_cs   = 1'b1;
+    assign bank2_sd_we   = 1'b1;
+    assign bank2_sd_ras  = 1'b1;
+    assign bank2_sd_cas  = 1'b1;
+    assign rom_b2_dout   = 8'h00;
+    assign rom_b2_dout_w = 32'h0;
+    assign rom_b2_busy   = 1'b0;
+    assign wram_b2_dout  = 8'h00;
+    assign wram_b2_busy  = 1'b0;
+end
+endgenerate
+
+// #112: `mem_ready` and the physical SDRAM command/address pins, muxed
+// between the two engines. Only one side is ever real per build --
+// SDRAM_BANK2 is a build-time constant, so this collapses to a bare
+// passthrough of `memory`'s own signals at 0 (bit-identical to before this
+// ticket) and the tool prunes the other side entirely. IO_sdram_dq is NOT
+// muxed here -- both engines already connect to it directly, above and in
+// the generate block; safe because `memory` can never assert a write once
+// ram_req/vram_write are forced 0.
+assign mem_ready     = SDRAM_BANK2 ? bank2_ready   : ctrl_mem_ready;
+assign O_sdram_clk   = SDRAM_BANK2 ? clk_ram_sdram : ctrl_O_sdram_clk;
+assign O_sdram_cke   = SDRAM_BANK2 ? bank2_sd_cke  : ctrl_O_sdram_cke;
+assign O_sdram_cs_n  = SDRAM_BANK2 ? bank2_sd_cs   : ctrl_O_sdram_cs_n;
+assign O_sdram_cas_n = SDRAM_BANK2 ? bank2_sd_cas  : ctrl_O_sdram_cas_n;
+assign O_sdram_ras_n = SDRAM_BANK2 ? bank2_sd_ras  : ctrl_O_sdram_ras_n;
+assign O_sdram_wen_n = SDRAM_BANK2 ? bank2_sd_we   : ctrl_O_sdram_wen_n;
+assign O_sdram_addr  = SDRAM_BANK2 ? bank2_sd_addr : ctrl_O_sdram_addr;
+assign O_sdram_ba    = SDRAM_BANK2 ? bank2_sd_ba   : ctrl_O_sdram_ba;
+assign O_sdram_dqm   = SDRAM_BANK2 ? bank2_sd_dqm  : ctrl_O_sdram_dqm;
 
 // ---------------------------------------------------------------------------
 // video path -- #106: CONSOLE-TIMED, DUAL-CLOCK. rtl/pce_scandoubler.v derives
