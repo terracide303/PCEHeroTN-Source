@@ -64,6 +64,20 @@
 // client's bank is silently answered by the other's, the mismatch is
 // guaranteed to be visible rather than accidentally passing.
 //
+// GAO ROUND 22 TAPS (#112 gate 1, 2026-09-16) -- ADDED, ENGINE UNCHANGED
+// ---------------------------------------------------------------------------
+// Rounds 20/21 cleared four named row sources by direct measurement (client
+// address genuinely sweeps and isn't the frozen value; neither refresh
+// counter ever equals it either) and this session's rung-2/3 work (diff vs
+// sdram_amr.sv, a targeted sim on the exact hardware traffic shape) cleared
+// the CAS_WIDTH/RAS_WIDTH slice math and the scheduling logic as simulated.
+// What neither round has ever tapped is the per-bank request latch itself
+// (bank_row0/bank_row1/bank_rfsh0/bank_rfsh1, rtl/pce_sdram_bank2.v:281-323)
+// -- the ONE stage between refresh_addr_rom/wram (round 21, before it) and
+// sd_addr (round 20, after it). The claim that the row and its refresh-vs-
+// client tag "cannot desync" there is an RTL read, never independently
+// measured on real silicon. New taps: dbg_bank_row0/1, dbg_bank_rfsh0/1.
+//
 // GAO ROUND 20 TAPS (#112 gate 1, 2026-09-15) -- ADDED, ENGINE UNCHANGED
 // ---------------------------------------------------------------------------
 // The BANK_WRITE_DELAY 12 and 28 soaks both came back corrupted, identically
@@ -173,6 +187,14 @@ wire       dbg_force_refresh_wram /* synthesis syn_keep=1 */;
 // ever saw the row/tag AFTER the bank_row0/1 latch, never these.
 wire [10:0] dbg_refresh_addr_rom  /* synthesis syn_keep=1 */;
 wire [10:0] dbg_refresh_addr_wram /* synthesis syn_keep=1 */;
+// GAO round 22, #112 gate 1 (2026-09-16) -- the per-bank request latch
+// itself (bank_row0/1, bank_rfsh0/1), never tapped by round 20 (sd_addr, one
+// stage after) or round 21 (refresh_addr_rom/wram, one stage before). See
+// rtl/pce_sdram_bank2.v's port comment for what each outcome would mean.
+wire [10:0] dbg_bank_row0  /* synthesis syn_keep=1 */;
+wire [10:0] dbg_bank_row1  /* synthesis syn_keep=1 */;
+wire        dbg_bank_rfsh0 /* synthesis syn_keep=1 */;
+wire        dbg_bank_rfsh1 /* synthesis syn_keep=1 */;
 
 pce_sdram_bank2 #(
     .RAM_CLOCK_SPEED(86_400_000),  // rtl/clocks.v's real, unmodified output
@@ -231,7 +253,11 @@ pce_sdram_bank2 #(
     .dbg_force_refresh_rom (dbg_force_refresh_rom),
     .dbg_force_refresh_wram(dbg_force_refresh_wram),
     .dbg_refresh_addr_rom  (dbg_refresh_addr_rom),
-    .dbg_refresh_addr_wram (dbg_refresh_addr_wram)
+    .dbg_refresh_addr_wram (dbg_refresh_addr_wram),
+    .dbg_bank_row0  (dbg_bank_row0),
+    .dbg_bank_row1  (dbg_bank_row1),
+    .dbg_bank_rfsh0 (dbg_bank_rfsh0),
+    .dbg_bank_rfsh1 (dbg_bank_rfsh1)
 );
 
 // **THE CHIP GETS THE SHIFTED CLOCK, THE CONTROLLER GETS clk_ram** -- same
@@ -523,6 +549,11 @@ reg [4:0]  cap20_bankbusy0, cap20_bankbusy1;
 reg        cap20_need_refresh_rom,  cap20_need_refresh_wram;
 reg        cap20_force_refresh_rom, cap20_force_refresh_wram;
 reg [10:0] cap20_refresh_addr_rom, cap20_refresh_addr_wram;
+// GAO round 22 (#112 gate 1, 2026-09-16) -- the per-bank request latch
+// itself. Same cap20_ capture-bank prefix as round 21's additions (it names
+// the register bank first built in round 20, not a "round 20 only" scope).
+reg [10:0] cap20_bank_row0, cap20_bank_row1;
+reg        cap20_bank_rfsh0, cap20_bank_rfsh1;
 reg        cap20_mismatch_rom, cap20_mismatch_wram;
 reg [18:0] cap20_rom_addr, cap20_wram_addr;
 reg [31:0] cap20_rom_dout, cap20_wram_dout;
@@ -551,6 +582,10 @@ always @(posedge clk_ram) begin
     cap20_force_refresh_wram  <= dbg_force_refresh_wram;
     cap20_refresh_addr_rom    <= dbg_refresh_addr_rom;
     cap20_refresh_addr_wram   <= dbg_refresh_addr_wram;
+    cap20_bank_row0           <= dbg_bank_row0;
+    cap20_bank_row1           <= dbg_bank_row1;
+    cap20_bank_rfsh0          <= dbg_bank_rfsh0;
+    cap20_bank_rfsh1          <= dbg_bank_rfsh1;
     cap20_mismatch_rom        <= mismatch_pulse_rom;
     cap20_mismatch_wram       <= mismatch_pulse_wram;
     cap20_rom_addr            <= rom_addr;
@@ -570,6 +605,8 @@ always @(posedge clk_ram)
                    cap20_need_refresh_rom, cap20_need_refresh_wram,
                    cap20_force_refresh_rom, cap20_force_refresh_wram,
                    cap20_refresh_addr_rom, cap20_refresh_addr_wram,
+                   cap20_bank_row0, cap20_bank_row1,
+                   cap20_bank_rfsh0, cap20_bank_rfsh1,
                    cap20_mismatch_rom, cap20_mismatch_wram,
                    cap20_rom_addr, cap20_wram_addr,
                    cap20_rom_dout, cap20_wram_dout,

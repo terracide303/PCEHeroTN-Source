@@ -149,7 +149,29 @@ module pce_sdram_bank2 #(
     // port declaration above does -- RAS_WIDTH is a body localparam, not
     // visible this early in an ANSI port list.
     output wire [10:0] dbg_refresh_addr_rom,
-    output wire [10:0] dbg_refresh_addr_wram
+    output wire [10:0] dbg_refresh_addr_wram,
+
+    // ---- GAO round 22 debug taps, #112 gate 1 (2026-09-16) -- the per-bank
+    // request latch ITSELF (docs/SDRAM_PORT.md top LIVE TASK, 2026-09-15
+    // close-out): round 20 tapped sd_addr (one stage AFTER this latch, at the
+    // RAS-pick branch's own `sd_addr <= bank_row0/1` override) and round 21
+    // tapped refresh_addr_rom/wram (one stage BEFORE it). Neither round has
+    // ever read bank_row0/bank_row1/bank_rfsh0/bank_rfsh1 directly. The RTL
+    // reading that ruled out "a stale refresh row behind a correct client
+    // tag" (this file's own request-latch always blocks, lines ~289-323: row
+    // and tag are written together, same branch, same cycle) is a claim
+    // about THIS module's SOURCE -- never independently measured on real
+    // silicon. This tap makes it a measurement: if bank_row0/1 already show
+    // the frozen wrong value, the desync predates this latch's output
+    // (contradicts the "set together" reading, or something upstream of it);
+    // if bank_row0/1 track the client/refresh address correctly while
+    // cap20_sd_addr still freezes downstream, the bug is specifically in the
+    // `sd_addr <= bank_row0/1` RAS-pick assignment or how the toolchain
+    // implements it -- a placement/netlist question, not an RTL logic one.
+    output wire [10:0] dbg_bank_row0,
+    output wire [10:0] dbg_bank_row1,
+    output wire        dbg_bank_rfsh0,
+    output wire        dbg_bank_rfsh1
 );
 
 localparam RAS_WIDTH = 11;
@@ -557,6 +579,13 @@ assign dbg_force_refresh_rom  = force_refresh_rom;
 assign dbg_force_refresh_wram = force_refresh_wram;
 assign dbg_refresh_addr_rom   = refresh_addr_rom;
 assign dbg_refresh_addr_wram  = refresh_addr_wram;
+
+// GAO round 22 debug taps (#112 gate 1, 2026-09-16) -- see the port block
+// above.
+assign dbg_bank_row0  = bank_row0;
+assign dbg_bank_row1  = bank_row1;
+assign dbg_bank_rfsh0 = bank_rfsh0;
+assign dbg_bank_rfsh1 = bank_rfsh1;
 
 endmodule
 
