@@ -278,12 +278,21 @@ module tb_bank2;
                   rom_checked, rom_bad, wram_checked, wram_bad);
         $display("RESULT isolated_avg100: rom=%0d wram=%0d  concurrent_avg100: rom=%0d wram=%0d",
                   isolated_rom_avg100, isolated_wram_avg100, conc_rom_avg100, conc_wram_avg100);
+        // #112 (2026-09-16): see sim/sdram_model.v's own header for why this
+        // check exists -- a missing/misplaced auto-precharge bit went
+        // undetected through three GAO rounds because no simulation ever
+        // checked for an illegal re-ACTIVATE of a still-open bank.
+        $display("RESULT activate_while_open_violations=%0d (sdram_model.v protocol check)",
+                  mem.activate_while_open_violations);
 
         if (rom_bad == 0 && wram_bad == 0 && rom_checked > 0 && wram_checked > 0
             && rom_refresh_n > 0 && wram_refresh_n > 0
             && conc_rom_avg100  < (isolated_rom_avg100  * 13 / 10)
-            && conc_wram_avg100 < (isolated_wram_avg100 * 13 / 10))
-            $display("PASS  no corruption; both banks refreshed; concurrent per-client latency within 1.3x of isolated (interleaved, not serialised)");
+            && conc_wram_avg100 < (isolated_wram_avg100 * 13 / 10)
+            && mem.activate_while_open_violations == 0)
+            $display("PASS  no corruption; both banks refreshed; concurrent per-client latency within 1.3x of isolated (interleaved, not serialised); no protocol violations");
+        else if (mem.activate_while_open_violations > 0)
+            $display("FAIL  ACTIVATE-while-open protocol violations reproduced in sim -- see PROTOCOL VIOLATION lines above");
         else
             $display("FAIL  see lines above");
         $finish;

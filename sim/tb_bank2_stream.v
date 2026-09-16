@@ -275,15 +275,24 @@ module tb_bank2_stream;
                   row_mismatch_rom, row_mismatch_wram, rom_refresh_n, wram_refresh_n);
         $display("RESULT min_activate_gap=%0d clk_ram cycles (this RTL's own structural minimum, not a datasheet check)",
                   min_activate_gap);
+        // #112 (2026-09-16): sdram_model.v's own protocol checker -- catches a
+        // missing/misplaced auto-precharge (CMD_ACTIVE to a bank still open),
+        // the exact class of bug that reproduced on every real hardware soak
+        // this ticket ran while every check above stayed clean.
+        $display("RESULT activate_while_open_violations=%0d (sdram_model.v protocol check)",
+                  mem.activate_while_open_violations);
 
         if (rom_bad == 0 && wram_bad == 0 && row_mismatch_rom == 0 && row_mismatch_wram == 0
             && rom_passes >= PASSES_TARGET && wram_passes >= PASSES_TARGET
-            && rom_refresh_n > 0 && wram_refresh_n > 0)
-            $display("PASS  no corruption, no row/tag desync, both banks refreshed repeatedly under the exact sdtest2 access shape");
+            && rom_refresh_n > 0 && wram_refresh_n > 0
+            && mem.activate_while_open_violations == 0)
+            $display("PASS  no corruption, no row/tag desync, both banks refreshed repeatedly under the exact sdtest2 access shape, no protocol violations");
         else if (rom_bad > 0 || wram_bad > 0)
             $display("FAIL  data corruption reproduced in sim -- see FAIL lines above");
         else if (row_mismatch_rom > 0 || row_mismatch_wram > 0)
             $display("FAIL  row/tag desync reproduced in sim -- see ROW-MISMATCH lines above");
+        else if (mem.activate_while_open_violations > 0)
+            $display("FAIL  ACTIVATE-while-open protocol violations reproduced in sim -- see PROTOCOL VIOLATION lines above");
         else
             $display("FAIL  watchdog/coverage shortfall, not a DUT failure -- see lines above");
         $finish;

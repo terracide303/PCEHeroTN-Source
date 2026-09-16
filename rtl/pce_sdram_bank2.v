@@ -482,8 +482,18 @@ always @(posedge clk, negedge reset_n) begin
             end
 
             // ---- RAS -> CAS prep: latch the column address + write data --
+            // #112 (2026-09-16): the auto-precharge '1' was landing at bit CAS_WIDTH
+            // (8), not bit 10 -- the real, fixed auto-precharge pin on this chip,
+            // per source/nanomig/sdram.sv's own proven construction
+            // (`sd_addr_cas[10] <= 1'b1;`, RAS_WIDTH(11)/CAS_WIDTH(8), same chip,
+            // same parameters). Auto-precharge silently never fired on any
+            // READ/WRITE; every second access onward ACTIVATEd a bank that was
+            // still open from the previous one -- a real SDRAM protocol violation
+            // invisible to sim/sdram_model.v (it had no "already open" state until
+            // this same commit) but reproducible on every real hardware soak this
+            // ticket has run (docs/SDRAM_PORT.md, GAO round 22 read).
             if (ras2_port != PORT_NONE) begin
-                cas_addr <= {{(RAS_WIDTH-CAS_WIDTH-1){1'b0}}, 1'b1, ras_col}; // bit 10 = auto-precharge
+                cas_addr <= {1'b1, {(RAS_WIDTH-CAS_WIDTH-1){1'b0}}, ras_col}; // bit 10 = auto-precharge
                 cas_wr    <= ras_wr;
                 cas_dqm   <= ras_dqm;
                 cas_wdata <= ras_wdata;
