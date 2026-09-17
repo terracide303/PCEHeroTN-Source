@@ -1171,11 +1171,15 @@ if (SDRAM_BANK2) begin : g_sdram_bank2
     );
 
     pce_sdram_bank2 #(
-        .RAM_CLOCK_SPEED(78_000_000)   // #112 diagnostic: matches clocks_slow.v's
-                                        // 2026-09-16 retune (was 86_400_000) -- refresh
-                                        // cadence is real-time-derived (TICKS_PER_REFRESH),
-                                        // must track the actual clk_ram rate or refresh
-                                        // fires at the wrong real-time interval
+        .RAM_CLOCK_SPEED(86_400_000)   // #125: reverted with clocks_slow.v's return to
+                                        // full clock (was 78_000_000 for #112's diagnostic
+                                        // clock, missed in that revert -- caught before
+                                        // shipping). Refresh cadence is real-time-derived
+                                        // (TICKS_PER_REFRESH), must track the actual clk_ram
+                                        // rate or refresh fires at the wrong real-time
+                                        // interval -- wrong direction here was safe
+                                        // (under-estimating clk_ram over-refreshes, not
+                                        // under-), but not the calibrated 3072 cadence.
         // BANK_DELAY/BANK_WRITE_DELAY: module defaults (10/12), NOT
         // pcehero_sdtest2_top.v's BANK_WRITE_DELAY(28) diagnostic override --
         // that was an unconfirmed probe for a hypothesis the #112 root-cause
