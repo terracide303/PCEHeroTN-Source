@@ -157,6 +157,9 @@ module tb_wram_bank2;
     integer wr_sum = 0, wr_n = 0, wr_max = 0;
     integer rd_sum = 0, rd_n = 0, rd_max = 0;
     integer rm_sum = 0, rm_n = 0, rm_max = 0;   // ROM-fetch control
+    // #126: sequential-access accumulators -- see build_stream's own comment.
+    integer rmseq_sum = 0, rmseq_n = 0, rmseq_max = 0;
+    integer rdseq_sum = 0, rdseq_n = 0, rdseq_max = 0;
 
     task dump111;
         begin
@@ -169,6 +172,10 @@ module tb_wram_bank2;
                                (rd_sum-6*rd_n)/rd_n, ((rd_sum-6*rd_n)*100/rd_n)%100);
             if (rm_n) $display("#111    ROM fetch (hit): n=%0d  avg=%0d.%02d  max=%0d  (control -- 0 penalty expected)",
                                rm_n, rm_sum/rm_n, (rm_sum*100/rm_n)%100, rm_max);
+            if (rmseq_n) $display("#126    ROM fetch SEQUENTIAL : n=%0d  avg=%0d.%02d  max=%0d  (cache benefit -- compare vs the scattered ROM fetch line above)",
+                               rmseq_n, rmseq_sum/rmseq_n, (rmseq_sum*100/rmseq_n)%100, rmseq_max);
+            if (rdseq_n) $display("#126    work-RAM READ SEQUENTIAL (after sequential write) : n=%0d  avg=%0d.%02d  max=%0d  (cache benefit -- compare vs the scattered work-RAM READ line above)",
+                               rdseq_n, rdseq_sum/rdseq_n, (rdseq_sum*100/rdseq_n)%100, rdseq_max);
         end
     endtask
 
@@ -183,10 +190,15 @@ module tb_wram_bank2;
         if (wrel_stuck > 40 && !failed) begin
             failed <= 1;
             $display("FAIL  #103 JAM: wram_sdram stuck in W_REL for >40 clk_sys -- W_REL never saw the CPU advance. This is the #104 non-boot.");
+            $display("DEBUG op_ptr=%0d cur_kind=%0d cur_off=%0h wram_rdy=%b cpu_ce=%b mc_cnt=%0d wait_n=%b t=%0t",
+                      op_ptr, cur_kind, cur_off, wram_rdy, cpu_ce, mc_cnt, wait_n, $time);
         end
         if (stall_len > 20000 && !failed) begin
             failed <= 1;
             $display("FAIL  #103 JAM: CPU engine frozen >20000 clk_sys (WAIT_N low forever) -- adapter/engine locked.");
+            $display("DEBUG op_ptr=%0d cur_kind=%0d cur_off=%0h wram_rdy=%b rom_rdy_ldr=%b wdut.st=%0d ram_busy=%b ram_req=%b adapter.state=%0d cache_valid=%b cache_addr=%0h t=%0t",
+                      op_ptr, cur_kind, cur_off, wram_rdy, rom_rdy_ldr, wdut.st, wc_ram_busy, wc_req,
+                      wram_adapter.state, wram_adapter.cache_valid, wram_adapter.cache_addr, $time);
         end
     end
 
@@ -220,9 +232,17 @@ module tb_wram_bank2;
     // ================================================================
     //  Scripted CPU cycle stream (unchanged from sim/tb_wram.v)
     // ================================================================
-    localparam K_WWR = 0, K_WRD = 1, K_ROM = 2, K_GAP = 3;
-    localparam integer MAXOP = 8192;
-    reg [1:0]  op_kind [0:MAXOP-1];
+    localparam K_WWR = 0, K_WRD = 1, K_ROM = 2, K_GAP = 3,
+               // #126: sequential variants -- same verification as K_ROM/K_WRD,
+               // tracked with their OWN cycle-count accumulators so a cache
+               // benefit shows up cleanly instead of being averaged away by
+               // the rest of this stream's deliberately-scattered addresses
+               // (broad correctness coverage, not a locality model).
+               K_ROMSEQ = 4, K_WRDSEQ = 5;
+    localparam integer MAXOP = 16384;   // #126: was 8192 -- the new sequential
+                                        // segment (768 ops) pushed the original
+                                        // 7664-op stream to 8432, overflowing it.
+    reg [2:0]  op_kind [0:MAXOP-1];
     reg [12:0] op_off  [0:MAXOP-1];   // work-RAM offset (bytes)
     reg [21:0] op_rom  [0:MAXOP-1];   // ROM address
     reg [7:0]  op_dat  [0:MAXOP-1];
@@ -238,6 +258,12 @@ module tb_wram_bank2;
         begin op_kind[n_ops]=K_ROM; op_rom[n_ops]=a; n_ops=n_ops+1; end
     endtask
     task push_gap; begin op_kind[n_ops]=K_GAP; n_ops=n_ops+1; end endtask
+    task push_romseq(input [21:0] a);
+        begin op_kind[n_ops]=K_ROMSEQ; op_rom[n_ops]=a; n_ops=n_ops+1; end
+    endtask
+    task push_wrdseq(input [12:0] off);
+        begin op_kind[n_ops]=K_WRDSEQ; op_off[n_ops]=off; n_ops=n_ops+1; end
+    endtask
 
     integer k, j;
     reg [12:0] off;
@@ -283,6 +309,23 @@ module tb_wram_bank2;
 
             for (k = 0; k < 512; k = k + 1)
                 push_wrd((k*16) & 13'h1FFF);
+
+            // #126: SEQUENTIAL segment -- everything above is deliberately
+            // scattered (broad correctness coverage). This models the real
+            // HuC6280 access pattern the cache is FOR: PC incrementing
+            // through code (ROM), and a buffer written then read back in
+            // order (WRAM). 256 consecutive ROM bytes = 64 words -> at most
+            // 64 misses, up to 192 hits if the cache works. Same for a
+            // 256-byte WRAM buffer: write it forward, then read it back
+            // forward (write-invalidate-then-refill-then-hit, the realistic
+            // write/read-back shape, not a synthetic same-address hammer).
+            for (k = 0; k < 256; k = k + 1)
+                push_romseq(22'h000100 + k);
+
+            for (k = 0; k < 256; k = k + 1)
+                push_wwr(13'h0400 + k[12:0], k[7:0] ^ 8'h5A);
+            for (k = 0; k < 256; k = k + 1)
+                push_wrdseq(13'h0400 + k[12:0]);
         end
     endtask
 
@@ -293,7 +336,7 @@ module tb_wram_bank2;
     wire wait_n = wram_rdy & rom_rdy_ldr;
 
     integer  op_ptr   = 0;
-    reg [1:0] cur_kind = K_GAP;
+    reg [2:0] cur_kind = K_GAP;
     reg [12:0] cur_off = 0;
     reg [21:0] cur_rom = 0;
     reg [7:0]  cur_dat = 0;
@@ -302,13 +345,24 @@ module tb_wram_bank2;
     reg        run = 0;
     reg        done = 0;
 
+    // #126: gate on !done too. Without it, cur_kind/cur_off hold their LAST
+    // value forever once the scripted stream ends -- ext_ce/ext_rd stay
+    // stuck asserted on a stale, unchanging strobe. wram_sdram.v correctly
+    // (per real hardware semantics: a strobe seen again in W_IDLE after
+    // cpu_ce IS a new access, #103's own contract) launches a spurious
+    // extra access off that stale strobe once it returns to W_IDLE -- which
+    // then waits forever for a cpu_ce this driver will never generate again
+    // (`done` already stopped it). Before #126's cache, the real round trip
+    // was slow enough that $finish always fired first; the cache is fast
+    // enough to expose the race. Real hardware has no "test ends" moment,
+    // so this was always a harness gap, never reachable there.
     always @(*) begin
-        ext_ce = run & ((cur_kind == K_WWR) | (cur_kind == K_WRD));
-        ext_wr = run & (cur_kind == K_WWR);
-        ext_rd = run & (cur_kind == K_WRD);
+        ext_ce = run & !done & ((cur_kind == K_WWR) | (cur_kind == K_WRD) | (cur_kind == K_WRDSEQ));
+        ext_wr = run & !done & (cur_kind == K_WWR);
+        ext_rd = run & !done & ((cur_kind == K_WRD) | (cur_kind == K_WRDSEQ));
         ext_a  = EXT_BASE | {9'b0, cur_off};
         ext_do = cur_dat;
-        rom_rd = run & (cur_kind == K_ROM);
+        rom_rd = run & !done & ((cur_kind == K_ROM) | (cur_kind == K_ROMSEQ));
         rom_a  = cur_rom;
     end
 
@@ -348,7 +402,7 @@ module tb_wram_bank2;
                     $display("FAIL  RD off=%0h completed with no wram_rdy stall (t=%0t)", cur_off, $time);
                 end
             end
-            K_ROM: begin
+            K_ROM, K_ROMSEQ: begin
                 if (rom_hit) begin
                     rom_checked = rom_checked + 1;
                     if (rom_do !== img_ref[cur_rom]) begin
@@ -359,6 +413,20 @@ module tb_wram_bank2;
                 end else begin
                     rom_bad = rom_bad + 1;
                     $display("FAIL  ROM a=%05h never hit (t=%0t)", cur_rom, $time);
+                end
+            end
+            K_WRDSEQ: begin
+                if (valid[cur_off]) begin
+                    rd_checked = rd_checked + 1;
+                    if (ext_di !== wram_exp[cur_off]) begin
+                        rd_bad = rd_bad + 1;
+                        $display("FAIL  RDSEQ off=%0h got=%02h exp=%02h (t=%0t)",
+                                 cur_off, ext_di, wram_exp[cur_off], $time);
+                    end
+                end
+                if (!cur_saw_rdy_low) begin
+                    rdy_bad = rdy_bad + 1;
+                    $display("FAIL  RDSEQ off=%0h completed with no wram_rdy stall (t=%0t)", cur_off, $time);
                 end
             end
             default: ; // K_GAP: nothing
@@ -385,6 +453,10 @@ module tb_wram_bank2;
                                  if (op_clks > rd_max) rd_max = op_clks; end
                     K_ROM: begin rm_sum = rm_sum + op_clks; rm_n = rm_n + 1;
                                  if (op_clks > rm_max) rm_max = op_clks; end
+                    K_ROMSEQ: begin rmseq_sum = rmseq_sum + op_clks; rmseq_n = rmseq_n + 1;
+                                 if (op_clks > rmseq_max) rmseq_max = op_clks; end
+                    K_WRDSEQ: begin rdseq_sum = rdseq_sum + op_clks; rdseq_n = rdseq_n + 1;
+                                 if (op_clks > rdseq_max) rdseq_max = op_clks; end
                     default: ;
                     endcase
                     op_clks = 0;

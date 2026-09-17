@@ -60,6 +60,22 @@
 // picked out of it locally, exactly as pce_sdram_ctrl.v's p2 port already did
 // for ROM's C_RDS byte select.
 //
+// #126: ONE-LINE READ CACHE. Every read already fetches a full 32-bit word
+// and throws away 3 of the 4 bytes -- the HuC6280 is 8-bit and mostly reads
+// sequentially (code fetch, PC incrementing), so the NEXT byte request is
+// very often still inside the word just fetched. Cache it (word address +
+// data); a read whose word address matches serves straight from the cache,
+// skipping b2_req/the whole SDRAM pipeline entirely (2 cycles instead of the
+// ~14-16 a real round trip costs, #125's own tb_wram_bank2.v measurement).
+// Correctness: ROM is read-only after the boot copy (rom_loader.v's own
+// contract), so caching it is unconditionally safe. WRAM writes invalidate
+// the cache line on an address match, in A_IDLE, BEFORE the write's own
+// round trip starts -- the client cannot issue its next request until
+// ram_busy drops (this module's own protocol), so no read can ever slip in
+// between a write and its invalidate. Writes themselves are completely
+// unchanged -- always the full round trip, cache never short-circuits a
+// write.
+//
 `default_nettype none
 
 module pce_sdram_bank2_client (
@@ -98,6 +114,11 @@ reg [1:0] state;
 reg [1:0] byte_sel;
 reg [1:0] settle_cnt;
 
+// #126: one-line read cache -- see header.
+reg        cache_valid;
+reg [18:0] cache_addr;
+reg [31:0] cache_data;
+
 // 3-FF synchroniser for b2_ack, same shape as pce_sdram_ctrl.v's
 // p2_ack_s1/s2/s3 -> p2_done_sys.
 reg ack_s1 = 1'b0, ack_s2 = 1'b0, ack_s3 = 1'b0;
@@ -125,6 +146,7 @@ always @(posedge clk or negedge rstn) begin
         ram_busy   <= 1'b0;
         ram_dout   <= 8'd0;
         ram_dout_w <= 32'd0;
+        cache_valid <= 1'b0;
     end else begin
         case (state)
 
@@ -132,25 +154,42 @@ always @(posedge clk or negedge rstn) begin
             if (ram_req) begin
                 ram_busy <= 1'b1;
                 byte_sel <= ram_addr[1:0];
-                b2_addr  <= ram_addr[20:2];
-                b2_we    <= ram_write;
-                if (ram_write) begin
-                    if (ram_wword) begin
-                        b2_dqm <= ram_addr[1] ? 4'b0011 : 4'b1100;
-                        b2_din <= {ram_din16, ram_din16};
-                    end else begin
-                        b2_dqm <= (ram_addr[1:0] == 2'd0) ? 4'b1110 :
-                                  (ram_addr[1:0] == 2'd1) ? 4'b1101 :
-                                  (ram_addr[1:0] == 2'd2) ? 4'b1011 :
-                                                             4'b0111;
-                        b2_din <= {4{ram_din}};
-                    end
+                if (!ram_write && cache_valid && cache_addr == ram_addr[20:2]) begin
+                    // #126: cache hit -- serve straight from the last-fetched
+                    // word, no b2_req, no SDRAM round trip.
+                    ram_dout_w <= cache_data;
+                    ram_dout   <= (ram_addr[1:0] == 2'd0) ? cache_data[7:0]   :
+                                  (ram_addr[1:0] == 2'd1) ? cache_data[15:8]  :
+                                  (ram_addr[1:0] == 2'd2) ? cache_data[23:16] :
+                                                             cache_data[31:24];
+                    state      <= A_DONE;
                 end else begin
-                    b2_dqm <= 4'hF;      // don't-care on reads
-                    b2_din <= 32'd0;
+                    b2_addr  <= ram_addr[20:2];
+                    b2_we    <= ram_write;
+                    if (ram_write) begin
+                        // #126: a write to the cached word invalidates it,
+                        // BEFORE the write's own round trip starts -- the
+                        // client can't issue its next request until ram_busy
+                        // drops, so no read can slip in ahead of this.
+                        if (cache_valid && cache_addr == ram_addr[20:2])
+                            cache_valid <= 1'b0;
+                        if (ram_wword) begin
+                            b2_dqm <= ram_addr[1] ? 4'b0011 : 4'b1100;
+                            b2_din <= {ram_din16, ram_din16};
+                        end else begin
+                            b2_dqm <= (ram_addr[1:0] == 2'd0) ? 4'b1110 :
+                                      (ram_addr[1:0] == 2'd1) ? 4'b1101 :
+                                      (ram_addr[1:0] == 2'd2) ? 4'b1011 :
+                                                                 4'b0111;
+                            b2_din <= {4{ram_din}};
+                        end
+                    end else begin
+                        b2_dqm <= 4'hF;      // don't-care on reads
+                        b2_din <= 32'd0;
+                    end
+                    b2_req <= ~b2_req;
+                    state  <= A_WAIT;
                 end
-                b2_req <= ~b2_req;
-                state  <= A_WAIT;
             end
 
         A_WAIT:
@@ -166,6 +205,14 @@ always @(posedge clk or negedge rstn) begin
                               (byte_sel == 2'd1) ? b2_dout[15:8]  :
                               (byte_sel == 2'd2) ? b2_dout[23:16] :
                                                     b2_dout[31:24];
+                // #126: this was a real fetch (cache miss or a write) --
+                // refill the cache on a read so the NEXT access to this same
+                // word (very likely, sequential CPU access) hits.
+                if (!b2_we) begin
+                    cache_valid <= 1'b1;
+                    cache_addr  <= b2_addr;
+                    cache_data  <= b2_dout;
+                end
                 state      <= A_DONE;
             end else
                 settle_cnt <= settle_cnt + 2'd1;
