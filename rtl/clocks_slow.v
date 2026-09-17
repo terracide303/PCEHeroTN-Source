@@ -141,12 +141,12 @@
 module clocks_slow (
     input  wire clkin_27m,
 
-    output wire clk_sys,      // 39.0 MHz     -> pce_top CLK (#112, reusing #117b's value; was 43.2 at #105)
-    output wire clk_ram,      // 78.0 MHz     -> the SDRAM CONTROLLER's logic (#112, reusing #117b's value; was 86.4 at #105)
-    output wire clk_pixel,    // 26.0 MHz     -> DVI pixel clock = clk_sys*2/3 (#112, reusing #118's value; was 28.8 at #105)
-    output wire clk_pixel_x5, // 130.0 MHz    -> DVI serialiser = clk_sys*10/3 (#112, reusing #118's value; was 144.0 at #105)
+    output wire clk_sys,      // 43.2 MHz     -> pce_top CLK (#125: reverted #112's diagnostic; was 39.0)
+    output wire clk_ram,      // 86.4 MHz     -> the SDRAM CONTROLLER's logic (#125: reverted #112's diagnostic; was 78.0)
+    output wire clk_pixel,    // 28.8 MHz     -> DVI pixel clock = clk_sys*2/3 (#125: reverted #112's diagnostic; was 26.0)
+    output wire clk_pixel_x5, // 144.0 MHz    -> DVI serialiser = clk_sys*10/3 (#125: reverted #112's diagnostic; was 130.0)
 
-    // 78.0 MHz, PHASE SHIFTED 270 deg -> the SDRAM CHIP's clock pin.
+    // 86.4 MHz, PHASE SHIFTED 270 deg -> the SDRAM CHIP's clock pin.
     //
     // **The controller runs on clk_ram; the chip must be clocked by this.**
     // Not the same signal, and that is the entire point. See rtl/clocks.v for
@@ -163,7 +163,7 @@ wire core_locked, hdmi_locked;
 assign locked = core_locked & hdmi_locked;
 
 // ---------------------------------------------------------------------------
-// 27 MHz -> 78.0 MHz  (#117b: was 81.0 at #117, 84.375 at #104, 86.4 originally)
+// 27 MHz -> 86.4 MHz  (#125: reverted #112's 78.0 diagnostic; was 81.0 at #117, 84.375 at #104)
 rPLL rpll_inst (
     .CLKOUT   (clk_ram),
     .LOCK     (core_locked),
@@ -184,17 +184,17 @@ rPLL rpll_inst (
 
 defparam rpll_inst.FCLKIN = "27";
 defparam rpll_inst.DYN_IDIV_SEL = "false";
-defparam rpll_inst.IDIV_SEL = 8;            // #112 (2026-09-16): divide by 9 (was /5 at
-                                            // #105) -- reusing #117b's exact proven-safe
-                                            // value, not a new guess. This is a diagnostic
-                                            // for the #112 hardware freeze (see header),
-                                            // not a #105-style timing-closure retune -- the
-                                            // #105 fix (huc6270.vhd CPU->VDC0-REGS pipeline)
-                                            // is untouched and still gives comfortable
-                                            // margin at this slower clock too.
+defparam rpll_inst.IDIV_SEL = 4;            // #125 (2026-09-17): back to /5 -- reverting
+                                            // #112's clock-margin diagnostic (78.0/39.0) now
+                                            // that the auto-precharge bit-10 fix and the
+                                            // REFRESH_CYCLES=3072 retune have both landed.
+                                            // The original SDRAM_BANK2=1 boot-crash at this
+                                            // full clock (198078e, 2/16) predates both fixes --
+                                            // this is a genuine experiment, not assumed safe.
 defparam rpll_inst.DYN_FBDIV_SEL = "false";
-defparam rpll_inst.FBDIV_SEL = 25;          // #112: multiply by 26 -> 78.0 MHz, clk_sys 39.0
-                                            // (reusing #117b's exact value)
+defparam rpll_inst.FBDIV_SEL = 15;          // #125: multiply by 16 -> 86.4 MHz, clk_sys 43.2
+                                            // -- the ORIGINAL ratio, restored verbatim
+                                            // (rtl/clocks.v's own values), not re-derived.
 defparam rpll_inst.DYN_ODIV_SEL = "false";
 defparam rpll_inst.ODIV_SEL = 8;
 defparam rpll_inst.PSDA_SEL = "1100";   // 12/16 = 270 deg, matching NanoMig
@@ -272,19 +272,16 @@ rPLL rpll_hdmi (
     .FDLY     ({vcc,vcc,vcc,vcc})
 );
 
-defparam rpll_hdmi.FCLKIN = "39";           // #112 (2026-09-16): back to "39" -- clk_sys is
-                                            // 39.0 again (reused #117b/#118 config), missed in
-                                            // the same commit as the IDIV/FBDIV retune above.
-                                            // Was "43" (#105), "27" (crystal, #117)
-                                            // -- rpll_hdmi's actual input is clk_sys, so this
-                                            // should always track it; the primitive's own
-                                            // documented FCLKIN range is integer MHz (no
+defparam rpll_hdmi.FCLKIN = "43";           // #125 (2026-09-17): back to "43" -- clk_sys is
+                                            // 43.2 again. rpll_hdmi's actual input is clk_sys,
+                                            // so this should always track it; the primitive's
+                                            // own documented FCLKIN range is integer MHz (no
                                             // "43.2" option), so nearest whole MHz, same as
-                                            // every prior value here. Cosmetic per @build
-                                            // (WARN CK3000/TA1123, self-check string only --
-                                            // clk_pixel_x5/clk_pixel report correctly off the
-                                            // real IDIV/FBDIV ratio regardless), fixed anyway
-                                            // so the next person reading this isn't misled.
+                                            // every prior value here. Cosmetic self-check
+                                            // string only -- clk_pixel_x5/clk_pixel report
+                                            // correctly off the real IDIV/FBDIV ratio
+                                            // regardless (unchanged: same ratio as #105, now
+                                            // fed 43.2 again -> 144.0/28.8, matching #105).
 defparam rpll_hdmi.DYN_IDIV_SEL = "false";
 defparam rpll_hdmi.IDIV_SEL = 2;            // #118: divide by 3 (was /5 at #117; /3 pre-#117 too)
 defparam rpll_hdmi.DYN_FBDIV_SEL = "false";
@@ -308,7 +305,7 @@ defparam rpll_hdmi.CLKOUTD3_SRC = "CLKOUT";
 defparam rpll_hdmi.DEVICE = "GW2AR-18C";
 
 // ---------------------------------------------------------------------------
-// 78.0 MHz -> 39.0 MHz  (#117b: CLKDIV /2, unchanged since #104)
+// 86.4 MHz -> 43.2 MHz  (#125: reverted #112's diagnostic; CLKDIV /2, unchanged since #104)
 CLKDIV clkdiv_inst (
     .CLKOUT (clk_sys),
     .HCLKIN (clk_ram),
