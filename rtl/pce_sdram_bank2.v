@@ -617,7 +617,20 @@ endmodule
 module refresh_schedule #(
     parameter ROWBITS          = 11,
     parameter RAM_CLOCK_SPEED  = 78_000_000,
-    parameter real TREF_MS     = 64.0
+    parameter real TREF_MS     = 64.0,
+    // #125 (2026-09-17, a community member's refresh question): the chip's own
+    // datasheet (docs/datasheets/EM638325_Rev-3.2.pdf, "AutoRefresh
+    // command") states 4096 refresh cycles/64ms (tREFI 15.6us) as ITS
+    // spec, not derived from 2**ROWBITS (2048 -- our own per-bank row
+    // count). That datasheet figure is already 2x more conservative than
+    // the physical per-row minimum (64ms/2048 rows = 31.25us), and 2x is
+    // exactly the shortfall #124 measured under 100%-duty saturated
+    // traffic (real interval ~2x TICKS_PER_REFRESH). Targeting the
+    // datasheet's own number instead of the bare row-count derivation
+    // gives that margin back -- refresh twice as often as strict row
+    // coverage requires, absorbing #124's worst-case shortfall instead of
+    // sitting exactly at the floor it eats into.
+    parameter integer REFRESH_CYCLES = 4096
 ) (
     input  wire clk,
     input  wire reset_n,
@@ -629,10 +642,12 @@ module refresh_schedule #(
 );
 
 localparam real CLK_PERIOD_NS = 1.0e9 / `BK2_ITOR(RAM_CLOCK_SPEED);
-// Every one of the bank's 2**ROWBITS rows must be touched once every
-// TREF_MS -- same derivation as sdram_amr.sv's refresh_schedule.
+// Target REFRESH_CYCLES completions per TREF_MS (the chip's own datasheet
+// spec), NOT 2**ROWBITS (our per-bank row count) -- see REFRESH_CYCLES
+// comment above. addr_r still wraps mod 2**ROWBITS (unchanged below), so
+// this only changes the PACE, not the addressing.
 localparam integer TICKS_PER_REFRESH =
-    `BK2_RTOI((TREF_MS * 1.0e6) / CLK_PERIOD_NS / (2.0 ** ROWBITS)) - 2;
+    `BK2_RTOI((TREF_MS * 1.0e6) / CLK_PERIOD_NS / `BK2_ITOR(REFRESH_CYCLES)) - 2;
 localparam integer FORCE_TIME = TICKS_PER_REFRESH - 4;
 localparam CNT_W = $clog2(TICKS_PER_REFRESH + 1);
 
