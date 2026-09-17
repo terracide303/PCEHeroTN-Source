@@ -630,7 +630,16 @@ module refresh_schedule #(
     // gives that margin back -- refresh twice as often as strict row
     // coverage requires, absorbing #124's worst-case shortfall instead of
     // sitting exactly at the floor it eats into.
-    parameter integer REFRESH_CYCLES = 4096
+    //
+    // 2026-09-17: 4096 (the full datasheet figure) REGRESSED boot on real
+    // hardware (0xD126, Dennis: black screen 3-4/4 cold boots) at the
+    // same clock that booted clean 16/16 at the OLD 2048 basis --
+    // parked, not reverted, pending a real mechanism finding. Dennis's
+    // call: try the midpoint, 3072, as a bisection data point before the
+    // boot-time sim work that would otherwise come first. NOT yet
+    // verified in sim at this value beyond the existing regression
+    // benches (which check correctness/protocol, not boot-time timing).
+    parameter integer REFRESH_CYCLES = 3072
 ) (
     input  wire clk,
     input  wire reset_n,
