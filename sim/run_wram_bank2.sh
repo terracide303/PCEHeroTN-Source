@@ -31,9 +31,19 @@ SRC="sim/tb_wram_bank2.v \
 
 echo "=== FIX  (WREL_LEGACY=0) -- expect PASS ==="
 iverilog -g2012 -I rtl -Ptb_wram_bank2.WREL_LEGACY=0 -o sim/wram_bank2.vvp $SRC
-vvp sim/wram_bank2.vvp | grep -E 'INFO|FAIL|RESULT|PASS|WARNING' || true
+vvp sim/wram_bank2.vvp | grep -E 'INFO|FAIL|RESULT|PASS|WARNING|#111|#126|#127' || true
 
 echo
 echo "=== CTRL (WREL_LEGACY=1) -- expect FAIL (jam reproduced) ==="
 iverilog -g2012 -I rtl -Ptb_wram_bank2.WREL_LEGACY=1 -o sim/wram_bank2_legacy.vvp $SRC
 vvp sim/wram_bank2_legacy.vvp | grep -E 'INFO|FAIL|RESULT|PASS|WARNING' || true
+
+echo
+echo "=== #127 CONTROL: WRAM_CACHE_LINES=1 (== #126's original one-line cache, bit for bit) ==="
+iverilog -g2012 -I rtl -Ptb_wram_bank2.WREL_LEGACY=0 -Ptb_wram_bank2.WRAM_CACHE_LINES=1 -o sim/wram_bank2_c1.vvp $SRC
+vvp sim/wram_bank2_c1.vvp | grep -E 'INFO|FAIL|RESULT|PASS|WARNING|#127' || true
+
+echo
+echo "=== #127 TEST: WRAM_CACHE_LINES=4 -- same RTL, same script, only this parameter changed ==="
+iverilog -g2012 -I rtl -Ptb_wram_bank2.WREL_LEGACY=0 -Ptb_wram_bank2.WRAM_CACHE_LINES=4 -o sim/wram_bank2_c4.vvp $SRC
+vvp sim/wram_bank2_c4.vvp | grep -E 'INFO|FAIL|RESULT|PASS|WARNING|#127' || true

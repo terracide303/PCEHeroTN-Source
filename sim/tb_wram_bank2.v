@@ -32,6 +32,11 @@ module tb_wram_bank2;
     // 1 => DUT keeps the #103 pre-fix W_REL exit (release on the strobes
     // dropping). Sim negative control only; the shipped build never sets it.
     parameter WREL_LEGACY = 0;
+    // #127: the WRAM adapter's cache line count, 1/2/4. Default 1 = #126's
+    // original one-line cache -- THIS is the control: run once at 1, once at
+    // 4, same RTL, same script, only this parameter changed, and diff the
+    // K_RBOUNCE accumulator (see build_stream) between the two runs.
+    parameter WRAM_CACHE_LINES = 1;
 
     localparam [23:0] ROM_BYTES = 24'h000800;   // 2 KB, so the flash copy is quick
     localparam [21:0] EXT_BASE  = 22'h1C0000;   // pce_top_extram EXT_RAM_A for $F8-$FB
@@ -110,8 +115,9 @@ module tb_wram_bank2;
     wire [18:0] wram_b2_addr; wire [31:0] wram_b2_din; wire [31:0] wram_b2_dout;
     wire [3:0]  wram_b2_dqm;  wire wram_b2_req, wram_b2_we, wram_b2_ack;
 
-    // #126: match the real top -- WRAM cache ON (this is where the win is).
-    pce_sdram_bank2_client #(.ENABLE_CACHE(1)) wram_adapter (
+    // #126/#127: match the real top -- WRAM cache ON, line count from
+    // WRAM_CACHE_LINES (default 1 = #126's original single line).
+    pce_sdram_bank2_client #(.ENABLE_CACHE(1), .CACHE_LINES(WRAM_CACHE_LINES)) wram_adapter (
         .clk(clk_sys), .rstn(rstn),
         .ram_din16(16'd0), .ram_wword(1'b0),   // wram never word-writes
         .ram_din(wc_din), .ram_req(wc_req), .ram_write(wc_write),
@@ -162,6 +168,12 @@ module tb_wram_bank2;
     // #126: sequential-access accumulators -- see build_stream's own comment.
     integer rmseq_sum = 0, rmseq_n = 0, rmseq_max = 0;
     integer rdseq_sum = 0, rdseq_n = 0, rdseq_max = 0;
+    // #127: bouncing-access accumulator -- round-robins reads across
+    // BOUNCE_N distinct WRAM words. A 1-line cache misses on every one of
+    // these (each read evicts the line the previous read just filled); an
+    // N-line cache with N >= BOUNCE_N and no line aliasing hits on every one
+    // after the first round. See build_stream.
+    integer rbnc_sum = 0, rbnc_n = 0, rbnc_max = 0;
 
     task dump111;
         begin
@@ -182,6 +194,8 @@ module tb_wram_bank2;
                                rmseq_n, rmseq_sum/rmseq_n, (rmseq_sum*100/rmseq_n)%100, rmseq_max);
             if (rdseq_n) $display("#126    work-RAM READ SEQUENTIAL (after sequential write) : n=%0d  avg=%0d.%02d  max=%0d  (the REAL adapter-cache benefit: 15.00 with ENABLE_CACHE(0), 8.25 with (1))",
                                rdseq_n, rdseq_sum/rdseq_n, (rdseq_sum*100/rdseq_n)%100, rdseq_max);
+            if (rbnc_n) $display("#127    work-RAM READ BOUNCING across %0d words : n=%0d  avg=%0d.%02d  max=%0d  (CACHE_LINES=%0d -- 1-line cache should show ~all-miss avg near 15, N-line no-alias should show near-all-hit avg near 8.25 after the first round)",
+                               BOUNCE_N, rbnc_n, rbnc_sum/rbnc_n, (rbnc_sum*100/rbnc_n)%100, rbnc_max, WRAM_CACHE_LINES);
         end
     endtask
 
@@ -202,9 +216,9 @@ module tb_wram_bank2;
         if (stall_len > 20000 && !failed) begin
             failed <= 1;
             $display("FAIL  #103 JAM: CPU engine frozen >20000 clk_sys (WAIT_N low forever) -- adapter/engine locked.");
-            $display("DEBUG op_ptr=%0d cur_kind=%0d cur_off=%0h wram_rdy=%b rom_rdy_ldr=%b wdut.st=%0d ram_busy=%b ram_req=%b adapter.state=%0d cache_valid=%b cache_addr=%0h t=%0t",
+            $display("DEBUG op_ptr=%0d cur_kind=%0d cur_off=%0h wram_rdy=%b rom_rdy_ldr=%b wdut.st=%0d ram_busy=%b ram_req=%b adapter.state=%0d fill_idx=%0d",
                       op_ptr, cur_kind, cur_off, wram_rdy, rom_rdy_ldr, wdut.st, wc_ram_busy, wc_req,
-                      wram_adapter.state, wram_adapter.cache_valid, wram_adapter.cache_addr, $time);
+                      wram_adapter.state, wram_adapter.fill_idx);
         end
     end
 
@@ -244,10 +258,20 @@ module tb_wram_bank2;
                // benefit shows up cleanly instead of being averaged away by
                // the rest of this stream's deliberately-scattered addresses
                // (broad correctness coverage, not a locality model).
-               K_ROMSEQ = 4, K_WRDSEQ = 5;
+               K_ROMSEQ = 4, K_WRDSEQ = 5,
+               // #127: round-robin read across BOUNCE_N distinct words -- the
+               // access pattern a wider cache is actually for (a lookup table
+               // / work buffer bounce), tracked separately from K_WRD so the
+               // effect isn't averaged away.
+               K_RBOUNCE = 6;
+    localparam integer BOUNCE_N    = 4;     // words bounced across
+    localparam integer BOUNCE_ROUNDS = 200; // round-robin passes
     localparam integer MAXOP = 16384;   // #126: was 8192 -- the new sequential
                                         // segment (768 ops) pushed the original
                                         // 7664-op stream to 8432, overflowing it.
+                                        // #127 adds BOUNCE_N + BOUNCE_N*BOUNCE_ROUNDS
+                                        // more (804 at the defaults above) -- still
+                                        // well inside 16384.
     reg [2:0]  op_kind [0:MAXOP-1];
     reg [12:0] op_off  [0:MAXOP-1];   // work-RAM offset (bytes)
     reg [21:0] op_rom  [0:MAXOP-1];   // ROM address
@@ -269,6 +293,9 @@ module tb_wram_bank2;
     endtask
     task push_wrdseq(input [12:0] off);
         begin op_kind[n_ops]=K_WRDSEQ; op_off[n_ops]=off; n_ops=n_ops+1; end
+    endtask
+    task push_rbounce(input [12:0] off);
+        begin op_kind[n_ops]=K_RBOUNCE; op_off[n_ops]=off; n_ops=n_ops+1; end
     endtask
 
     integer k, j;
@@ -332,6 +359,19 @@ module tb_wram_bank2;
                 push_wwr(13'h0400 + k[12:0], k[7:0] ^ 8'h5A);
             for (k = 0; k < 256; k = k + 1)
                 push_wrdseq(13'h0400 + k[12:0]);
+
+            // #127: BOUNCING segment -- BOUNCE_N distinct words, 4 bytes
+            // (one word) apart, so their word-index low bits cycle
+            // 0..BOUNCE_N-1 and land on BOUNCE_N distinct direct-mapped
+            // lines when CACHE_LINES>=BOUNCE_N -- the access pattern a wider
+            // cache is FOR (a lookup table / work buffer bounce), and the
+            // best case this ticket's own bar asks whether it actually
+            // helps. Write each once, then round-robin read them
+            // BOUNCE_ROUNDS times.
+            for (k = 0; k < BOUNCE_N; k = k + 1)
+                push_wwr(13'h0500 + k[12:0]*4, k[7:0] ^ 8'hC3);
+            for (k = 0; k < BOUNCE_N*BOUNCE_ROUNDS; k = k + 1)
+                push_rbounce(13'h0500 + (k % BOUNCE_N)*4);
         end
     endtask
 
@@ -363,9 +403,9 @@ module tb_wram_bank2;
     // enough to expose the race. Real hardware has no "test ends" moment,
     // so this was always a harness gap, never reachable there.
     always @(*) begin
-        ext_ce = run & !done & ((cur_kind == K_WWR) | (cur_kind == K_WRD) | (cur_kind == K_WRDSEQ));
+        ext_ce = run & !done & ((cur_kind == K_WWR) | (cur_kind == K_WRD) | (cur_kind == K_WRDSEQ) | (cur_kind == K_RBOUNCE));
         ext_wr = run & !done & (cur_kind == K_WWR);
-        ext_rd = run & !done & ((cur_kind == K_WRD) | (cur_kind == K_WRDSEQ));
+        ext_rd = run & !done & ((cur_kind == K_WRD) | (cur_kind == K_WRDSEQ) | (cur_kind == K_RBOUNCE));
         ext_a  = EXT_BASE | {9'b0, cur_off};
         ext_do = cur_dat;
         rom_rd = run & !done & ((cur_kind == K_ROM) | (cur_kind == K_ROMSEQ));
@@ -435,6 +475,20 @@ module tb_wram_bank2;
                     $display("FAIL  RDSEQ off=%0h completed with no wram_rdy stall (t=%0t)", cur_off, $time);
                 end
             end
+            K_RBOUNCE: begin
+                if (valid[cur_off]) begin
+                    rd_checked = rd_checked + 1;
+                    if (ext_di !== wram_exp[cur_off]) begin
+                        rd_bad = rd_bad + 1;
+                        $display("FAIL  RBOUNCE off=%0h got=%02h exp=%02h (t=%0t)",
+                                 cur_off, ext_di, wram_exp[cur_off], $time);
+                    end
+                end
+                if (!cur_saw_rdy_low) begin
+                    rdy_bad = rdy_bad + 1;
+                    $display("FAIL  RBOUNCE off=%0h completed with no wram_rdy stall (t=%0t)", cur_off, $time);
+                end
+            end
             default: ; // K_GAP: nothing
             endcase
         end
@@ -463,6 +517,8 @@ module tb_wram_bank2;
                                  if (op_clks > rmseq_max) rmseq_max = op_clks; end
                     K_WRDSEQ: begin rdseq_sum = rdseq_sum + op_clks; rdseq_n = rdseq_n + 1;
                                  if (op_clks > rdseq_max) rdseq_max = op_clks; end
+                    K_RBOUNCE: begin rbnc_sum = rbnc_sum + op_clks; rbnc_n = rbnc_n + 1;
+                                 if (op_clks > rbnc_max) rbnc_max = op_clks; end
                     default: ;
                     endcase
                     op_clks = 0;

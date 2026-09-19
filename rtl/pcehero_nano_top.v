@@ -1154,7 +1154,16 @@ if (SDRAM_BANK2) begin : g_sdram_bank2
     // way the old shared `ram_wword` mux already does for it above).
     // #126: cache ON for WRAM -- wram_sdram.v has no cache of its own, so this
     // is where the real win is (measured 15.00 -> 8.25 clk_sys sequential read).
-    pce_sdram_bank2_client #(.ENABLE_CACHE(1)) wram_client (
+    // #127: widened 1 -> 4 lines -- real game code bounces between a few
+    // distinct addresses (a lookup table, a work buffer), and a one-line
+    // cache loses everything on the first bounce back. sim/tb_wram_bank2.v's
+    // K_RBOUNCE control (same RTL, only CACHE_LINES changed 1 vs 4): a
+    // round-robin read across 4 non-aliasing words averaged 15.00 clk_sys at
+    // CACHE_LINES=1 (all-miss, matches #126 exactly) and 6.04 at
+    // CACHE_LINES=4 (near-all-hit after the first round). All existing
+    // correctness benches (tb_bank2, tb_bank2_stream, tb_romload_bank2,
+    // tb_wram_bank2 both WREL_LEGACY configs) still clean.
+    pce_sdram_bank2_client #(.ENABLE_CACHE(1), .CACHE_LINES(4)) wram_client (
         .clk        (clk_sys),
         .rstn       (rst_cnt[17]),
         .ram_din16  (16'd0),

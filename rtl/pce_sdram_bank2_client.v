@@ -91,13 +91,42 @@
 // themselves are completely unchanged -- always the full round trip, the
 // cache never short-circuits a write.
 //
+// #127: WIDENED TO A SMALL DIRECT-MAPPED CACHE (1, 2 or 4 lines).
+//
+// Real game code doesn't only read sequentially -- it bounces between a
+// handful of distinct addresses (a lookup table, a work buffer, back). #126's
+// one-line cache loses everything on the first bounce back to the other
+// address: line 2 evicts line 1, then the very next access is line 1 again,
+// permanent 100% miss on an access pattern that a slightly bigger cache
+// would mostly hit.
+//
+// CACHE_LINES selects the line count and MUST be 1, 2 or 4 (a power of two
+// the fixed 2-bit index below can mask down to). CACHE_LINES=1 reproduces
+// #126 bit for bit: the index is forced to 0 (IDX_MASK=0), so every access
+// hits the same single line and the stored tag is the full word address --
+// identical behaviour, identical logic shape, to the original one-line
+// cache. This is the control this ticket's own bar requires: build
+// CACHE_LINES=1 and CACHE_LINES=N from the SAME RTL with ONE parameter
+// changed, so any measured difference is attributable to the line count and
+// nothing else.
+//
+// Direct-mapped, not associative: index = word_addr[3:2] & (CACHE_LINES-1),
+// tag = the full word address (ram_addr[20:2]), stored per line. Using the
+// full address as the tag (rather than address-with-index-bits-stripped)
+// costs a few extra flip-flops per line but means CACHE_LINES=1's tag
+// compare is byte-for-byte what #126 already did -- no separate narrow-tag
+// path to keep in sync with the wide one.
+//
 `default_nettype none
 
 module pce_sdram_bank2_client #(
     // #126: 0 = no read cache (ROM -- rom_loader.v already has its own line
     // cache, measured zero benefit here; see header). 1 = cache on (WRAM --
     // measured 15.00 -> 8.25 clk_sys sequential read).
-    parameter ENABLE_CACHE = 0
+    parameter ENABLE_CACHE = 0,
+    // #127: 1, 2 or 4 direct-mapped lines when ENABLE_CACHE=1. Default 1 =
+    // #126's original one-line cache, unchanged.
+    parameter CACHE_LINES  = 1
 ) (
     input  wire        clk,          // clk_sys -- same as rom_loader/wram_sdram
     input  wire        rstn,
@@ -134,10 +163,19 @@ reg [1:0] state;
 reg [1:0] byte_sel;
 reg [1:0] settle_cnt;
 
-// #126: one-line read cache -- see header.
-reg        cache_valid;
-reg [18:0] cache_addr;
-reg [31:0] cache_data;
+// #127: N-line direct-mapped read cache -- see header. Arrays are always
+// sized for 4 lines; CACHE_LINES<4 just means the upper entries are never
+// indexed (IDX_MASK keeps `idx` inside 0..CACHE_LINES-1), so synthesis
+// strips them for CACHE_LINES=1/2 same as it would any other dead register.
+localparam [1:0] IDX_MASK = (CACHE_LINES == 4) ? 2'b11 :
+                             (CACHE_LINES == 2) ? 2'b01 :
+                                                   2'b00;  // CACHE_LINES==1
+
+reg        cache_valid [0:3];
+reg [18:0] cache_tag   [0:3];
+reg [31:0] cache_data  [0:3];
+reg [1:0]  fill_idx;    // idx latched at request time, used to fill/invalidate
+integer    li;
 
 // 3-FF synchroniser for b2_ack, same shape as pce_sdram_ctrl.v's
 // p2_ack_s1/s2/s3 -> p2_done_sys.
@@ -166,7 +204,8 @@ always @(posedge clk or negedge rstn) begin
         ram_busy   <= 1'b0;
         ram_dout   <= 8'd0;
         ram_dout_w <= 32'd0;
-        cache_valid <= 1'b0;
+        fill_idx   <= 2'd0;
+        for (li = 0; li < 4; li = li + 1) cache_valid[li] <= 1'b0;
     end else begin
         case (state)
 
@@ -174,25 +213,30 @@ always @(posedge clk or negedge rstn) begin
             if (ram_req) begin
                 ram_busy <= 1'b1;
                 byte_sel <= ram_addr[1:0];
-                if (ENABLE_CACHE && !ram_write && cache_valid && cache_addr == ram_addr[20:2]) begin
-                    // #126: cache hit -- serve straight from the last-fetched
-                    // word, no b2_req, no SDRAM round trip.
-                    ram_dout_w <= cache_data;
-                    ram_dout   <= (ram_addr[1:0] == 2'd0) ? cache_data[7:0]   :
-                                  (ram_addr[1:0] == 2'd1) ? cache_data[15:8]  :
-                                  (ram_addr[1:0] == 2'd2) ? cache_data[23:16] :
-                                                             cache_data[31:24];
+                if (ENABLE_CACHE && !ram_write &&
+                    cache_valid[ram_addr[3:2] & IDX_MASK] &&
+                    cache_tag[ram_addr[3:2] & IDX_MASK] == ram_addr[20:2]) begin
+                    // #127: cache hit -- serve straight from the matching
+                    // line's last-fetched word, no b2_req, no SDRAM round trip.
+                    ram_dout_w <= cache_data[ram_addr[3:2] & IDX_MASK];
+                    ram_dout   <= (ram_addr[1:0] == 2'd0) ? cache_data[ram_addr[3:2] & IDX_MASK][7:0]   :
+                                  (ram_addr[1:0] == 2'd1) ? cache_data[ram_addr[3:2] & IDX_MASK][15:8]  :
+                                  (ram_addr[1:0] == 2'd2) ? cache_data[ram_addr[3:2] & IDX_MASK][23:16] :
+                                                             cache_data[ram_addr[3:2] & IDX_MASK][31:24];
                     state      <= A_DONE;
                 end else begin
                     b2_addr  <= ram_addr[20:2];
                     b2_we    <= ram_write;
+                    fill_idx <= ram_addr[3:2] & IDX_MASK;
                     if (ram_write) begin
-                        // #126: a write to the cached word invalidates it,
-                        // BEFORE the write's own round trip starts -- the
-                        // client can't issue its next request until ram_busy
-                        // drops, so no read can slip in ahead of this.
-                        if (cache_valid && cache_addr == ram_addr[20:2])
-                            cache_valid <= 1'b0;
+                        // #127: a write to the cached word invalidates its
+                        // line, BEFORE the write's own round trip starts --
+                        // the client can't issue its next request until
+                        // ram_busy drops, so no read can slip in ahead of
+                        // this.
+                        if (cache_valid[ram_addr[3:2] & IDX_MASK] &&
+                            cache_tag[ram_addr[3:2] & IDX_MASK] == ram_addr[20:2])
+                            cache_valid[ram_addr[3:2] & IDX_MASK] <= 1'b0;
                         if (ram_wword) begin
                             b2_dqm <= ram_addr[1] ? 4'b0011 : 4'b1100;
                             b2_din <= {ram_din16, ram_din16};
@@ -225,13 +269,15 @@ always @(posedge clk or negedge rstn) begin
                               (byte_sel == 2'd1) ? b2_dout[15:8]  :
                               (byte_sel == 2'd2) ? b2_dout[23:16] :
                                                     b2_dout[31:24];
-                // #126: this was a real fetch (cache miss or a write) --
-                // refill the cache on a read so the NEXT access to this same
-                // word (very likely, sequential CPU access) hits.
+                // #127: this was a real fetch (cache miss or a write) --
+                // refill fill_idx's line on a read so the NEXT access that
+                // maps to this same line (very likely, sequential CPU
+                // access, or a return to the same address for CACHE_LINES>1)
+                // hits.
                 if (ENABLE_CACHE && !b2_we) begin
-                    cache_valid <= 1'b1;
-                    cache_addr  <= b2_addr;
-                    cache_data  <= b2_dout;
+                    cache_valid[fill_idx] <= 1'b1;
+                    cache_tag[fill_idx]   <= b2_addr;
+                    cache_data[fill_idx]  <= b2_dout;
                 end
                 state      <= A_DONE;
             end else
