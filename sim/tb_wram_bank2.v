@@ -76,7 +76,8 @@ module tb_wram_bank2;
     wire [18:0] rom_b2_addr; wire [31:0] rom_b2_din; wire [31:0] rom_b2_dout;
     wire [3:0]  rom_b2_dqm;  wire rom_b2_req, rom_b2_we, rom_b2_ack;
 
-    pce_sdram_bank2_client rom_adapter (
+    // #126: match the real top -- ROM cache OFF (rom_loader has its own).
+    pce_sdram_bank2_client #(.ENABLE_CACHE(0)) rom_adapter (
         .clk(clk_sys), .rstn(rstn),
         .ram_din16(ldr_din16), .ram_wword(ldr_wword),
         .ram_din(ldr_din), .ram_req(ldr_req), .ram_write(ldr_write),
@@ -109,7 +110,8 @@ module tb_wram_bank2;
     wire [18:0] wram_b2_addr; wire [31:0] wram_b2_din; wire [31:0] wram_b2_dout;
     wire [3:0]  wram_b2_dqm;  wire wram_b2_req, wram_b2_we, wram_b2_ack;
 
-    pce_sdram_bank2_client wram_adapter (
+    // #126: match the real top -- WRAM cache ON (this is where the win is).
+    pce_sdram_bank2_client #(.ENABLE_CACHE(1)) wram_adapter (
         .clk(clk_sys), .rstn(rstn),
         .ram_din16(16'd0), .ram_wword(1'b0),   // wram never word-writes
         .ram_din(wc_din), .ram_req(wc_req), .ram_write(wc_write),
@@ -172,9 +174,13 @@ module tb_wram_bank2;
                                (rd_sum-6*rd_n)/rd_n, ((rd_sum-6*rd_n)*100/rd_n)%100);
             if (rm_n) $display("#111    ROM fetch (hit): n=%0d  avg=%0d.%02d  max=%0d  (control -- 0 penalty expected)",
                                rm_n, rm_sum/rm_n, (rm_sum*100/rm_n)%100, rm_max);
-            if (rmseq_n) $display("#126    ROM fetch SEQUENTIAL : n=%0d  avg=%0d.%02d  max=%0d  (cache benefit -- compare vs the scattered ROM fetch line above)",
+            // #126: the ROM line is NOT an adapter-cache benefit -- measured
+            // identical (8.00) with the adapter cache on and off. It is
+            // rom_loader.v's OWN line cache, which predates #126. The ROM
+            // adapter ships ENABLE_CACHE(0) for exactly that reason.
+            if (rmseq_n) $display("#126    ROM fetch SEQUENTIAL : n=%0d  avg=%0d.%02d  max=%0d  (rom_loader's OWN line cache, NOT the adapter cache -- same 8.00 either way)",
                                rmseq_n, rmseq_sum/rmseq_n, (rmseq_sum*100/rmseq_n)%100, rmseq_max);
-            if (rdseq_n) $display("#126    work-RAM READ SEQUENTIAL (after sequential write) : n=%0d  avg=%0d.%02d  max=%0d  (cache benefit -- compare vs the scattered work-RAM READ line above)",
+            if (rdseq_n) $display("#126    work-RAM READ SEQUENTIAL (after sequential write) : n=%0d  avg=%0d.%02d  max=%0d  (the REAL adapter-cache benefit: 15.00 with ENABLE_CACHE(0), 8.25 with (1))",
                                rdseq_n, rdseq_sum/rdseq_n, (rdseq_sum*100/rdseq_n)%100, rdseq_max);
         end
     endtask

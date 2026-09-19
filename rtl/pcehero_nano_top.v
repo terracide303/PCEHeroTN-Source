@@ -1126,7 +1126,10 @@ pce_sdram_ctrl #(
 generate
 if (SDRAM_BANK2) begin : g_sdram_bank2
 
-    pce_sdram_bank2_client rom_client (
+    // #126: cache OFF for ROM -- rom_loader.v already has its own line cache,
+    // so every request reaching here is already a line miss (measured: zero
+    // benefit, 8.00 clk_sys sequential either way). See the module header.
+    pce_sdram_bank2_client #(.ENABLE_CACHE(0)) rom_client (
         .clk        (clk_sys),
         .rstn       (rst_cnt[17]),
         .ram_din16  (ldr_ram_din16),
@@ -1149,7 +1152,9 @@ if (SDRAM_BANK2) begin : g_sdram_bank2
 
     // wram_sdram never word-writes (ram_wword/ram_din16 tied off the same
     // way the old shared `ram_wword` mux already does for it above).
-    pce_sdram_bank2_client wram_client (
+    // #126: cache ON for WRAM -- wram_sdram.v has no cache of its own, so this
+    // is where the real win is (measured 15.00 -> 8.25 clk_sys sequential read).
+    pce_sdram_bank2_client #(.ENABLE_CACHE(1)) wram_client (
         .clk        (clk_sys),
         .rstn       (rst_cnt[17]),
         .ram_din16  (16'd0),

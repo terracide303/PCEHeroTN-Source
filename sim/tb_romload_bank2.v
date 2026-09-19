@@ -69,7 +69,8 @@ module tb_romload_bank2;
     wire [3:0]  b2_dqm;
     wire        b2_req, b2_we, b2_ack;
 
-    pce_sdram_bank2_client adapter (
+    // #126: match the real top -- ROM cache OFF (rom_loader has its own).
+    pce_sdram_bank2_client #(.ENABLE_CACHE(0)) adapter (
         .clk(clk_sys), .rstn(rstn),
         .ram_din16(ldr_din16), .ram_wword(ldr_wword),
         .ram_din(ram_din), .ram_req(ram_req), .ram_write(ram_write),

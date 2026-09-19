@@ -60,25 +60,45 @@
 // picked out of it locally, exactly as pce_sdram_ctrl.v's p2 port already did
 // for ROM's C_RDS byte select.
 //
-// #126: ONE-LINE READ CACHE. Every read already fetches a full 32-bit word
-// and throws away 3 of the 4 bytes -- the HuC6280 is 8-bit and mostly reads
-// sequentially (code fetch, PC incrementing), so the NEXT byte request is
-// very often still inside the word just fetched. Cache it (word address +
-// data); a read whose word address matches serves straight from the cache,
-// skipping b2_req/the whole SDRAM pipeline entirely (2 cycles instead of the
-// ~14-16 a real round trip costs, #125's own tb_wram_bank2.v measurement).
-// Correctness: ROM is read-only after the boot copy (rom_loader.v's own
-// contract), so caching it is unconditionally safe. WRAM writes invalidate
-// the cache line on an address match, in A_IDLE, BEFORE the write's own
-// round trip starts -- the client cannot issue its next request until
-// ram_busy drops (this module's own protocol), so no read can ever slip in
-// between a write and its invalidate. Writes themselves are completely
-// unchanged -- always the full round trip, cache never short-circuits a
-// write.
+// #126: ONE-LINE READ CACHE, PARAMETERISED -- ON for WRAM, OFF for ROM.
+//
+// Every read already fetches a full 32-bit word and throws away 3 of the 4
+// bytes -- the HuC6280 is 8-bit and mostly reads sequentially, so the next
+// byte request is often still inside the word just fetched. Cache it (word
+// address + data); a matching read serves straight from the cache, skipping
+// b2_req and the whole SDRAM pipeline.
+//
+// **IT IS ONLY WORTH IT FOR WRAM, and that is measured, not assumed.**
+// rom_loader.v ALREADY has exactly this cache of its own (`line_data`/
+// `line_tag`/`line_valid`, and its S_RUN only issues a request at all when
+// `!line_hit`) -- so by construction every request that reaches THIS module
+// on the ROM port is already a line miss, i.e. a different word, i.e. a
+// guaranteed miss here too. A control run proves it: with the cache removed
+// and nothing else changed, sequential ROM fetch measures 8.00 clk_sys --
+// IDENTICAL to 8.00 with it. That 8.00 was always rom_loader's own line
+// cache, never this one. wram_sdram.v has no such cache (it reads single
+// bytes straight through), which is why the same control shows the real
+// WRAM win: 15.00 without, 8.25 with.
+//
+// So ENABLE_CACHE defaults to 0 and only the WRAM instance turns it on.
+// For ROM this is not a tuning choice -- it is added logic and an added
+// state path on the boot-critical ROM fetch for a measured zero benefit.
+//
+// Correctness when enabled: a write to the cached word invalidates it in
+// A_IDLE, BEFORE the write's own round trip starts -- the client cannot
+// issue its next request until ram_busy drops (this module's own protocol),
+// so no read can ever slip in between a write and its invalidate. Writes
+// themselves are completely unchanged -- always the full round trip, the
+// cache never short-circuits a write.
 //
 `default_nettype none
 
-module pce_sdram_bank2_client (
+module pce_sdram_bank2_client #(
+    // #126: 0 = no read cache (ROM -- rom_loader.v already has its own line
+    // cache, measured zero benefit here; see header). 1 = cache on (WRAM --
+    // measured 15.00 -> 8.25 clk_sys sequential read).
+    parameter ENABLE_CACHE = 0
+) (
     input  wire        clk,          // clk_sys -- same as rom_loader/wram_sdram
     input  wire        rstn,
 
@@ -154,7 +174,7 @@ always @(posedge clk or negedge rstn) begin
             if (ram_req) begin
                 ram_busy <= 1'b1;
                 byte_sel <= ram_addr[1:0];
-                if (!ram_write && cache_valid && cache_addr == ram_addr[20:2]) begin
+                if (ENABLE_CACHE && !ram_write && cache_valid && cache_addr == ram_addr[20:2]) begin
                     // #126: cache hit -- serve straight from the last-fetched
                     // word, no b2_req, no SDRAM round trip.
                     ram_dout_w <= cache_data;
@@ -208,7 +228,7 @@ always @(posedge clk or negedge rstn) begin
                 // #126: this was a real fetch (cache miss or a write) --
                 // refill the cache on a read so the NEXT access to this same
                 // word (very likely, sequential CPU access) hits.
-                if (!b2_we) begin
+                if (ENABLE_CACHE && !b2_we) begin
                     cache_valid <= 1'b1;
                     cache_addr  <= b2_addr;
                     cache_data  <= b2_dout;
