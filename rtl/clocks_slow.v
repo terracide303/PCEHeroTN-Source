@@ -1,6 +1,52 @@
 //
 // clocks_slow.v - PCEHeroTN clock generation, SLOWED for #104, SLOWED AGAIN for
-// #117 (2026-09-14), SLOWED AGAIN for #112 (2026-09-16).
+// #117 (2026-09-14), SLOWED AGAIN for #112 (2026-09-16), clk_ram RAISED for
+// #14 (2026-09-20).
+//
+// #14 (2026-09-20): Dennis's priority call -- chase the real-hardware-vs-ours
+// slowdown gap by raising clk_ram, not by another RTL guess. Target: 3:1
+// clk_ram:clk_sys (was 2:1), clk_sys UNCHANGED at 43.2 MHz -- 129.6 MHz clk_ram,
+// established safe with margin against the chip's own -7 grade (143 MHz) rating
+// (docs/SDRAM_PORT.md "RUNG-1 FINDING", CL2 unchanged, verified against the
+// vendored sdr2mx32.v model, not the datasheet PDF's broken CL2 table page).
+//
+// REAL BLOCKER FOUND DERIVING THIS: the Gowin CLKDIV primitive's DIV_MODE only
+// supports {2, 3.5, 4, 5, 8} (UG286 Table 5-23) -- there is no DIV_MODE="3".
+// A naive "keep clkdiv_inst, just change its divisor" plan does not exist as a
+// buildable primitive. The actual mechanism: rPLL has a SECOND, built-in
+// fixed-divide-by-3 output, CLKOUTD3 (UG286 5.1.1, "clock divider from CLKOUT
+// ... controlled by DIV3 with the constant division value 3") -- a real
+// hardware divider inside the SAME PLL block, not a second component. clk_sys
+// now comes from rpll_inst.CLKOUTD3 directly; clkdiv_inst (the old /2 CLKDIV)
+// is removed, not repurposed. This keeps the single-PLL, phase-locked
+// clk_ram:clk_sys relationship the CDC work (#71/#72) already assumes --
+// CLKOUTD3 is generated synchronously from CLKOUT inside the PLL, same
+// guarantee the old CLKDIV /2 gave, not two free-running PLLs.
+//
+// BANK_DELAY(10)/BANK_WRITE_DELAY(12) in rtl/pce_sdram_bank2.v, in clk_ram
+// CYCLES not ns, checked against the chip's own real timing budget at the new,
+// shorter cycle time (worse of the two established grades, -7): 10 cycles x
+// 7.716 ns (129.6 MHz) = 77.16 ns vs tRC(min)=63 ns -- clears with ~14 ns/22%
+// margin. 12 cycles x 7.716 ns = 92.6 ns vs tDAL=tWR+tRP=14+21=35 ns -- clears
+// with ~57 ns margin. (sim/sdr2mx32.v `sg7 block: tRC=63000, tRCD=21000,
+// tRP=21000, tRRD=14000, tWR=14000, all in ps.) Both budgets were already
+// massively over-provisioned at 86.4 MHz (115.7 ns / 138.9 ns against the same
+// ~63 ns / ~35 ns real requirements) -- that slack is what absorbs the ~33%
+// cycle-time cut from raising clk_ram, so NEITHER constant needs to change for
+// this ratio. Not re-derived from scratch: reused the same sg7-grade numbers
+// #75/RESUME_HERE already cite for this chip.
+//
+// rtl/pcehero_nano_top.v's `pce_sdram_bank2 #(.RAM_CLOCK_SPEED(...))` must be
+// updated to 129_600_000 in the same commit -- it only feeds the refresh
+// scheduler's real-time arithmetic (TICKS_PER_REFRESH), but a stale value
+// there makes refresh fire at the wrong real interval (same class of mistake
+// #125's refresh regression cost this project once already).
+//
+// NOT YET DONE: re-running the existing sim benches (tb_bank2_stream.v,
+// tb_romload_bank2.v, tb_wram_bank2.v, tb_cdc.v, ...) at this new ratio (rung
+// 3), a synthesis report, or any hardware trial. This commit is rung-1 only --
+// the constants are derived and now encoded in RTL/SDC so the sim rung can run
+// against real files, not a fourth separate re-derivation.
 //
 // #112 (2026-09-16): the bank-interleaved SDRAM engine (SDRAM_BANK2=1) froze on
 // hardware -- 198078e, 2 of 16 cold power-ups showed a static logo fragment
@@ -130,9 +176,12 @@
 // minimum clock (64 ms refresh window, thousands of rows -- an 8.4% cut is
 // nowhere near tight) so this is a safe side effect, not a second experiment.
 //
-// Instance and internal names (clocks_inst / rpll_inst / clkdiv_inst /
-// rpll_hdmi) are kept identical to clocks.v so pcehero.sdc's get_pins paths
-// still resolve; the new clkdiv_pixel is #106-only.
+// Instance and internal names (clocks_inst / rpll_inst / rpll_hdmi) are kept
+// identical to clocks.v so pcehero.sdc's get_pins paths still resolve;
+// clkdiv_pixel is #106-only. #14 removed clkdiv_inst (clk_sys now comes off
+// rpll_inst's own CLKOUTD3 pin instead) -- pcehero.sdc's get_pins paths that
+// named clkdiv_inst/CLKOUT are updated to rpll_inst/CLKOUTD3 in the same
+// commit.
 //
 // NOT for the reference build. build_rom.tcl / pcehero_rom_top.v keep
 // rtl/clocks.v at 86.4/43.2 unchanged -- only build_nano.tcl swaps this in.
@@ -141,12 +190,12 @@
 module clocks_slow (
     input  wire clkin_27m,
 
-    output wire clk_sys,      // 43.2 MHz     -> pce_top CLK (#125: reverted #112's diagnostic; was 39.0)
-    output wire clk_ram,      // 86.4 MHz     -> the SDRAM CONTROLLER's logic (#125: reverted #112's diagnostic; was 78.0)
+    output wire clk_sys,      // 43.2 MHz     -> pce_top CLK (#14: unchanged, now a 3:1 CLKOUTD3 of clk_ram, was a 2:1 CLKDIV)
+    output wire clk_ram,      // 129.6 MHz    -> the SDRAM CONTROLLER's logic (#14: raised from 86.4, Dennis's call)
     output wire clk_pixel,    // 28.8 MHz     -> DVI pixel clock = clk_sys*2/3 (#125: reverted #112's diagnostic; was 26.0)
     output wire clk_pixel_x5, // 144.0 MHz    -> DVI serialiser = clk_sys*10/3 (#125: reverted #112's diagnostic; was 130.0)
 
-    // 86.4 MHz, PHASE SHIFTED 270 deg -> the SDRAM CHIP's clock pin.
+    // 129.6 MHz, PHASE SHIFTED 270 deg -> the SDRAM CHIP's clock pin.
     //
     // **The controller runs on clk_ram; the chip must be clocked by this.**
     // Not the same signal, and that is the entire point. See rtl/clocks.v for
@@ -163,13 +212,13 @@ wire core_locked, hdmi_locked;
 assign locked = core_locked & hdmi_locked;
 
 // ---------------------------------------------------------------------------
-// 27 MHz -> 86.4 MHz  (#125: reverted #112's 78.0 diagnostic; was 81.0 at #117, 84.375 at #104)
+// 27 MHz -> 129.6 MHz  (#14: raised from 86.4 -- 3:1 clk_ram:clk_sys, was 2:1)
 rPLL rpll_inst (
     .CLKOUT   (clk_ram),
     .LOCK     (core_locked),
     .CLKOUTP  (clk_ram_sdram),   // 270 deg shifted -- goes to the CHIP, not the logic
     .CLKOUTD  (),
-    .CLKOUTD3 (),
+    .CLKOUTD3 (clk_sys),        // #14: fixed /3 of CLKOUT, in-PLL -- replaces clkdiv_inst
     .RESET    (gnd),
     .RESET_P  (gnd),
     .CLKIN    (clkin_27m),
@@ -184,19 +233,16 @@ rPLL rpll_inst (
 
 defparam rpll_inst.FCLKIN = "27";
 defparam rpll_inst.DYN_IDIV_SEL = "false";
-defparam rpll_inst.IDIV_SEL = 4;            // #125 (2026-09-17): back to /5 -- reverting
-                                            // #112's clock-margin diagnostic (78.0/39.0) now
-                                            // that the auto-precharge bit-10 fix and the
-                                            // REFRESH_CYCLES=3072 retune have both landed.
-                                            // The original SDRAM_BANK2=1 boot-crash at this
-                                            // full clock (198078e, 2/16) predates both fixes --
-                                            // this is a genuine experiment, not assumed safe.
+defparam rpll_inst.IDIV_SEL = 4;            // #14: /5, unchanged -- PFD = 27/5 = 5.4 MHz,
+                                            // same PFD this project has always used here,
+                                            // still >= Gowin's 3 MHz floor.
 defparam rpll_inst.DYN_FBDIV_SEL = "false";
-defparam rpll_inst.FBDIV_SEL = 15;          // #125: multiply by 16 -> 86.4 MHz, clk_sys 43.2
-                                            // -- the ORIGINAL ratio, restored verbatim
-                                            // (rtl/clocks.v's own values), not re-derived.
+defparam rpll_inst.FBDIV_SEL = 23;          // #14: x24 (was x16) -> 27 * 24/5 = 129.6 MHz.
+                                            // CLKOUTD3 (fixed /3, below) gives clk_sys =
+                                            // 129.6/3 = 43.2 MHz, unchanged.
 defparam rpll_inst.DYN_ODIV_SEL = "false";
-defparam rpll_inst.ODIV_SEL = 8;
+defparam rpll_inst.ODIV_SEL = 4;            // #14: VCO = 129.6 * 4 = 518.4 MHz (was 691.2 at
+                                            // ODIV=8/86.4) -- 400-1200 MHz range, in range.
 defparam rpll_inst.PSDA_SEL = "1100";   // 12/16 = 270 deg, matching NanoMig
 defparam rpll_inst.DYN_DA_EN = "false";
 defparam rpll_inst.DUTYDA_SEL = "1000";
@@ -305,16 +351,10 @@ defparam rpll_hdmi.CLKOUTD3_SRC = "CLKOUT";
 defparam rpll_hdmi.DEVICE = "GW2AR-18C";
 
 // ---------------------------------------------------------------------------
-// 86.4 MHz -> 43.2 MHz  (#125: reverted #112's diagnostic; CLKDIV /2, unchanged since #104)
-CLKDIV clkdiv_inst (
-    .CLKOUT (clk_sys),
-    .HCLKIN (clk_ram),
-    .RESETN (core_locked),
-    .CALIB  (gnd)
-);
-defparam clkdiv_inst.DIV_MODE = "2";
-defparam clkdiv_inst.GSREN = "false";
-
+// clk_sys no longer has its own CLKDIV instance (#14): the Gowin CLKDIV
+// primitive's DIV_MODE has no "3" (UG286 Table 5-23: {2, 3.5, 4, 5, 8} only),
+// so a 3:1 ratio cannot be built the way the old 2:1 ratio was. clk_sys is
+// rpll_inst.CLKOUTD3 instead -- see that instance above.
 // ---------------------------------------------------------------------------
 // 130.0 MHz -> 26.0 MHz  (#106: clk_pixel = clk_pixel_x5 / 5, unchanged; #117/
 // #118 changed the numerator, not this divider)

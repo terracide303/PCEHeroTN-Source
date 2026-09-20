@@ -16,26 +16,26 @@
 
 create_clock -name ex_clk_27m -period 37.037 -waveform {0 18.518} [get_ports {ex_clk_27m}]
 
-# #125 (2026-09-17): back to 27 MHz * 16 / 5 = 86.4 MHz -- SDRAM, the ORIGINAL
-# ratio (rtl/clocks.v's own). Reverting #112's diagnostic retune (78.0/39.0,
-# 27*26/9) now that the auto-precharge bit-10 fix and the REFRESH_CYCLES=3072
-# retune have both landed -- rtl/clocks_slow.v carries the matching defparam
-# edit, same commit. The original SDRAM_BANK2=1 boot-crash at this full clock
-# (198078e, 2/16) predates both fixes -- this is a real experiment, not
-# assumed safe; #112's own clock-margin diagnostic remains the fallback if it
-# regresses again. rtl/clocks.v / build_rom.tcl keep 16/5 throughout
-# regardless -- unaffected either way.
+# #14 (2026-09-20): 27 MHz * 24 / 5 = 129.6 MHz -- SDRAM, raised from the
+# original 86.4 (2:1 clk_ram:clk_sys) to 3:1, Dennis's priority call to chase
+# the real-hardware-vs-ours slowdown gap. rtl/clocks_slow.v carries the
+# matching defparam edit, same commit. rtl/clocks.v / build_rom.tcl keep 16/5
+# throughout regardless -- unaffected either way.
 # Flattened to one line per statement -- Gowin's SDC reader does not splice
 # backslash-newline continuations the way standard Tcl/SDC does; it read each
 # physical line as its own statement and choked on the trailing '\' as a
 # syntax error (found 2026-08-24, Windows side, while rebuilding after this
 # file was first added).
-create_generated_clock -name clk_ram -source [get_ports {ex_clk_27m}] -master_clock ex_clk_27m -multiply_by 16 -divide_by 5 [get_pins {clocks_inst/rpll_inst/CLKOUT}]
+create_generated_clock -name clk_ram -source [get_ports {ex_clk_27m}] -master_clock ex_clk_27m -multiply_by 24 -divide_by 5 [get_pins {clocks_inst/rpll_inst/CLKOUT}]
 
-# #125: 86.4 / 2 = 43.2 MHz -- the PC Engine core (was 39.0 at #112, 40.5 at
-# #117, 42.1875 at #104). A CLKDIV off clk_ram, so these two are phase-locked
-# and their crossings are real paths, not CDC.
-create_generated_clock -name clk_sys -source [get_pins {clocks_inst/rpll_inst/CLKOUT}] -master_clock clk_ram -divide_by 2 [get_pins {clocks_inst/clkdiv_inst/CLKOUT}]
+# #14: 129.6 / 3 = 43.2 MHz -- the PC Engine core, UNCHANGED (was 86.4/2, same
+# 43.2 result). Now rpll_inst's own built-in CLKOUTD3 output (fixed divide-by-
+# 3, inside the PLL block) instead of a separate CLKDIV instance -- the Gowin
+# CLKDIV primitive's DIV_MODE has no "3" (UG286 Table 5-23), so the old
+# clkdiv_inst mechanism does not extend to a 3:1 ratio. Still phase-locked to
+# clk_ram (generated synchronously off CLKOUT inside the same PLL), so this
+# crossing is still a real path, not CDC.
+create_generated_clock -name clk_sys -source [get_pins {clocks_inst/rpll_inst/CLKOUT}] -master_clock clk_ram -divide_by 3 [get_pins {clocks_inst/rpll_inst/CLKOUTD3}]
 
 # #106 (DUAL-CLOCK): the DVI pixel/serialiser clocks. #117 (2026-09-14) tried
 # moving rpll_hdmi off clk_sys onto the raw crystal directly, to stop a
@@ -52,7 +52,7 @@ create_generated_clock -name clk_sys -source [get_pins {clocks_inst/rpll_inst/CL
 # off the clk_sys timing budget, not clk_sys itself -- v1 ran clk_pixel =
 # clk_sys and the encoder on clk_sys blew the CPU->VDC-CE cone (build
 # 2f330c6); that lesson is unaffected by this change.
-create_generated_clock -name clk_pixel_x5 -source [get_pins {clocks_inst/clkdiv_inst/CLKOUT}] -master_clock clk_sys -multiply_by 10 -divide_by 3 [get_pins {clocks_inst/rpll_hdmi/CLKOUT}]
+create_generated_clock -name clk_pixel_x5 -source [get_pins {clocks_inst/rpll_inst/CLKOUTD3}] -master_clock clk_sys -multiply_by 10 -divide_by 3 [get_pins {clocks_inst/rpll_hdmi/CLKOUT}]
 create_generated_clock -name clk_pixel -source [get_pins {clocks_inst/rpll_hdmi/CLKOUT}] -master_clock clk_pixel_x5 -divide_by 5 [get_pins {clocks_inst/clkdiv_pixel/CLKOUT}]
 
 # The clk_sys <-> clk_pixel crossing in pce_scandoubler is a real CDC and is
@@ -98,12 +98,14 @@ set_clock_groups -asynchronous -group [get_clocks {clk_sys clk_ram clk_ram_sdram
 # EM638325 -6/-7 grade at CAS Latency=3 (docs/datasheets/EM638325_Rev-3.2.pdf,
 # Table 16) -- the conservative (looser-margin) end of the two grades this
 # board could carry, and CL=3 is the case this design instantiates.
-# #125: 270 deg of an 11.574 ns period (1/86.4MHz) = 8.681 ns -- the ORIGINAL
-# value, restored verbatim (was 9.615 at #112's 78.0 MHz). -edges {1 2 3} keeps
-# the generated clock at the master's own edges (not halved, as -edges {1 3 5}
-# would give); -edge_shift delays all three by that amount -- the standard SDC
-# idiom for a same-frequency phase-shifted clock when -phase is not available.
-create_generated_clock -name clk_ram_sdram -source [get_pins {clocks_inst/rpll_inst/CLKOUT}] -master_clock clk_ram -edges {1 2 3} -edge_shift {8.681 8.681 8.681} [get_pins {clocks_inst/rpll_inst/CLKOUTP}]
+# #14: 270 deg of a 7.716 ns period (1/129.6 MHz) = 5.787 ns (was 8.681 ns at
+# 86.4 MHz). PSDA_SEL is a phase FRACTION (270/360 of whatever CLKOUT's period
+# is), unchanged in clocks_slow.v -- only this absolute-ns SDC value tracks the
+# new period. -edges {1 2 3} keeps the generated clock at the master's own
+# edges (not halved, as -edges {1 3 5} would give); -edge_shift delays all
+# three by that amount -- the standard SDC idiom for a same-frequency
+# phase-shifted clock when -phase is not available.
+create_generated_clock -name clk_ram_sdram -source [get_pins {clocks_inst/rpll_inst/CLKOUT}] -master_clock clk_ram -edges {1 2 3} -edge_shift {5.787 5.787 5.787} [get_pins {clocks_inst/rpll_inst/CLKOUTP}]
 set_input_delay -clock clk_ram_sdram -max 5.4 [get_ports {IO_sdram_dq[*]}]
 set_input_delay -clock clk_ram_sdram -min 2.5 [get_ports {IO_sdram_dq[*]}]
 

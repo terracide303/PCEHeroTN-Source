@@ -1185,15 +1185,19 @@ if (SDRAM_BANK2) begin : g_sdram_bank2
     );
 
     pce_sdram_bank2 #(
-        .RAM_CLOCK_SPEED(86_400_000)   // #125: reverted with clocks_slow.v's return to
-                                        // full clock (was 78_000_000 for #112's diagnostic
-                                        // clock, missed in that revert -- caught before
-                                        // shipping). Refresh cadence is real-time-derived
+        .RAM_CLOCK_SPEED(129_600_000)  // #14 (2026-09-20): tracks clk_ram's raise to 129.6
+                                        // MHz (was 86_400_000, the 86.4 MHz golden rate).
+                                        // Refresh cadence is real-time-derived
                                         // (TICKS_PER_REFRESH), must track the actual clk_ram
                                         // rate or refresh fires at the wrong real-time
-                                        // interval -- wrong direction here was safe
-                                        // (under-estimating clk_ram over-refreshes, not
-                                        // under-), but not the calibrated 3072 cadence.
+                                        // interval -- same class of mistake #125's refresh
+                                        // regression cost this project once already. Only
+                                        // feeds refresh_schedule's arithmetic; BANK_DELAY(10)/
+                                        // BANK_WRITE_DELAY(12) below are untouched -- checked
+                                        // against the chip's own real timing budget at the new
+                                        // cycle time (77.16/92.6 ns vs tRC=63/tDAL=35 ns
+                                        // worst-case, docs/SDRAM_PORT.md #14) and both still
+                                        // clear with margin.
         // BANK_DELAY/BANK_WRITE_DELAY: module defaults (10/12), NOT
         // pcehero_sdtest2_top.v's BANK_WRITE_DELAY(28) diagnostic override --
         // that was an unconfirmed probe for a hypothesis the #112 root-cause
