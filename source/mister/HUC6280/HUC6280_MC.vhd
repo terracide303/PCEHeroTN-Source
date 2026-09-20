@@ -5,7 +5,7 @@ library work;
 use work.HUC6280_PKG.all;
 
 entity HUC6280_MC is
-    port( 
+    port(
         CLK		: in std_logic;
 		  RST_N	: in std_logic;
 		  EN		: in std_logic;
@@ -13,6 +13,16 @@ entity HUC6280_MC is
         STATE	: in unsigned(4 downto 0);
         M		: out MCode_r
     );
+	-- #116, round 2: the round-1 attempt targeted M_TAB1/2/3 (class `constant`)
+	-- directly and had NO effect -- confirmed by @build, BSRAM unchanged,
+	-- no warning either. Cause found in SUG550-2.0.1E table 5-38: syn_romstyle's
+	-- valid objects are "module/entity, reg/signal, module/entity instance" --
+	-- `constant` is not a supported target, so the tool silently ignored it.
+	-- SUG949-1.9E section 4.4.1's own worked VHDL ROM example applies the
+	-- attribute at ENTITY scope, inside the entity's declarative region, not
+	-- on the table object -- moved here to match the tool-demonstrated pattern.
+	attribute syn_romstyle : string;
+	attribute syn_romstyle of HUC6280_MC : entity is "logic";
 end HUC6280_MC;
 
 architecture rtl of HUC6280_MC is
@@ -6943,21 +6953,10 @@ architecture rtl of HUC6280_MC is
 	-- #116: M_TAB1/2/3 are together the largest BSRAM consumer in the whole
 	-- design (9 of 46 blocks, per impl/gwsynthesis/*_syn_rsc.xml, "CPU MCODE"
 	-- in build reports) -- 2048-entry constant tables the synthesizer infers
-	-- as block RAM by default (registered read in the process below).
-	-- syn_romstyle = "logic" (Gowin Synthesis User Guide SUG550-2.0.1E
-	-- section 5.16, installed locally at the Gowin install folder\
-	-- IDE\doc\EN\) forces LUT-based implementation instead, trading BSRAM
-	-- (0 headroom, blocks #116/GAO) for LUT4 (design sits at ~35% logic
-	-- utilisation, real headroom). Attribute only -- no functional change,
-	-- trivially revertible, does not touch M_TAB1/2/3's content.
-	-- NOT YET BUILT: this cone (CPU MCODE -> VDC0 REGS[*]/CE) is the
-	-- project's single most-fought timing path (#94/#96/#103/#105/#127) --
-	-- a @build report-only pass is required before trusting this helps
-	-- rather than reopens that cone. See docs/captures/bsram_116.md.
-	attribute syn_romstyle : string;
-	attribute syn_romstyle of M_TAB1 : constant is "logic";
-	attribute syn_romstyle of M_TAB2 : constant is "logic";
-	attribute syn_romstyle of M_TAB3 : constant is "logic";
+	-- as block RAM by default (registered read in the process below). The
+	-- entity-scoped syn_romstyle="logic" attribute (see the entity
+	-- declaration above) is what actually applies here now -- see that
+	-- comment for the full rationale and docs/captures/bsram_116.md.
 
 	type ALUCtrl_t is array(0 to 17) of ALUCtrl_r;
 	constant ALU_TAB: ALUCtrl_t := (
