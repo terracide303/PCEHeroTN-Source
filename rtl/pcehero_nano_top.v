@@ -1286,7 +1286,24 @@ wire [9:0]  tmds_internal [2:0];
 wire [23:0] sd_rgb;
 wire        sd_de, sd_hsync, sd_vsync;
 
-pce_scandoubler scandoubler (
+pce_scandoubler #(
+    // #110: pillarbox the content to 640 of the 720-wide DE window (40 px
+    // black bars each side) instead of the default full-width fill. 720
+    // active samples at the true BT.601 4:3 PAR (8/9) are square-pixel-
+    // equivalent to 640 -- so this makes the picture correctly 4:3 even on
+    // a sink that ignores our AVI InfoFrame's PAR hint (VIDEO_ID_CODE=2 in
+    // pce_hdmi_di.v is "hint only": our actual raster (LINE=910 @
+    // 28.125 MHz) does not match true CEA VIC-2 timing (858 @ 27 MHz), so a
+    // strict sink has no compliant timing match to trust the hint against).
+    // Arithmetic, docs/captures/aspect_ratio_110.md: Dennis's measured
+    // lit-area ratio (1425x935 = 1.524) matches 720/480 = 1.500 (square-
+    // pixel display of the current full-width fill) far closer than either
+    // the raw VDC dot grid (352/240 = 1.467) or the true 4:3 target
+    // (1.333) -- i.e. the sink is very likely displaying our output as
+    // square pixels, not applying the declared PAR.
+    .H_CONT_START (135),
+    .H_CONT_W     (640)
+) scandoubler (
     .clk_sys   (clk_sys),
     .ce        (o_video_ce),
     .r         (o_video_r),
