@@ -6940,6 +6940,25 @@ architecture rtl of HUC6280_MC is
 	("XX","XXX","XX","XXX","XXX","XXXXXX","XXX","XXX","XXX","XXXX","XXXXX","XXXX",'X')
 	);
 	
+	-- #116: M_TAB1/2/3 are together the largest BSRAM consumer in the whole
+	-- design (9 of 46 blocks, per impl/gwsynthesis/*_syn_rsc.xml, "CPU MCODE"
+	-- in build reports) -- 2048-entry constant tables the synthesizer infers
+	-- as block RAM by default (registered read in the process below).
+	-- syn_romstyle = "logic" (Gowin Synthesis User Guide SUG550-2.0.1E
+	-- section 5.16, installed locally at the Gowin install folder\
+	-- IDE\doc\EN\) forces LUT-based implementation instead, trading BSRAM
+	-- (0 headroom, blocks #116/GAO) for LUT4 (design sits at ~35% logic
+	-- utilisation, real headroom). Attribute only -- no functional change,
+	-- trivially revertible, does not touch M_TAB1/2/3's content.
+	-- NOT YET BUILT: this cone (CPU MCODE -> VDC0 REGS[*]/CE) is the
+	-- project's single most-fought timing path (#94/#96/#103/#105/#127) --
+	-- a @build report-only pass is required before trusting this helps
+	-- rather than reopens that cone. See docs/captures/bsram_116.md.
+	attribute syn_romstyle : string;
+	attribute syn_romstyle of M_TAB1 : constant is "logic";
+	attribute syn_romstyle of M_TAB2 : constant is "logic";
+	attribute syn_romstyle of M_TAB3 : constant is "logic";
+
 	type ALUCtrl_t is array(0 to 17) of ALUCtrl_r;
 	constant ALU_TAB: ALUCtrl_t := (
 	("100","100",'0'),-- 00000 LOAD
