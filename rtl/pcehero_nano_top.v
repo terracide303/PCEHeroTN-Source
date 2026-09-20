@@ -465,7 +465,17 @@ localparam WRAM_SDRAM = 1;
 // the probe build only: @build reports BSRAM count and clk_sys Fmax / Setup
 // TNS with rtl/wram_bram.vhd in the design. NOT the real client -- see that
 // file's header. Default 0 ships bit-identical to before this ticket.
-localparam WRAM_BRAM = 0;
+//
+// #116, 2026-09-20: re-probed now that entity-scoped syn_romstyle on the
+// HuC6280 microcode tables freed 6 BSRAM blocks (46/46 -> 40/46, confirmed
+// real at the per-module level, docs/captures/bsram_116.md). #120's original
+// answer ("no headroom") was BSRAM-limited, not timing-limited -- its own
+// measured cost was LUT +5912/register +2408 with every clock closing clean.
+// PARTS_CATALOGUE.md separately states the 8KB work RAM is worth 4 blocks,
+// so 6 free should be enough. Set to 1 -- @build LIVE TASK, docs/SDRAM_PORT.md
+// top, report-only (wram_bram.vhd is still the non-booting probe -- do not
+// flash this build under any circumstances).
+localparam WRAM_BRAM = 1;
 
 // #112: bank-interleaved SDRAM engine build-time knob. 0 (default): ships
 // bit-identical to before this ticket -- pce_sdram_ctrl.v (`memory`, below)
