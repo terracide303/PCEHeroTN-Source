@@ -98,14 +98,22 @@ set_clock_groups -asynchronous -group [get_clocks {clk_sys clk_ram clk_ram_sdram
 # EM638325 -6/-7 grade at CAS Latency=3 (docs/datasheets/EM638325_Rev-3.2.pdf,
 # Table 16) -- the conservative (looser-margin) end of the two grades this
 # board could carry, and CL=3 is the case this design instantiates.
-# #14: 270 deg of a 7.716 ns period (1/129.6 MHz) = 5.787 ns (was 8.681 ns at
-# 86.4 MHz). PSDA_SEL is a phase FRACTION (270/360 of whatever CLKOUT's period
-# is), unchanged in clocks_slow.v -- only this absolute-ns SDC value tracks the
-# new period. -edges {1 2 3} keeps the generated clock at the master's own
-# edges (not halved, as -edges {1 3 5} would give); -edge_shift delays all
-# three by that amount -- the standard SDC idiom for a same-frequency
-# phase-shifted clock when -phase is not available.
-create_generated_clock -name clk_ram_sdram -source [get_pins {clocks_inst/rpll_inst/CLKOUT}] -master_clock clk_ram -edges {1 2 3} -edge_shift {5.787 5.787 5.787} [get_pins {clocks_inst/rpll_inst/CLKOUTP}]
+# #14 (2026-09-20): this used to be -edges {1 2 3} -edge_shift {5.787 5.787
+# 5.787} (270 deg of the 7.716 ns clk_ram period at 129.6 MHz), on the stated
+# premise that "-edge_shift [is] the standard SDC idiom ... when -phase is
+# not available". That premise is wrong -- Gowin's own Design Timing
+# Constraints User Guide (SUG940-2.0E Sec 5.2.2, Table 5-3) documents -phase
+# <degrees> directly on create_generated_clock, frequency-independent, no
+# per-ratio ns recomputation needed. PSDA_SEL (clocks.v) is a phase FRACTION
+# (270/360 of whatever CLKOUT's period is) and is unaffected either way --
+# this line only changes how STA models an already-correct hardware
+# relationship. Real, open question this doesn't answer by itself: whether
+# the edge_shift form was a faithful model of that relationship at all, which
+# is #121's standing question about the Setup violation this same bus shows
+# -- not proposing this is the fix, only that it is the more faithful model
+# the manual actually documents. @build: report_timing-only re-check owed,
+# no flash -- docs/SDRAM_PORT.md LIVE TASK.
+create_generated_clock -name clk_ram_sdram -source [get_pins {clocks_inst/rpll_inst/CLKOUT}] -master_clock clk_ram -phase 270 [get_pins {clocks_inst/rpll_inst/CLKOUTP}]
 set_input_delay -clock clk_ram_sdram -max 5.4 [get_ports {IO_sdram_dq[*]}]
 set_input_delay -clock clk_ram_sdram -min 2.5 [get_ports {IO_sdram_dq[*]}]
 
