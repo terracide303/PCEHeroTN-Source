@@ -26,8 +26,8 @@ module tb_romload_bank2;
 `endif
 
     reg clk_sys = 0, clk_ram = 0, rstn = 0;
-    always #11.574 clk_sys = ~clk_sys;   // 43.2 MHz
-    always #5.787  clk_ram = ~clk_ram;   // 86.4 MHz -- the real board's clk_ram
+    always #11.574   clk_sys = ~clk_sys;   // 43.2 MHz, unchanged
+    always #3.858025 clk_ram = ~clk_ram;   // 129.6 MHz -- the real board's clk_ram (#14, 2026-09-20, was 86.4/2:1, now 3:1)
 
 `ifndef CLKEN_DIV
     `define CLKEN_DIV 6
@@ -96,7 +96,7 @@ module tb_romload_bank2;
     // rtl/pcehero_sdtest2_top.v already does -- the 78 MHz default is a stale
     // reading and only matters for refresh cadence, but there is no reason to
     // run this bench on the wrong one now that the real value is known.
-    pce_sdram_bank2 #(.RAM_CLOCK_SPEED(86_400_000)) engine (
+    pce_sdram_bank2 #(.RAM_CLOCK_SPEED(129_600_000)) engine (
         .clk(clk_ram), .reset_n(rstn), .ready(mem_ready),
         .rom_addr(b2_addr), .rom_din(b2_din), .rom_dout(b2_dout),
         .rom_dqm(b2_dqm), .rom_req(b2_req), .rom_we(b2_we), .rom_ack(b2_ack),

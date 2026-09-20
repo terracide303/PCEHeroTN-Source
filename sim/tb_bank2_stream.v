@@ -37,10 +37,11 @@
 
 module tb_bank2_stream;
 
-    // clk_ram at the REAL golden-sample rate this bug was found at
-    // (rtl/clocks.v, 86.4 MHz) -- not tb_bank2.v's 78.0 MHz placeholder.
+    // clk_ram at the REAL golden-sample rate (#14, 2026-09-20: raised
+    // 86.4->129.6 MHz, 3:1 to clk_sys via rPLL's CLKOUTD3, clk_sys unchanged
+    // at 43.2) -- not tb_bank2.v's 78.0 MHz placeholder.
     reg clk = 0, rstn = 0;
-    always #5.787037 clk = ~clk;   // 86.4 MHz
+    always #3.858025 clk = ~clk;   // 129.6 MHz
 
     integer cyc = 0;
     always @(posedge clk) cyc = cyc + 1;
@@ -62,9 +63,9 @@ module tb_bank2_stream;
 
     // Same defaults as pcehero_sdtest2_top.v's FIRST hardware soak
     // (build 768b8bf, docs/SDRAM_PORT.md 2026-09-15) -- BANK_WRITE_DELAY=12,
-    // the un-tuned module default, at the real 86.4 MHz clk_ram.
+    // the un-tuned module default, now at the real 129.6 MHz clk_ram (#14).
     pce_sdram_bank2 #(
-        .RAM_CLOCK_SPEED(86_400_000),
+        .RAM_CLOCK_SPEED(129_600_000),
         .BANK_WRITE_DELAY(12)
     ) dut (
         .clk(clk), .reset_n(rstn), .ready(ready),

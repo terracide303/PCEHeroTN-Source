@@ -42,8 +42,8 @@ module tb_wram_bank2;
     localparam [21:0] EXT_BASE  = 22'h1C0000;   // pce_top_extram EXT_RAM_A for $F8-$FB
 
     reg clk_sys = 0, clk_ram = 0, rstn = 0;
-    always #11.574 clk_sys = ~clk_sys;   // 43.2 MHz
-    always #5.787  clk_ram = ~clk_ram;   // 86.4 MHz -- the real board's clk_ram
+    always #11.574   clk_sys = ~clk_sys;   // 43.2 MHz, unchanged
+    always #3.858025 clk_ram = ~clk_ram;   // 129.6 MHz -- the real board's clk_ram (#14, 2026-09-20, was 86.4/2:1, now 3:1)
 
     // ---- flash + reference image ---------------------------------------
     wire mspi_sclk, mspi_cs, mspi_mosi, mspi_miso;
@@ -132,7 +132,7 @@ module tb_wram_bank2;
     wire [10:0] sdram_addr;  wire [1:0] sdram_ba;  wire [3:0] sdram_dqm;
     wire [31:0] sdram_dq;
 
-    pce_sdram_bank2 #(.RAM_CLOCK_SPEED(86_400_000)) engine (
+    pce_sdram_bank2 #(.RAM_CLOCK_SPEED(129_600_000)) engine (
         .clk(clk_ram), .reset_n(rstn), .ready(mem_ready),
         .rom_addr(rom_b2_addr), .rom_din(rom_b2_din), .rom_dout(rom_b2_dout),
         .rom_dqm(rom_b2_dqm), .rom_req(rom_b2_req), .rom_we(rom_b2_we), .rom_ack(rom_b2_ack),
