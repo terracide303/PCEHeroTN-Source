@@ -2849,26 +2849,38 @@ end
 // not named in #129's shorthand plan but required to elaborate) vendored
 // unmodified.
 //
-// One capture bus serves both of #129's named rounds without a rebuild
-// between them -- which signals actually gate the trigger is a host-side
-// tcl/jcapture.tcl mask/invert/edge register, not an RTL choice:
-//   [0]     g_resetn        -- round 1: does the core ever leave reset
-//   [1]     EXT_RAM_SEL/CE  -- round 2: does the work-RAM client ever get selected
-//   [2]     EXT_RAM_WR      -- round 2: read vs write disambiguation
-//   [15:3]  wram_bram addr  -- round 2: which byte
-//   [23:16] EXT_RAM_DO      -- round 2: CPU write data (wram_bram's din)
-//   [31:24] wram_bram dout  -- round 2: what came back
-// triggerwidth=3 keeps the trigger comparator to the low-order bits actually
-// used for round 1/2 (PARTS_CATALOGUE.md's own sizing advice) -- reset_n is
-// tied to sys_rst_n, not g_resetn/reset_n, since those are the signal under
-// test and jcapture must stay alive regardless of what they do.
+// REWIRED 2026-09-21 for the NEXT question, after the first bus (g_resetn/
+// EXT_RAM_SEL/wram_bram) answered its own two rounds: reset releases and
+// stays released (confirmed twice, independently -- a trigger-gated capture
+// AND an untriggered 30s poll both agree), but EXT_RAM_SEL never asserted
+// once in 30 real seconds of untriggered polling either. A CPU running
+// normal code touches zero-page/stack constantly, so that result points at
+// the CPU not actually executing instructions post-reset, not at wram_bram
+// or reset itself. This bus checks that directly -- is the CPU fetching
+// ANYTHING at all:
+//   [0]     o_rom_rd     -- ROM read strobe (fetch/access in progress)
+//   [1]     rom_rdy      -- CPU's WAIT_N source; stuck low = CPU held stalled
+//   [2]     wram_cpu_ce  -- HuC6280's own CPU_CE; stuck low = the CPU core
+//                           itself never advances a cycle, not even a stall
+//   [24:3]  o_rom_a[21:0]-- fetch address; static = PC not advancing,
+//                           changing = where it's actually looping/stuck
+//
+// Trigger-gated capture (::jcapture::capture/settrigger) produced an
+// unresolved, unexplained contradiction on the previous bus (armed
+// instantly regardless of the actual signal, every time, across posedge/
+// value-match/leadin/triggerwidth variations and a power-cycle) -- do not
+// trust it here either without further diagnosis. Use the untriggered
+// jcapture_cmd_sample polling pattern instead (tools/jcapture/
+// round2_freerun.tcl's approach), which sidestepped the same problem
+// cleanly. reset_n is tied to sys_rst_n, not g_resetn/reset_n, since those
+// are signals this whole investigation is actively distrusting and jcapture
+// must stay alive regardless of what they do.
 //
 // Sized to this build's 2 spare BSRAM blocks (44/46 at WRAM_BRAM=1,
-// docs/captures/bsram_116.md): capturewidth=32, capturedepth=10 (1024
-// samples, arm-and-wait around a trigger, not a raw boot-length dump -- see
-// jcapture.v's STATE_CAPTURE/leadin logic). CONFIRM against this build's own
-// synthesis report before trusting the budget fits; drop capturedepth to 9
-// (512, ~1 block) if it doesn't, docs/SDRAM_PORT.md #129 LIVE TASK either way.
+// docs/captures/bsram_116.md): capturewidth=25 (real content, smaller than
+// the previous bus's 32 -- less BSRAM/logic pressure for the same budget),
+// capturedepth=10 (1024 samples). CONFIRM against this build's own
+// synthesis report before trusting the budget/margins.
 //
 // Gated at instantiation, not just output -- JCAPTURE=0 must elaborate with
 // no extra block RAM, same guarantee WRAM_BRAM's own probe gives above.
@@ -2915,37 +2927,24 @@ wire [3:0]  jcap_user_ir;
 wire        jcap_user_q;
 wire        jcap_user_ir_update, jcap_user_update;
 
-wire [31:0] jcapture_d = { wram_bram_dout,      // [31:24]
-                            o_ext_ram_do,        // [23:16]
-                            o_ext_ram_a[12:0],   // [15:3]
-                            o_ext_ram_wr,        // [2]
-                            o_ext_ram_ce,        // [1]  EXT_RAM_SEL/EXT_RAM_CE
-                            g_resetn };          // [0]
+wire [24:0] jcapture_d = { o_rom_a,       // [24:3]  fetch address, 22 bits
+                            wram_cpu_ce,   // [2]     HuC6280's own CPU_CE
+                            rom_rdy,       // [1]     CPU WAIT_N source
+                            o_rom_rd };    // [0]     ROM read strobe
 
 generate
 if (JCAPTURE) begin : g_jcapture
     jcapture #(
-        .capturewidth(32),
+        .capturewidth(25),
         .capturedepth(10),
-        // #129 round-2 finding, 2026-09-21: triggerwidth(3) (narrowed to
-        // keep the on-chip comparator cheap, per PARTS_CATALOGUE.md's own
-        // advice) produced a real-hardware contradiction -- every armed
-        // trigger (posedge on ext_ram_ce, repeated after a full power-cycle,
-        // then a value-match instead of an edge) reported an instant match
-        // while the dumped waveform showed the armed bit flat 0 throughout,
-        // consistently, including two attempts with different trigger
-        // mechanisms producing identical sample counts. Suspected:
-        // jcapture.tcl's triggerconf sends every declared field's mask/
-        // edge/invert as one continuous JTAG shift sized to the FULL
-        // capture bus, but jcapture.v's trigmask/trigedge/triginvert
-        // registers are only triggersize(3) bits wide
-        // (`trigmask <= drfromjtag[triggersize-1:0]`) -- upstream's own
-        // demo scripts (tcl/demoscripts/*) never narrow triggerwidth below
-        // capturewidth, so this exact combination may be untested. Default
-        // (omitted -> triggersize=capturewidth=32) removes the question
-        // rather than answers it -- costs LUTs on the trigger comparator,
-        // not BSRAM, and this design has logic headroom (~35% utilisation,
-        // docs/captures/bsram_116.md).
+        // triggerwidth left at its default (== capturewidth) deliberately:
+        // #129's earlier bus narrowed this to 3 and hit an unexplained
+        // real-hardware trigger contradiction (armed instantly regardless
+        // of the actual signal, every time) that widening back to default
+        // did NOT fix either -- the trigger mechanism itself is not
+        // trusted right now, so this bus doesn't spend effort tuning it.
+        // Use untriggered jcapture_cmd_sample polling instead (see the
+        // block comment above).
         .userwidth(1)
     ) jcapture_probe (
         .clk            (clk_sys),
