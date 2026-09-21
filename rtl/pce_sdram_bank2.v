@@ -171,7 +171,19 @@ module pce_sdram_bank2 #(
     output wire [10:0] dbg_bank_row0,
     output wire [10:0] dbg_bank_row1,
     output wire        dbg_bank_rfsh0,
-    output wire        dbg_bank_rfsh1
+    output wire        dbg_bank_rfsh1,
+
+    // ---- #130 debug taps -- real-hardware test of #121's IO_sdram_dq
+    // Setup-timing risk. sd_data_q is the register #121's own SDC comment
+    // names directly ("one clk_ram behind the pins"); latch2_port/
+    // latch2_addr are a NEW shadow pipeline (see the reg declarations
+    // below) that track WHICH access's row+col address sd_data_q belongs to
+    // on the same cycle it is consumed into rom_dout/wram_dout -- without
+    // it, a clk_ram capture of sd_data_q alone can't be matched back to a
+    // known-good expected value (e.g. the ROM file's own bytes) offline.
+    output wire [31:0] dbg_sd_data_q,
+    output wire [1:0]  dbg_latch2_port,
+    output wire [18:0] dbg_latch2_addr
 );
 
 localparam RAS_WIDTH = 11;
@@ -375,6 +387,19 @@ reg       mask_wr;
 
 reg [1:0] latch1_port, latch2_port;
 
+// ---------------------------------------------------------------------
+// #130 debug shadow pipeline -- row+col address, carried alongside the
+// port-tag pipeline above (cas1_port -> cas2_port -> mask2_port ->
+// latch1_port -> latch2_port) so latch2_addr is valid on the exact same
+// cycle latch2_port/sd_data_q are. Purely additive: no fan-out into any
+// functional signal (sd_cmd/sd_addr/ack/dout are all untouched), so this
+// cannot change this module's timing-critical behaviour, only observe it.
+// ba is deliberately NOT carried -- bank0 is always PORT_ROM and bank1 is
+// always PORT_WRAM in this design (see the PORT_* localparams above), so
+// latch2_port alone already disambiguates which bank latch2_addr names.
+reg [RAS_WIDTH-1:0] ras_row;
+reg [18:0] cas1_addr, cas2_addr, mask_addr, latch1_addr, latch2_addr;
+
 reg        drive_dq;
 reg [31:0] dq_reg;
 assign sd_data = drive_dq ? dq_reg : {32{1'bz}};
@@ -458,6 +483,7 @@ always @(posedge clk, negedge reset_n) begin
                     bankbusy0 <= BANK_DELAY[4:0];
                     ras_ba    <= 2'b00;
                     ras_col   <= bank_col0;
+                    ras_row   <= bank_row0;  // #130 debug tap, see reg decl
                     ras_wr    <= bank_we0;
                     ras_wdata <= bank_wdata0;
                     ras_dqm   <= bank_dqm0;
@@ -471,6 +497,7 @@ always @(posedge clk, negedge reset_n) begin
                     bankbusy1 <= BANK_DELAY[4:0];
                     ras_ba    <= 2'b01;
                     ras_col   <= bank_col1;
+                    ras_row   <= bank_row1;  // #130 debug tap, see reg decl
                     ras_wr    <= bank_we1;
                     ras_wdata <= bank_wdata1;
                     ras_dqm   <= bank_dqm1;
@@ -500,6 +527,7 @@ always @(posedge clk, negedge reset_n) begin
                 cas_ba    <= ras_ba;
             end
             cas1_port <= ras2_port;
+            cas1_addr <= {ras_row, ras_col};  // #130 debug tap, see reg decl
 
             // ---- CAS stage: issue READ/WRITE ------------------------------
             if (cas1_port != PORT_NONE) begin
@@ -518,12 +546,15 @@ always @(posedge clk, negedge reset_n) begin
             end
             cas2_port <= cas1_port;
             cas2_ba   <= cas_ba;
+            cas2_addr <= cas1_addr;  // #130 debug tap, see reg decl
 
             // ---- pump the pipeline (CL2: mask folds into the same cycle) -
             mask2_port <= mask_wr ? PORT_NONE : cas2_port;
             mask_wr    <= cas_wr;
+            mask_addr  <= cas2_addr;  // #130 debug tap, see reg decl
 
             latch1_port <= mask2_port;
+            latch1_addr <= mask_addr;  // #130 debug tap, see reg decl
         end
     end
 end
@@ -560,6 +591,7 @@ always @(posedge clk, negedge reset_n) begin
         end
 
         latch2_port <= latch1_port;
+        latch2_addr <= latch1_addr;  // #130 debug tap, see reg decl
 
         case (latch1_port)
             PORT_ROM:  rom_ack  <= rom_req;
@@ -596,6 +628,11 @@ assign dbg_bank_row0  = bank_row0;
 assign dbg_bank_row1  = bank_row1;
 assign dbg_bank_rfsh0 = bank_rfsh0;
 assign dbg_bank_rfsh1 = bank_rfsh1;
+
+// #130 debug taps -- see the port block and reg-decl comments above.
+assign dbg_sd_data_q   = sd_data_q;
+assign dbg_latch2_port = latch2_port;
+assign dbg_latch2_addr = latch2_addr;
 
 endmodule
 

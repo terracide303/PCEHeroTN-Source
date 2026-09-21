@@ -471,11 +471,14 @@ localparam WRAM_SDRAM = 1;
 // real at the per-module level, docs/captures/bsram_116.md). #120's original
 // answer ("no headroom") was BSRAM-limited, not timing-limited -- its own
 // measured cost was LUT +5912/register +2408 with every clock closing clean.
-// PARTS_CATALOGUE.md separately states the 8KB work RAM is worth 4 blocks,
-// so 6 free should be enough. Set to 1 -- @build LIVE TASK, docs/SDRAM_PORT.md
-// top, report-only (wram_bram.vhd is still the non-booting probe -- do not
-// flash this build under any circumstances).
-localparam WRAM_BRAM = 1;
+// PARTS_CATALOGUE.md separately states the 8KB work RAM is worth 4 blocks.
+// Back to 0 for #130 (2026-09-21): #129 closed with wram_bram itself ruled
+// out as the black-screen cause (ext_ram_ce never asserted across a full 30
+// real seconds), so there is no live reason left to spend this build's BSRAM
+// on it -- and #130's own new clk_ram-domain jcapture bus needs the budget
+// (docs/PLAN.md #130's own BSRAM-budget note). wram_bram.vhd is still the
+// non-booting probe either way -- would not have been flashed at 1 regardless.
+localparam WRAM_BRAM = 0;
 
 // #112: bank-interleaved SDRAM engine build-time knob. 0 (default): ships
 // bit-identical to before this ticket -- pce_sdram_ctrl.v (`memory`, below)
@@ -574,6 +577,12 @@ wire [10:0] bank2_sd_addr;
 wire [3:0]  bank2_sd_dqm;
 wire [1:0]  bank2_sd_ba;
 wire        bank2_sd_cke, bank2_sd_cs, bank2_sd_we, bank2_sd_ras, bank2_sd_cas;
+
+// #130: pce_sdram_bank2's clk_ram-domain debug taps -- see the jcapture_probe
+// instantiation below, which this build's capture bus is built from.
+wire [31:0] b2_dbg_sd_data_q;
+wire [1:0]  b2_dbg_latch2_port;
+wire [18:0] b2_dbg_latch2_addr;
 
 // #112: pce_sdram_ctrl's own physical-pin outputs, rerouted to local nets
 // instead of the bare top-level ports so the final mux (after its
@@ -1242,7 +1251,14 @@ if (SDRAM_BANK2) begin : g_sdram_bank2
         .dbg_force_refresh_rom(), .dbg_force_refresh_wram(),
         .dbg_refresh_addr_rom(), .dbg_refresh_addr_wram(),
         .dbg_bank_row0(), .dbg_bank_row1(),
-        .dbg_bank_rfsh0(), .dbg_bank_rfsh1()
+        .dbg_bank_rfsh0(), .dbg_bank_rfsh1(),
+
+        // #130: real-hardware test of #121's IO_sdram_dq Setup-timing risk --
+        // see the jcapture_probe instantiation below, which this build's
+        // clk_ram-domain capture bus is built from.
+        .dbg_sd_data_q  (b2_dbg_sd_data_q),
+        .dbg_latch2_port(b2_dbg_latch2_port),
+        .dbg_latch2_addr(b2_dbg_latch2_addr)
     );
 
 end else begin : g_no_sdram_bank2
@@ -2841,46 +2857,82 @@ always @(posedge clk_sys) begin
 end
 
 // ---------------------------------------------------------------------------
-// #129: jcapture2 (github.com/robinsonb5/jcapture2, commit 875305d, GPLv3) --
-// JTAG logic-capture probe, an openocd+Tcl-scripted GAO alternative (#122:
-// GAO itself needs ~10 free BSRAM blocks, docs/captures/bsram_116.md; this
-// build has 2, PARTS_CATALOGUE.md's jcapture2 entry). rtl/jcapture.v +
+// #129/#130: jcapture2 (github.com/robinsonb5/jcapture2, commit 875305d,
+// GPLv3) -- JTAG logic-capture probe, an openocd+Tcl-scripted GAO
+// alternative (#122: GAO itself needs ~10 free BSRAM blocks,
+// docs/captures/bsram_116.md; this build has far more now WRAM_BRAM is back
+// to 0, PARTS_CATALOGUE.md's jcapture2 entry). rtl/jcapture.v +
 // rtl/vjtag_gw2a.v + rtl/vjtag_sync_fifo.v (jcapture.v's own FIFO dependency,
 // not named in #129's shorthand plan but required to elaborate) vendored
 // unmodified.
 //
-// REWIRED 2026-09-21 for the NEXT question, after the first bus (g_resetn/
-// EXT_RAM_SEL/wram_bram) answered its own two rounds: reset releases and
-// stays released (confirmed twice, independently -- a trigger-gated capture
-// AND an untriggered 30s poll both agree), but EXT_RAM_SEL never asserted
-// once in 30 real seconds of untriggered polling either. A CPU running
-// normal code touches zero-page/stack constantly, so that result points at
-// the CPU not actually executing instructions post-reset, not at wram_bram
-// or reset itself. This bus checks that directly -- is the CPU fetching
-// ANYTHING at all:
-//   [0]     o_rom_rd     -- ROM read strobe (fetch/access in progress)
-//   [1]     rom_rdy      -- CPU's WAIT_N source; stuck low = CPU held stalled
-//   [2]     wram_cpu_ce  -- HuC6280's own CPU_CE; stuck low = the CPU core
-//                           itself never advances a cycle, not even a stall
-//   [24:3]  o_rom_a[21:0]-- fetch address; static = PC not advancing,
-//                           changing = where it's actually looping/stuck
+// RETARGETED 2026-09-21 for #130, not just rewired: #129 closed (wram_bram
+// ruled out; the CPU never even reaches EXT_RAM_CE in 30 real seconds) and
+// its own follow-on names the standing suspect that predates it, #121's
+// IO_sdram_dq Setup violation (-6.991 ns slack). Testing that for real means
+// watching sd_data_q -- rtl/pce_sdram_bank2.v:385-386, "register the
+// physical bus one clk_ram behind the pins", exactly what #121's own SDC
+// comment is worried about -- which lives in the clk_ram domain, not
+// clk_sys. rtl/vjtag_gw2a.v's `vjtag` module instantiates exactly ONE
+// `gwjtag_wrapper`/`GW_JTAG`, this chip's single hard USER-JTAG primitive
+// (confirmed by reading that file directly, rung 1/2: the working original,
+// not guessed) -- so a SECOND jcapture instance alongside this one is not an
+// option, only retargeting the one that exists. #129's own ROM-fetch bus
+// (o_rom_a/wram_cpu_ce/rom_rdy/o_rom_rd, all clk_sys) is gone from this
+// build as a result; it did its job and the ticket it served is closed.
 //
-// Trigger-gated capture (::jcapture::capture/settrigger) produced an
-// unresolved, unexplained contradiction on the previous bus (armed
-// instantly regardless of the actual signal, every time, across posedge/
-// value-match/leadin/triggerwidth variations and a power-cycle) -- do not
-// trust it here either without further diagnosis. Use the untriggered
-// jcapture_cmd_sample polling pattern instead (tools/jcapture/
-// round2_freerun.tcl's approach), which sidestepped the same problem
-// cleanly. reset_n is tied to sys_rst_n, not g_resetn/reset_n, since those
-// are signals this whole investigation is actively distrusting and jcapture
-// must stay alive regardless of what they do.
+// Bus (all clk_ram-domain, aligned to the SAME cycle a read lands in
+// rom_dout/wram_dout -- see pce_sdram_bank2.v's #130 debug-tap comments):
+//   [53:22] dbg_sd_data_q[31:0]   -- the actual registered readback value
+//   [21:20] dbg_latch2_port[1:0]  -- PORT_ROM(1)/PORT_WRAM(2)/PORT_REFRESH(3)
+//                                     /PORT_NONE(0) -- which client this
+//                                     sample belongs to (filter for ROM to
+//                                     compare against roms/game.pce's own
+//                                     known bytes offline; WRAM has no
+//                                     independently-known expected value in
+//                                     this build)
+//   [19:1]  dbg_latch2_addr       -- {row[10:0],col[7:0]}, that client's own
+//                                     19-bit sub-address for this exact
+//                                     sample -- same shape as rom_addr/
+//                                     wram_addr's own port width
+//   [0]     sys_rst_n             -- the SAME net #129's g_resetn bus used
+//                                     (that one a clk_sys-registered mirror
+//                                     of it; this one the real net directly,
+//                                     since it's already this file's proven
+//                                     reset source for other clk_ram-domain
+//                                     logic, e.g. the g6 taps ~line 3040).
+//                                     Kept for the ONE trigger condition
+//                                     #129 round 1 actually proved reliable
+//                                     (posedge, armed clean, real coherent
+//                                     waveform) -- everything else jcapture
+//                                     trigger-related on this board is still
+//                                     untrusted (#129's own unresolved
+//                                     contradiction), so this bus doesn't
+//                                     invent a new one. Arm on this bit's
+//                                     rising edge and read back the next
+//                                     1024 real clk_ram cycles unconditionally
+//                                     (not gated on latch2_port) -- boot ROM
+//                                     reads start within tens of cycles of
+//                                     release and continue steadily, per
+//                                     #129's own disassembly finding, so this
+//                                     window should contain many real
+//                                     PORT_ROM samples to filter offline.
 //
-// Sized to this build's 2 spare BSRAM blocks (44/46 at WRAM_BRAM=1,
-// docs/captures/bsram_116.md): capturewidth=25 (real content, smaller than
-// the previous bus's 32 -- less BSRAM/logic pressure for the same budget),
-// capturedepth=10 (1024 samples). CONFIRM against this build's own
-// synthesis report before trusting the budget/margins.
+// Untriggered jcapture_cmd_sample polling (tools/jcapture/
+// round2_freerun.tcl's approach) does NOT work for this bus the way it did
+// for #129's -- that method takes one snapshot per command, and a real ROM
+// read here occupies a single clk_ram cycle out of ~129.6M/s: a 500ms-spaced
+// poll would land on latch2_port==PORT_ROM by pure chance almost never.
+// This bus needs the streaming per-cycle capture mode instead (round1_reset
+// .tcl's own proven approach, not round2_freerun.tcl's).
+//
+// Sized against WRAM_BRAM=0's freed budget (46/46 -> 40/46 before this
+// probe even exists, docs/captures/bsram_116.md): capturewidth=54,
+// capturedepth=10 (1024 samples) -- wider than #129's 25-bit bus since the
+// data value itself (32 bits) is the whole point this time, not a proxy for
+// it. CONFIRM against this build's own synthesis report before trusting the
+// budget/margins; back capturedepth off to 9/8 first if it doesn't fit --
+// depth costs BSRAM roughly linearly here, width doesn't have slack to give.
 //
 // Gated at instantiation, not just output -- JCAPTURE=0 must elaborate with
 // no extra block RAM, same guarantee WRAM_BRAM's own probe gives above.
@@ -2927,15 +2979,15 @@ wire [3:0]  jcap_user_ir;
 wire        jcap_user_q;
 wire        jcap_user_ir_update, jcap_user_update;
 
-wire [24:0] jcapture_d = { o_rom_a,       // [24:3]  fetch address, 22 bits
-                            wram_cpu_ce,   // [2]     HuC6280's own CPU_CE
-                            rom_rdy,       // [1]     CPU WAIT_N source
-                            o_rom_rd };    // [0]     ROM read strobe
+wire [53:0] jcapture_d = { b2_dbg_sd_data_q,    // [53:22] sd_data_q, 32 bits
+                            b2_dbg_latch2_port,  // [21:20] which client
+                            b2_dbg_latch2_addr,  // [19:1]  row+col address
+                            sys_rst_n };         // [0]     trigger source
 
 generate
 if (JCAPTURE) begin : g_jcapture
     jcapture #(
-        .capturewidth(25),
+        .capturewidth(54),
         .capturedepth(10),
         // triggerwidth left at its default (== capturewidth) deliberately:
         // #129's earlier bus narrowed this to 3 and hit an unexplained
@@ -2947,7 +2999,7 @@ if (JCAPTURE) begin : g_jcapture
         // block comment above).
         .userwidth(1)
     ) jcapture_probe (
-        .clk            (clk_sys),
+        .clk            (clk_ram),
         .reset_n        (sys_rst_n),
         .stb            (1'b1),
         .capture_d      (jcapture_d),
