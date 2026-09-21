@@ -2898,9 +2898,21 @@ localparam JCAPTURE = 1;
 // boots; routing a new, less-trusted signal (an FPGA-internal JTAG debug
 // core) into the same tree mid-diagnosis would risk repeating it for no
 // benefit #129 asked for.
+// #129 hardware finding, 2026-09-21: jcapture.v's own jtag_drsize formula
+// (`userwidth < capturewidth ? capturewidth+1 : userwidth`) picks the WRONG
+// branch when userwidth==capturewidth (both left at 32 here originally) --
+// it needs capturewidth+1 (33: 32 real bits + jcapture's own RLE flag) but
+// instead evaluates to userwidth (32), making the actual JTAG DR shift
+// register (and `drtojtag`) 1 bit too narrow to carry the RLE flag at all.
+// Confirmed on real hardware: the trigger itself fired correctly (that logic
+// never touches the DR register), but every dumped sample was garbage --
+// the RLE flag silently truncates to always-0, so the host misreads genuine
+// run-length "repeat count" entries as if they were literal signal data.
+// Fix: userwidth(1) below (the user_d/user_q channel isn't used for
+// anything here, so any value < capturewidth clears the ternary correctly).
 wire        jcap_trigger_match;
 wire [3:0]  jcap_user_ir;
-wire [31:0] jcap_user_q;
+wire        jcap_user_q;
 wire        jcap_user_ir_update, jcap_user_update;
 
 wire [31:0] jcapture_d = { wram_bram_dout,      // [31:24]
@@ -2915,7 +2927,8 @@ if (JCAPTURE) begin : g_jcapture
     jcapture #(
         .capturewidth(32),
         .capturedepth(10),
-        .triggerwidth(3)
+        .triggerwidth(3),
+        .userwidth(1)
     ) jcapture_probe (
         .clk            (clk_sys),
         .reset_n        (sys_rst_n),
@@ -2924,7 +2937,7 @@ if (JCAPTURE) begin : g_jcapture
         .trigger_match  (jcap_trigger_match),
         .user_ir        (jcap_user_ir),
         .user_ir_update (jcap_user_ir_update),
-        .user_d         (32'd0),
+        .user_d         (1'd0),
         .user_q         (jcap_user_q),
         .user_update    (jcap_user_update)
     );
