@@ -78,8 +78,9 @@ eval $jcapture_src
 
 ::jcapture::setup target.tap $capture_fields 0x35ac
 
-puts "Setting subsample schedule to 63 (max) -- ~1.52ms window instead of ~378us..."
-::jcapture::setsubsample 63
+puts "Setting subsample schedule to 5 (sample every 6th cycle) -- matched to wram_bram.vhd's own"
+puts "documented >=6-cycle access width, so no real access can fall entirely between samples."
+::jcapture::setsubsample 5
 
 puts "Arming on g_resetn rising edge, no lead-in..."
 ::jcapture::settrigger g_resetn posedge
