@@ -87,9 +87,9 @@ eval $jcapture_src
 # cycle (comparing against prev's post-reset value before any real sample
 # has been seen) rather than a genuine edge. A plain value match sidesteps
 # that whole ambiguity: it only fires when the bit is actually observed at 1.
-puts "Arming on ext_ram_ce (EXT_RAM_SEL) == 1 (value match, not edge), no lead-in..."
+puts "Arming on ext_ram_ce (EXT_RAM_SEL) == 1 (value match, not edge), 50% lead-in..."
 ::jcapture::settrigger ext_ram_ce 0x1
-::jcapture::setleadin 0
+::jcapture::setleadin 2
 ::jcapture::capture
 
 # Poll status directly rather than ::jcapture::wait_fifofull (see comment
