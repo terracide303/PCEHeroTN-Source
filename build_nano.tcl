@@ -127,6 +127,23 @@ add_file source/hdmi/audio_sample_packet.sv
 add_file source/hdmi/auxiliary_video_information_info_frame.sv
 add_file source/hdmi/source_product_description_info_frame.sv
 
+# #129: jcapture2 (github.com/robinsonb5/jcapture2, commit 875305d, GPLv3),
+# vendored unmodified -- JTAG logic-capture probe, only elaborated when
+# JCAPTURE=1 (see the generate guard next to WRAM_BRAM's own in
+# pcehero_nano_top.v). vjtag_sync_fifo.v is jcapture.v's own FIFO dependency,
+# not named in #129's shorthand plan but required for elaboration (EX3937
+# otherwise) -- same must-be-in-the-file-list-either-way situation as
+# pce_sdram_bank2.v above. Added LAST, deliberately: jcapture.v/
+# vjtag_gw2a.v/vjtag_sync_fifo.v set `default_nettype none` and (unlike this
+# project's other GPLv3 vendor drops -- sdram_ungated.sv, pce_sdram_bank2.v --
+# which reset it) never set it back to `wire`; Gowin's analyzer carries that
+# state across the whole add_file list, not per-file, so anything added AFTER
+# these broke (confirmed: every hdmi/*.sv file failed EX3094 "net type must
+# be explicitly specified" when these were ordered earlier). Keep last.
+add_file rtl/jcapture.v
+add_file rtl/vjtag_gw2a.v
+add_file rtl/vjtag_sync_fifo.v
+
 set_option -verilog_std sysv2017
 set_option -synthesis_tool gowinsynthesis
 set_option -output_base_name pcehero_nano_tangnano20k

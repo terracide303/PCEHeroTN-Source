@@ -2841,6 +2841,97 @@ always @(posedge clk_sys) begin
 end
 
 // ---------------------------------------------------------------------------
+// #129: jcapture2 (github.com/robinsonb5/jcapture2, commit 875305d, GPLv3) --
+// JTAG logic-capture probe, an openocd+Tcl-scripted GAO alternative (#122:
+// GAO itself needs ~10 free BSRAM blocks, docs/captures/bsram_116.md; this
+// build has 2, PARTS_CATALOGUE.md's jcapture2 entry). rtl/jcapture.v +
+// rtl/vjtag_gw2a.v + rtl/vjtag_sync_fifo.v (jcapture.v's own FIFO dependency,
+// not named in #129's shorthand plan but required to elaborate) vendored
+// unmodified.
+//
+// One capture bus serves both of #129's named rounds without a rebuild
+// between them -- which signals actually gate the trigger is a host-side
+// tcl/jcapture.tcl mask/invert/edge register, not an RTL choice:
+//   [0]     g_resetn        -- round 1: does the core ever leave reset
+//   [1]     EXT_RAM_SEL/CE  -- round 2: does the work-RAM client ever get selected
+//   [2]     EXT_RAM_WR      -- round 2: read vs write disambiguation
+//   [15:3]  wram_bram addr  -- round 2: which byte
+//   [23:16] EXT_RAM_DO      -- round 2: CPU write data (wram_bram's din)
+//   [31:24] wram_bram dout  -- round 2: what came back
+// triggerwidth=3 keeps the trigger comparator to the low-order bits actually
+// used for round 1/2 (PARTS_CATALOGUE.md's own sizing advice) -- reset_n is
+// tied to sys_rst_n, not g_resetn/reset_n, since those are the signal under
+// test and jcapture must stay alive regardless of what they do.
+//
+// Sized to this build's 2 spare BSRAM blocks (44/46 at WRAM_BRAM=1,
+// docs/captures/bsram_116.md): capturewidth=32, capturedepth=10 (1024
+// samples, arm-and-wait around a trigger, not a raw boot-length dump -- see
+// jcapture.v's STATE_CAPTURE/leadin logic). CONFIRM against this build's own
+// synthesis report before trusting the budget fits; drop capturedepth to 9
+// (512, ~1 block) if it doesn't, docs/SDRAM_PORT.md #129 LIVE TASK either way.
+//
+// Gated at instantiation, not just output -- JCAPTURE=0 must elaborate with
+// no extra block RAM, same guarantee WRAM_BRAM's own probe gives above.
+localparam JCAPTURE = 1;
+
+// None of jcapture's outputs drive anything else in this design -- the host
+// reads captured samples over JTAG directly (the vdr shift register), which
+// Gowin's synthesizer does not treat as a use on its own: with every output
+// left as a bare dangling wire, "jcapture"/"vjtag"/"gwjtag_wrapper" and both
+// vjtag_register instances all reported NL0002 "swept in optimizing" and the
+// whole probe vanished, GW_JTAG included (a syn_black_box attribute alone
+// does not exempt an instance from dead-code removal here, syn_keep on the
+// dangling wires didn't stop it either, and neither did adding a plain unread
+// counter register to consume them -- all three tried and confirmed swept
+// before this). This project already hit and solved exactly this problem for
+// its own GAO taps (~line 3328, "GAO KEEP without a fast LED"): the only
+// thing gowinsynthesis honours here is real fanout, so every jcapture output
+// joins that same `gao_keep` XOR reduction below instead of getting its own
+// sink -- one proven mechanism, not a second one invented for this ticket.
+//
+// NOT an LED tap: this build's LEDs are deliberately all constant-off except
+// the heartbeat (~line 2122 on, "minimise LED switching noise", Dennis's test
+// after the LED-froze-the-CPU finding, RESUME_HERE.md item 2) -- `gao_keep`
+// folds into that same heartbeat counter, not a new lamp. NOT wired into
+// reset_n/cold_reset either -- #75 removed S1's own reset tap from that exact
+// path after a physical pin's noise latched a false reset and broke real
+// boots; routing a new, less-trusted signal (an FPGA-internal JTAG debug
+// core) into the same tree mid-diagnosis would risk repeating it for no
+// benefit #129 asked for.
+wire        jcap_trigger_match;
+wire [3:0]  jcap_user_ir;
+wire [31:0] jcap_user_q;
+wire        jcap_user_ir_update, jcap_user_update;
+
+wire [31:0] jcapture_d = { wram_bram_dout,      // [31:24]
+                            o_ext_ram_do,        // [23:16]
+                            o_ext_ram_a[12:0],   // [15:3]
+                            o_ext_ram_wr,        // [2]
+                            o_ext_ram_ce,        // [1]  EXT_RAM_SEL/EXT_RAM_CE
+                            g_resetn };          // [0]
+
+generate
+if (JCAPTURE) begin : g_jcapture
+    jcapture #(
+        .capturewidth(32),
+        .capturedepth(10),
+        .triggerwidth(3)
+    ) jcapture_probe (
+        .clk            (clk_sys),
+        .reset_n        (sys_rst_n),
+        .stb            (1'b1),
+        .capture_d      (jcapture_d),
+        .trigger_match  (jcap_trigger_match),
+        .user_ir        (jcap_user_ir),
+        .user_ir_update (jcap_user_ir_update),
+        .user_d         (32'd0),
+        .user_q         (jcap_user_q),
+        .user_update    (jcap_user_update)
+    );
+end
+endgenerate
+
+// ---------------------------------------------------------------------------
 // GAO TAPS round 5 -- ONE question: why does pce_sdram_ctrl.cstate never leave
 // C_IDLE, and why did a trigger on `g_ram_req == 1` never fire in the analyzer?
 //
@@ -3248,6 +3339,8 @@ always @(posedge clk_sys)
                    g18_vdc_ar, g18_vdc_wdata, g18_vdc_wstb, g18_vdc_armax,
                    g18_vdc_initdone, g18_ramA, g18_ramA_bat_seen,
                    g18_ramA_hi_seen, g18_ramA_max,
-                   g19_acr_seen, g19_audio_seen, g19_clkaud_toggled };
+                   g19_acr_seen, g19_audio_seen, g19_clkaud_toggled,
+                   jcap_trigger_match, jcap_user_ir, jcap_user_q,
+                   jcap_user_ir_update, jcap_user_update };
 
 endmodule
