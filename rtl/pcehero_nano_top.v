@@ -2927,7 +2927,25 @@ if (JCAPTURE) begin : g_jcapture
     jcapture #(
         .capturewidth(32),
         .capturedepth(10),
-        .triggerwidth(3),
+        // #129 round-2 finding, 2026-09-21: triggerwidth(3) (narrowed to
+        // keep the on-chip comparator cheap, per PARTS_CATALOGUE.md's own
+        // advice) produced a real-hardware contradiction -- every armed
+        // trigger (posedge on ext_ram_ce, repeated after a full power-cycle,
+        // then a value-match instead of an edge) reported an instant match
+        // while the dumped waveform showed the armed bit flat 0 throughout,
+        // consistently, including two attempts with different trigger
+        // mechanisms producing identical sample counts. Suspected:
+        // jcapture.tcl's triggerconf sends every declared field's mask/
+        // edge/invert as one continuous JTAG shift sized to the FULL
+        // capture bus, but jcapture.v's trigmask/trigedge/triginvert
+        // registers are only triggersize(3) bits wide
+        // (`trigmask <= drfromjtag[triggersize-1:0]`) -- upstream's own
+        // demo scripts (tcl/demoscripts/*) never narrow triggerwidth below
+        // capturewidth, so this exact combination may be untested. Default
+        // (omitted -> triggersize=capturewidth=32) removes the question
+        // rather than answers it -- costs LUTs on the trigger comparator,
+        // not BSRAM, and this design has logic headroom (~35% utilisation,
+        // docs/captures/bsram_116.md).
         .userwidth(1)
     ) jcapture_probe (
         .clk            (clk_sys),
