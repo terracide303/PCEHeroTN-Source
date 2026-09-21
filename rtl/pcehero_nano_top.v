@@ -513,7 +513,7 @@ wire        wc_ram_req, wc_ram_write;
 wire [7:0]  wram_ext_di;
 wire [7:0]  wram_sdram_ext_di;     // #120: wram_sdram's own ext_di, pre-mux
 wire [7:0]  wram_bram_dout;        // #120: the wram_bram probe's output
-wire        wram_bram_rdy = 1'b1;  // #120: probe has no stall -- see wram_bram.vhd
+wire        wram_bram_rdy = 1'b1;  // #120: sim-proven no stall needed -- see wram_bram.vhd
 
 // #120: which client drives EXT_RAM_DI / the CPU stall / the p2 SDRAM port.
 // WRAM_BRAM=0 (default): wram_sdram unchanged, byte for byte. WRAM_BRAM=1:
@@ -993,13 +993,15 @@ wram_sdram wram (
     .active    (wram_active)
 );
 
-// #120: the WRAM_BRAM synthesis probe -- see rtl/wram_bram.vhd's header.
-// Real fan-in (the same EXT_RAM_A/_DO/_WR nets wram_sdram taps above), so
-// this is a live instance for BSRAM/placement purposes at WRAM_BRAM = 1, not
-// dead logic Gowin can strip. Instantiation itself is gated, not just its
-// output -- WRAM_BRAM = 0 must elaborate with NO extra block RAM in the
-// design, or the "ships bit-identical" claim above is false and every
-// non-probe build silently spends an 8 KB BSRAM instance on nothing.
+// #120: the CPU work-RAM block-RAM client -- see rtl/wram_bram.vhd's header
+// for the sim proof that the no-stall wiring below (wram_bram_rdy tied high)
+// is safe. Real fan-in (the same EXT_RAM_A/_DO/_WR nets wram_sdram taps
+// above), so this is a live instance for BSRAM/placement purposes at
+// WRAM_BRAM = 1, not dead logic Gowin can strip. Instantiation itself is
+// gated, not just its output -- WRAM_BRAM = 0 must elaborate with NO extra
+// block RAM in the design, or the "ships bit-identical" claim above is false
+// and every build at that setting silently spends an 8 KB BSRAM instance on
+// nothing.
 generate
 if (WRAM_BRAM) begin : g_wram_bram
     wram_bram wram_bram_probe (
