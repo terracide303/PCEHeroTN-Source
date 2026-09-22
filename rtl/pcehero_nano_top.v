@@ -2979,7 +2979,26 @@ wire [3:0]  jcap_user_ir;
 wire        jcap_user_q;
 wire        jcap_user_ir_update, jcap_user_update;
 
-wire [53:0] jcapture_d = { b2_dbg_sd_data_q,    // [53:22] sd_data_q, 32 bits
+// #130 round 2 (2026-09-22): a real-hardware finding on round 1's own bus
+// needs a second, INDEPENDENT signal to cross-check before it can be
+// attributed to #121 -- see docs/SDRAM_PORT.md's #130 round-1 entry. Round
+// 1 found bits 0/1/3/5/7/13 of sd_data_q stuck at 1, 100% of the time,
+// across the WHOLE capture window, cross-checked against roms/game.pce --
+// not marginal/intermittent, and not explained by the inactive `memory`
+// engine contending for the pad (traced its own sd_dq write-enable, dead
+// given ram_req/vram_write forced 0 at SDRAM_BANK2=1). g10_dq_l (~line
+// 3160) is a PRE-EXISTING, untouched-this-session tap of the SAME physical
+// IO_sdram_dq[15:0] pins, on clk_sys -- a genuinely independent register,
+// independent clock, independent code path. Added here purely for a raw
+// per-bit statistical check (does 1 come up disproportionately often on
+// those same 6 bits, no address correlation needed for that question) --
+// NOT address-correlated like sd_data_q is, so a clk_sys->clk_ram crossing
+// on this 16-bit field is accepted as a cheap, diagnostic-only CDC hazard --
+// individual torn samples don't matter for an aggregate per-bit statistic
+// across thousands of them.
+wire [69:0] jcapture_d = { g10_dq_l,            // [69:54] IO_sdram_dq[15:0],
+                                                 //         clk_sys, pre-existing
+                            b2_dbg_sd_data_q,    // [53:22] sd_data_q, 32 bits
                             b2_dbg_latch2_port,  // [21:20] which client
                             b2_dbg_latch2_addr,  // [19:1]  row+col address
                             sys_rst_n };         // [0]     trigger source
@@ -2987,7 +3006,7 @@ wire [53:0] jcapture_d = { b2_dbg_sd_data_q,    // [53:22] sd_data_q, 32 bits
 generate
 if (JCAPTURE) begin : g_jcapture
     jcapture #(
-        .capturewidth(54),
+        .capturewidth(70),
         .capturedepth(10),
         // triggerwidth left at its default (== capturewidth) deliberately:
         // #129's earlier bus narrowed this to 3 and hit an unexplained
