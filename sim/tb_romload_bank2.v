@@ -128,8 +128,16 @@ module tb_romload_bank2;
     end
 
     reg [7:0] golden [0:SIZE-1];
-    integer i, bad, shown;
+    integer i, bad, shown, j, addr;
     initial $readmemh("sim/game.hex", golden);
+
+    // Free-running clk_sys tick, sampled around the readback loop only --
+    // gives a real "clk_sys per byte" number, the same shape #126's own
+    // tb_wram_bank2.v measurement used, so a read-ahead change here is
+    // provable against a real before/after number, not a feeling.
+    integer clk_ticks = 0;
+    always @(posedge clk_sys) clk_ticks <= clk_ticks + 1;
+    integer t_start, t_end;
 
     initial begin
         repeat (20) @(posedge clk_sys);
@@ -144,6 +152,35 @@ module tb_romload_bank2;
         $display("PASS  copy finished after %0d cycles", i);
 
         bad = 0; shown = 0;
+        t_start = clk_ticks;
+`ifdef JUMPY
+        // Adversarial for the read-ahead promotion path specifically: mostly
+        // sequential (so the prefetch buffer is usually primed and the
+        // free-promotion path runs), but every 37th byte jumps to an
+        // unrelated address instead of the next one -- a branch that lands
+        // on neither line_data's line NOR the prefetch buffer's line, the
+        // documented demand-miss-during-a-stale-prefetch case. 37/151 are
+        // coprime with the 4-byte line size and with SIZE, so the jump
+        // target's alignment relative to both cache lines varies run to
+        // run instead of always landing on the same offset.
+        addr = 0;
+        for (j = 0; j < SIZE; j = j + 1) begin
+            addr = (j % 37 == 36) ? ((addr + 151) % SIZE) : ((addr + 1) % SIZE);
+            @(posedge clk_sys);
+            rom_a  <= addr[21:0];
+            rom_rd <= 1'b1;
+            @(posedge clk_sys);
+            while (!rom_rdy) @(posedge clk_sys);
+            if (rom_do !== golden[addr]) begin
+                bad = bad + 1;
+                if (shown < 12) begin
+                    $display("MISMATCH  addr %06h  got %02h  want %02h",
+                             addr, rom_do, golden[addr]);
+                    shown = shown + 1;
+                end
+            end
+        end
+`else
         for (i = 0; i < SIZE; i = i + 1) begin
             @(posedge clk_sys);
             rom_a  <= i[21:0];
@@ -159,7 +196,11 @@ module tb_romload_bank2;
                 end
             end
         end
+`endif
+        t_end = clk_ticks;
         rom_rd <= 1'b0;
+        $display("RESULT readback_clk_sys_total=%0d  avg_clk_sys_per_byte=%0.2f",
+                  t_end - t_start, (t_end - t_start) * 1.0 / SIZE);
 
         // #112 (2026-09-16 follow-up): gate on sdram_model.v's own
         // ACTIVATE-while-open protocol checker (added in ee07276, the

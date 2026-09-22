@@ -158,8 +158,10 @@ localparam S_RUN     = 3'd4;   // serving the CPU
 localparam S_FETCH   = 3'd5;
 localparam S_FETCHED = 3'd6;
 localparam S_VERIFY  = 3'd7;   // read address 0 back out of SDRAM
+localparam S_PREFETCH  = 4'd8; // background fetch of line_tag+1, CPU NOT stalled
+localparam S_PREFETCHED = 4'd9;
 
-reg [2:0] state;
+reg [3:0] state;
 
 // **BACK-PRESSURE, restored 2026-09-04 (#75).** Both original cores
 // flow-control the ROM download (source/mist/sdram.v, source/mister/ddram.sv
@@ -238,6 +240,35 @@ reg        line_valid;
 
 wire line_hit = line_valid && (rom_a[21:2] == line_tag);
 
+// READ-AHEAD: a second line, fetched in the BACKGROUND while the CPU is
+// still hitting `line_data`/`line_tag`, so a sequential cross into the next
+// line is a free promotion instead of a stall. Ours is the only client left
+// on this SDRAM bus (WRAM_BRAM=1 and VRAM_BRAM=1 both took their traffic
+// off it, pcehero_nano_top.v), so the bus sits idle between misses -- this
+// spends that idle bandwidth instead of leaving it on the table.
+//
+// `prefetching` is deliberately NOT `fetching`: it must never gate rom_rdy.
+// The CPU is still being served out of `line_data` the whole time a
+// prefetch is in flight; only a genuine miss on BOTH lines may stall it.
+//
+// Known, accepted cost, not hidden: if a real demand miss (a branch to a
+// line neither cached nor being prefetched) lands WHILE S_PREFETCH/
+// S_PREFETCHED is running, the miss isn't serviced until the FSM is back in
+// S_RUN -- one wasted prefetch round trip on top of the demand fetch that
+// would have happened anyway. There is only ever one request in flight
+// (rom_loader owns a single ram_req/ram_busy channel), so a clean mid-flight
+// abort isn't free and isn't attempted. Bounded by construction: the
+// prefetch window is one SDRAM round trip (~11 clk_ram cycles) inside
+// however long the CPU dwells in a line before its next branch -- narrow,
+// and never worse than one extra round trip versus having no prefetch at
+// all for that access.
+reg [31:0] pf_data;
+reg [19:0] pf_tag;
+reg        pf_valid;
+reg        prefetching;
+
+wire pf_hit = pf_valid && (rom_a[21:2] == pf_tag);
+
 
 always @(posedge clk or negedge rstn) begin
     if (!rstn) begin
@@ -255,6 +286,10 @@ always @(posedge clk or negedge rstn) begin
         line_valid <= 1'b0;
         line_tag   <= 20'd0;
         line_data  <= 32'd0;
+        pf_valid    <= 1'b0;
+        pf_tag      <= 20'd0;
+        pf_data     <= 32'd0;
+        prefetching <= 1'b0;
         fetching   <= 1'b0;
         rom_ok    <= 1'b0;
         sdram_ok  <= 1'b0;
@@ -383,11 +418,33 @@ always @(posedge clk or negedge rstn) begin
             // the state machine leaves S_RUN on the first matching cycle, so a
             // level held for many clk_sys cycles cannot retrigger.
             if (rom_rd && !line_hit) begin
-                // Fetch the ALIGNED word containing this byte.
-                ram_addr <= SDRAM_BASE + {1'b0, rom_a[21:2], 2'b00};
-                ram_req  <= 1'b1;
-                fetching <= 1'b1;
-                state    <= S_FETCH;
+                if (pf_hit) begin
+                    // Free promotion -- the line the CPU just crossed into
+                    // was already sitting in the read-ahead buffer. No
+                    // SDRAM access, no stall: line_hit covers rom_a again
+                    // starting next cycle.
+                    line_data  <= pf_data;
+                    line_tag   <= pf_tag;
+                    line_valid <= 1'b1;
+                    pf_valid   <= 1'b0;
+                end else begin
+                    // Fetch the ALIGNED word containing this byte.
+                    ram_addr <= SDRAM_BASE + {1'b0, rom_a[21:2], 2'b00};
+                    ram_req  <= 1'b1;
+                    fetching <= 1'b1;
+                    state    <= S_FETCH;
+                end
+            end else if (line_hit && !pf_valid && !prefetching) begin
+                // CPU is being served out of line_data with cycles to
+                // spare -- spend the otherwise-idle bus on the NEXT line
+                // before it's actually needed. See the header comment by
+                // pf_data/pf_tag for what this deliberately does not
+                // handle (a demand miss arriving mid-prefetch).
+                ram_addr    <= SDRAM_BASE + {1'b0, (line_tag + 20'd1), 2'b00};
+                pf_tag      <= line_tag + 20'd1;
+                ram_req     <= 1'b1;
+                prefetching <= 1'b1;
+                state       <= S_PREFETCH;
             end
         end
 
@@ -401,6 +458,18 @@ always @(posedge clk or negedge rstn) begin
                 line_valid <= 1'b1;
                 fetching   <= 1'b0;
                 state     <= S_RUN;
+            end
+        end
+
+        S_PREFETCH: if (ram_busy) state <= S_PREFETCHED;
+
+        S_PREFETCHED: begin
+            ram_req <= 1'b0;
+            if (!ram_busy) begin
+                pf_data     <= ram_dout_w;
+                pf_valid    <= 1'b1;
+                prefetching <= 1'b0;
+                state       <= S_RUN;
             end
         end
 
