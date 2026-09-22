@@ -88,7 +88,7 @@ if {$triggered} {
 	puts $chan "idx\tsys_rst_n\tlatch2_addr\tlatch2_port\tsd_data_q\tg10_dq_l"
 	::jcapture::fifo_to_csv $chan
 	puts "Done -- round2_g10crosscheck.csv written."
-	puts "Next: offline, compute per-bit P(bit=1) across ALL rows for g10_dq_l[15:0]"
+	puts {Next: offline, compute per-bit P(bit=1) across ALL rows for g10_dq_l[15:0]}
 	puts "and compare bits 0/1/3/5/7/13 against the other 10 -- a strong bias on"
 	puts "exactly those 6, independent of sd_data_q, confirms real hardware behaviour."
 } else {

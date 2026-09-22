@@ -583,6 +583,7 @@ wire        bank2_sd_cke, bank2_sd_cs, bank2_sd_we, bank2_sd_ras, bank2_sd_cas;
 wire [31:0] b2_dbg_sd_data_q;
 wire [1:0]  b2_dbg_latch2_port;
 wire [18:0] b2_dbg_latch2_addr;
+wire [3:0]  b2_dbg_write_recent;
 
 // #112: pce_sdram_ctrl's own physical-pin outputs, rerouted to local nets
 // instead of the bare top-level ports so the final mux (after its
@@ -1256,9 +1257,10 @@ if (SDRAM_BANK2) begin : g_sdram_bank2
         // #130: real-hardware test of #121's IO_sdram_dq Setup-timing risk --
         // see the jcapture_probe instantiation below, which this build's
         // clk_ram-domain capture bus is built from.
-        .dbg_sd_data_q  (b2_dbg_sd_data_q),
-        .dbg_latch2_port(b2_dbg_latch2_port),
-        .dbg_latch2_addr(b2_dbg_latch2_addr)
+        .dbg_sd_data_q   (b2_dbg_sd_data_q),
+        .dbg_latch2_port (b2_dbg_latch2_port),
+        .dbg_latch2_addr (b2_dbg_latch2_addr),
+        .dbg_write_recent(b2_dbg_write_recent)
     );
 
 end else begin : g_no_sdram_bank2
@@ -2979,25 +2981,24 @@ wire [3:0]  jcap_user_ir;
 wire        jcap_user_q;
 wire        jcap_user_ir_update, jcap_user_update;
 
-// #130 round 2 (2026-09-22): a real-hardware finding on round 1's own bus
-// needs a second, INDEPENDENT signal to cross-check before it can be
-// attributed to #121 -- see docs/SDRAM_PORT.md's #130 round-1 entry. Round
-// 1 found bits 0/1/3/5/7/13 of sd_data_q stuck at 1, 100% of the time,
-// across the WHOLE capture window, cross-checked against roms/game.pce --
-// not marginal/intermittent, and not explained by the inactive `memory`
-// engine contending for the pad (traced its own sd_dq write-enable, dead
-// given ram_req/vram_write forced 0 at SDRAM_BANK2=1). g10_dq_l (~line
-// 3160) is a PRE-EXISTING, untouched-this-session tap of the SAME physical
-// IO_sdram_dq[15:0] pins, on clk_sys -- a genuinely independent register,
-// independent clock, independent code path. Added here purely for a raw
-// per-bit statistical check (does 1 come up disproportionately often on
-// those same 6 bits, no address correlation needed for that question) --
-// NOT address-correlated like sd_data_q is, so a clk_sys->clk_ram crossing
-// on this 16-bit field is accepted as a cheap, diagnostic-only CDC hazard --
-// individual torn samples don't matter for an aggregate per-bit statistic
-// across thousands of them.
-wire [69:0] jcapture_d = { g10_dq_l,            // [69:54] IO_sdram_dq[15:0],
-                                                 //         clk_sys, pre-existing
+// #130 round 2 (2026-09-22): tried adding g10_dq_l (~line 3160) as an
+// independent cross-check of round 1's own finding (bits 0/1/3/5/7/13 of
+// sd_data_q stuck at 1, 100% of the time -- docs/SDRAM_PORT.md's #130
+// round-1 entry). RESULT: g10_dq_l read a constant 0xFFFF on every single
+// one of ~30000 real samples -- not the 6-bit-specific pattern expected.
+// Root cause, found reading the RTL (not guessed): g10_dq_l only updates
+// inside `if ((loader.state == 3'd2) && (ram_addr == 23'h000138))` -- a
+// narrow #75-era condition tied to the INACTIVE `memory` engine's OWN
+// loader state machine, which never reaches that state at SDRAM_BANK2=1
+// (ram_req forced 0). g10_dq_l is not a free-running pad monitor; round 2's
+// result is uninformative, not a contradiction of round 1.
+//
+// #130 round 3 (2026-09-22): replaces g10_dq_l with dbg_write_recent (see
+// rtl/pce_sdram_bank2.v's own #130 round-3 comment) -- a 4-cycle history of
+// whether a WRITE was issued at the CAS stage, testing the read-after-write
+// bus-turnaround hypothesis directly instead of trying to reconfirm round 1
+// with a tap that turned out to be dead.
+wire [57:0] jcapture_d = { b2_dbg_write_recent, // [57:54] write-recent history
                             b2_dbg_sd_data_q,    // [53:22] sd_data_q, 32 bits
                             b2_dbg_latch2_port,  // [21:20] which client
                             b2_dbg_latch2_addr,  // [19:1]  row+col address
@@ -3006,7 +3007,7 @@ wire [69:0] jcapture_d = { g10_dq_l,            // [69:54] IO_sdram_dq[15:0],
 generate
 if (JCAPTURE) begin : g_jcapture
     jcapture #(
-        .capturewidth(70),
+        .capturewidth(58),
         .capturedepth(10),
         // triggerwidth left at its default (== capturewidth) deliberately:
         // #129's earlier bus narrowed this to 3 and hit an unexplained

@@ -183,7 +183,17 @@ module pce_sdram_bank2 #(
     // known-good expected value (e.g. the ROM file's own bytes) offline.
     output wire [31:0] dbg_sd_data_q,
     output wire [1:0]  dbg_latch2_port,
-    output wire [18:0] dbg_latch2_addr
+    output wire [18:0] dbg_latch2_addr,
+
+    // ---- #130 round 3 -- tests the read-after-write bus-turnaround
+    // hypothesis directly: was a WRITE issued at the CAS stage (cas_wr,
+    // an existing signal -- see its own decl) within the last 4 clk_ram
+    // cycles? A short shift-register history, visible at the SAME cycle
+    // latch2_addr/latch2_port/sd_data_q are. Round 2's g10_dq_l cross-check
+    // turned out to be dead in this build (gated on the INACTIVE engine's
+    // own loader state, which never fires at SDRAM_BANK2=1) -- this
+    // replaces it rather than repeating it.
+    output wire [3:0]  dbg_write_recent
 );
 
 localparam RAS_WIDTH = 11;
@@ -385,6 +395,11 @@ reg [3:0]            cas_dqm;
 reg [1:0] mask2_port;
 reg       mask_wr;
 
+// #130 round 3 debug tap: a short shift-register history of mask_wr,
+// purely additive, no fan-out into any functional signal. See the
+// dbg_write_recent port comment above.
+reg [3:0] write_recent_sr;
+
 reg [1:0] latch1_port, latch2_port;
 
 // ---------------------------------------------------------------------
@@ -552,6 +567,7 @@ always @(posedge clk, negedge reset_n) begin
             mask2_port <= mask_wr ? PORT_NONE : cas2_port;
             mask_wr    <= cas_wr;
             mask_addr  <= cas2_addr;  // #130 debug tap, see reg decl
+            write_recent_sr <= {write_recent_sr[2:0], cas_wr};  // #130 round 3 debug tap
 
             latch1_port <= mask2_port;
             latch1_addr <= mask_addr;  // #130 debug tap, see reg decl
@@ -633,6 +649,7 @@ assign dbg_bank_rfsh1 = bank_rfsh1;
 assign dbg_sd_data_q   = sd_data_q;
 assign dbg_latch2_port = latch2_port;
 assign dbg_latch2_addr = latch2_addr;
+assign dbg_write_recent = write_recent_sr;
 
 endmodule
 
