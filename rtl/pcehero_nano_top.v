@@ -107,22 +107,26 @@ module pcehero_nano_top (
 
     // S1 user button (Tang Nano 20K pin 88), active low. Originally the
     // only manual reset this board has -- see "S1 -- the manual CPU reset"
-    // below -- but `s1_core_rst` was dropped from `reset_n` entirely by the
-    // #75 fix (same section) and nothing else in the live design consumes
-    // it, so `s1_db` (the already-debounced level) is free. #32, at
-    // Dennis's own direction: reused as the joypad's "Run" input -- see
-    // `s1_pressed` below. The #75 signal-integrity finding was specific to
-    // the boot-time ROM-copy window (switching noise racing the debounce
-    // right at cold boot); Run is only ever read well after boot, during
-    // normal play, so that finding doesn't carry over to this new use.
+    // below -- and `s1_core_rst` was dropped from `reset_n` entirely by the
+    // #75 fix (same section), so `s1_db` looked free. #32 tried reusing it
+    // as the joypad's Run input at Dennis's direction (2026-09-22) and
+    // reverted the SAME session: the game hung every boot within ~2-3s,
+    // before any button press -- the exact shape #75's own real-hardware
+    // finding on THIS pin predicts (glitches low during the boot ROM-copy
+    // window, the debounce latches that as held and never recovers), just
+    // now visible as Run appearing permanently pressed instead of a false
+    // reset. **Do not wire S1 into anything read during/near boot without a
+    // debounce that's actually proven resistant to that window** -- the
+    // plain majority-filter idea #75 floated (never implemented) is the
+    // starting point if this pin is needed again.
     input  wire       s1,
 
     // S2 user button (Tang Nano 20K pin 87), active low. Free until #32:
-    // wired to the joypad's "I" input as the cheapest real-hardware trial
-    // of rtl/joypad.v's protocol decode, ahead of and independent from the
-    // USB-HID-via-BL616-companion input source #32's own fork actually
-    // wants (that route's own companion-firmware/pin questions are still
-    // open -- see docs/PLAN.md #32).
+    // now the joypad's "Run" input (moved here from S1, see above) -- no
+    // comparable signal-integrity history on this pin. USB-HID-via-BL616 is
+    // still the real long-term pad input source, a separate, still-open
+    // design call (see docs/PLAN.md #32); this is a real-hardware trial of
+    // the protocol decode only.
     input  wire       s2,
 
     // On-board WS2812 RGB LED data pin. Unused by this core. Driven to a
@@ -644,11 +648,21 @@ wire        ctrl_mem_ready;
 // #32: the PC Engine joypad protocol (rtl/joypad.v, diffed against two
 // working originals -- see its own header). o_joy_out is `pce`'s own
 // JOY_OUT[1:0] below; only bit 0 (SEL) is consumed, same as both references.
-// pad_i is s2_pressed, pad_run is s1_pressed (Dennis's own call, 2026-09-22:
-// the game gates past its title screen on Run, so testing "I" needed Run
-// wired to something too -- S1 was the only other free button. See the S1
-// port comment above for why reusing it here is safe). The USB-HID pad
-// itself is a separate, still-open input-source question either way.
+// pad_run is s2_pressed, NOT s1_pressed -- reverted 2026-09-22 after Dennis's
+// S1-as-Run build hung every boot within ~2-3s, before any button press. Real
+// cause, not a new guess: S1's own already-proven signal-integrity defect
+// (the "S1 -- the manual CPU reset" section above, #75's real-hardware
+// finding -- the pin glitches low during the boot ROM-copy window and the
+// debounce LATCHES that as held, never recovering because the noise recurs
+// every boot). With Run wired there, the game would see Run as stuck pressed
+// from power-on, well before Dennis could touch anything -- consistent with
+// what he saw, and with build 1 (Run tied 0, no glitch to latch) correctly
+// just sitting at the title screen instead of hanging. S1 stays out of the
+// pad entirely now. pad_i is left tied off this round rather than risk a
+// second flaky input on the only other free pin -- proving Run alone starts
+// the game is the one question this round. s1_pressed (still computed above)
+// is unused again; kept, not deleted, in case a debounce fix for S1 specifically
+// is worth revisiting later.
 wire [3:0] joypad_joy_in;
 joypad joypad_inst (
     .joy_out_sel (o_joy_out[0]),
@@ -656,10 +670,10 @@ joypad joypad_inst (
     .pad_down    (1'b0),
     .pad_left    (1'b0),
     .pad_right   (1'b0),
-    .pad_i       (s2_pressed),
+    .pad_i       (1'b0),
     .pad_ii      (1'b0),
     .pad_select  (1'b0),
-    .pad_run     (s1_pressed),
+    .pad_run     (s2_pressed),
     .joy_in      (joypad_joy_in)
 );
 
