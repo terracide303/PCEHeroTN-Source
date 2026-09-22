@@ -121,13 +121,34 @@ module pcehero_nano_top (
     // starting point if this pin is needed again.
     input  wire       s1,
 
-    // S2 user button (Tang Nano 20K pin 87), active low. Free until #32:
-    // now the joypad's "Run" input (moved here from S1, see above) -- no
-    // comparable signal-integrity history on this pin. USB-HID-via-BL616 is
-    // still the real long-term pad input source, a separate, still-open
-    // design call (see docs/PLAN.md #32); this is a real-hardware trial of
-    // the protocol decode only.
+    // S2 user button (Tang Nano 20K pin 87), active low. #32: the joypad's
+    // "Run" input (moved here from S1 after a real hang, see above) --
+    // stays wired even now the real companion pad (below) is arriving,
+    // since #32's own companion note flags Select/Run's real bit position
+    // in the companion's "extra buttons" byte as still genuinely unknown
+    // (checked against the actual upstream FPGA-Companion protocol doc,
+    // not guessed -- docs/PLAN.md #32) -- S2 keeps the game startable
+    // without depending on that unresolved byte.
     input  wire       s2,
+
+    // #32: companion SPI interface to the Tang Nano 20K's on-board BL616 OR
+    // an external MiSTeryShield20k's own RP2040 (Dennis's call, 2026-09-22:
+    // RP2040 first, on-board BL616 later -- both use the SAME
+    // FPGA-Companion protocol/pins, so this wiring doesn't change either
+    // way, only which physical MCU answers it). Pins cross-checked against
+    // MSXnano-MiSTle/fpga/tang9k.cst and CoreSwitch's own coreswitch.cst --
+    // both already proven on this exact GW2AR-18C package/chip, not new
+    // pin assignments. spi_dir intentionally left unconnected at the
+    // instantiation below, matching MSXHeroTN's own proven-working
+    // configuration (its own comment: "pin 75 reassigned to DB9 fire-2" on
+    // that board -- we have no such shield conflict, but there's no
+    // working example of spi_dir actually wired to anything either, so
+    // this doesn't invent a new configuration).
+    input  wire       spi_sclk,
+    input  wire       spi_csn,
+    input  wire       spi_dat,
+    output wire       spi_irqn,
+    inout  wire [4:0] m0s,
 
     // On-board WS2812 RGB LED data pin. Unused by this core. Driven to a
     // DEFINED low rather than left floating: a floating WS2812 line couples
@@ -648,33 +669,104 @@ wire        ctrl_mem_ready;
 // #32: the PC Engine joypad protocol (rtl/joypad.v, diffed against two
 // working originals -- see its own header). o_joy_out is `pce`'s own
 // JOY_OUT[1:0] below; only bit 0 (SEL) is consumed, same as both references.
-// pad_run is s2_pressed, NOT s1_pressed -- reverted 2026-09-22 after Dennis's
-// S1-as-Run build hung every boot within ~2-3s, before any button press. Real
-// cause, not a new guess: S1's own already-proven signal-integrity defect
-// (the "S1 -- the manual CPU reset" section above, #75's real-hardware
-// finding -- the pin glitches low during the boot ROM-copy window and the
-// debounce LATCHES that as held, never recovering because the noise recurs
-// every boot). With Run wired there, the game would see Run as stuck pressed
-// from power-on, well before Dennis could touch anything -- consistent with
-// what he saw, and with build 1 (Run tied 0, no glitch to latch) correctly
-// just sitting at the title screen instead of hanging. S1 stays out of the
-// pad entirely now. pad_i is left tied off this round rather than risk a
-// second flaky input on the only other free pin -- proving Run alone starts
-// the game is the one question this round. s1_pressed (still computed above)
-// is unused again; kept, not deleted, in case a debounce fix for S1 specifically
-// is worth revisiting later.
+// pad_run is s2_pressed (see the S2 port comment above for why S1 is
+// permanently out of this). D-pad/I/II now come from the real companion pad
+// (FPGA-Companion, vendored unmodified in source/fpga_companion/ from
+// MSXnano-MiSTle/CoreSwitch's own already-working copy -- not written from
+// scratch). Its `joystick0[7:0]` byte's low 6 bits are a settled, multiply-
+// confirmed convention (MSXHeroTN's own real, working top.v: bit0=Right,
+// 1=Left, 2=Down, 3=Up, 4=Fire1, 5=Fire2) -- ported directly, not guessed.
+// pad_select stays tied off: the companion's SEPARATE "8 extra digital
+// gamepad buttons" byte (`joystick0_console`) is exactly where Select/Start
+// would live on a real console pad, but its bit order is UNDOCUMENTED
+// everywhere checked -- this project's own vendored copies (never wired to
+// a real button anywhere in the Hero/MiSTle family) and the actual upstream
+// MiSTle-Dev/FPGA-Companion SPI.md doc itself, which names the byte but
+// doesn't specify its bit layout. Following tonight's own rule (real
+// examples over invented ones): not guessing it. The honest next rung is an
+// empirical one -- capture `joystick0_console` live (jcapture2, no TV
+// needed) while a real pad's Select/Start is held, once the companion link
+// is confirmed up.
 wire [3:0] joypad_joy_in;
 joypad joypad_inst (
     .joy_out_sel (o_joy_out[0]),
-    .pad_up      (1'b0),
-    .pad_down    (1'b0),
-    .pad_left    (1'b0),
-    .pad_right   (1'b0),
-    .pad_i       (1'b0),
-    .pad_ii      (1'b0),
+    .pad_up      (joystick0[3]),
+    .pad_down    (joystick0[2]),
+    .pad_left    (joystick0[1]),
+    .pad_right   (joystick0[0]),
+    .pad_i       (joystick0[4]),
+    .pad_ii      (joystick0[5]),
     .pad_select  (1'b0),
     .pad_run     (s2_pressed),
     .joy_in      (joypad_joy_in)
+);
+
+// #32: the companion link itself -- USB HID -> joystick0/keyboard, over SPI
+// to whichever MCU answers (on-board BL616 or an external MiSTeryShield20k
+// RP2040, Dennis's call, see the port comment above; identical wiring
+// either way). `clk` just needs to be fast enough to oversample the SPI
+// clock from the MCU side -- MSXHeroTN uses its own ~27 MHz system clock
+// for this same port, so `clk_sys` (this design's own system clock) is the
+// direct equivalent, not a new choice. `reset` uses `~pll_locked`, same
+// reasoning as MSXHeroTN's own comment on this exact port: the companion
+// link and its config should survive a core reset, not be torn down by one.
+wire [127:0] companion_keyboard;
+wire [7:0]   joystick0;
+wire [7:0]   joystick0_console;
+wire [7:0]   joystick1;
+wire         companion_osd_strobe, companion_osd_start;
+wire [7:0]   companion_osd_data;
+wire [1:0]   companion_system_reset;
+wire         companion_system_turbo, companion_system_turbo_boot;
+wire         companion_system_scanlines, companion_system_wide_screen;
+wire         companion_system_stereo, companion_system_second_scc;
+wire [2:0]   companion_system_volume;
+wire         companion_system_pal;
+wire [1:0]   companion_system_keyboard;
+wire         companion_system_db9_port;
+wire [1:0]   companion_system_autofire;
+wire         companion_system_save;
+
+fpga_companion fpga_companion_inst (
+    .clk   (clk_sys),
+    .reset (~pll_locked),
+
+    .m0s      (m0s),
+    .spi_sclk (spi_sclk),
+    .spi_csn  (spi_csn),
+    .spi_dir  (),            // unconnected -- see the port comment above
+    .spi_dat  (spi_dat),
+    .spi_irqn (spi_irqn),
+
+    .keyboard          (companion_keyboard),   // #32: not consumed yet -- no
+                                                // keyboard-driven feature in
+                                                // this build
+    .joystick0         (joystick0),
+    .joystick0_console (joystick0_console),    // #32: captured, not decoded --
+                                                // see the joypad_inst comment
+    .joystick1         (joystick1),            // #32: not consumed yet --
+                                                // single-pad only this round
+    .ws2812_color      (),                     // this build's WS2812 stays a
+                                                // defined low, see `ws2812` below
+
+    .osd_strobe (companion_osd_strobe),
+    .osd_start  (companion_osd_start),
+    .osd_data   (companion_osd_data),          // #32: not consumed yet -- OSD
+                                                // compositing is #30/#31's job
+
+    .system_reset       (companion_system_reset),
+    .system_turbo       (companion_system_turbo),
+    .system_turbo_boot  (companion_system_turbo_boot),
+    .system_scanlines   (companion_system_scanlines),
+    .system_wide_screen (companion_system_wide_screen),
+    .system_stereo      (companion_system_stereo),
+    .system_second_scc  (companion_system_second_scc),
+    .system_volume      (companion_system_volume),
+    .system_pal         (companion_system_pal),
+    .system_keyboard    (companion_system_keyboard),
+    .system_db9_port    (companion_system_db9_port),
+    .system_autofire    (companion_system_autofire),
+    .system_save        (companion_system_save)
 );
 
 // #103: USE_INTERNAL_RAM follows the WRAM_SDRAM / WRAM_BRAM knobs -- either

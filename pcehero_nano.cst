@@ -53,13 +53,44 @@ IO_LOC  "s1" 88;
 IO_PORT "s1" IO_TYPE=LVCMOS33 PULL_MODE=UP;
 
 // S2 user button -- pin 87, same electrical shape as S1 (active low,
-// internal pull-up). #32: claimed for the joypad's "I" input -- the cheapest
-// real-hardware trial of rtl/joypad.v's protocol decode, not a reset. A
-// previous comment here reserved this pin "for a future full-reload reset";
-// no reset has ever used it, and #32 needs a free real button sooner than
-// that would.
+// internal pull-up). #32: the joypad's "Run" input (moved here from S1
+// after a real hang -- see rtl/pcehero_nano_top.v's own S1/S2 port
+// comments). A previous comment here reserved this pin "for a future
+// full-reload reset"; no reset has ever used it.
 IO_LOC  "s2" 87;
 IO_PORT "s2" IO_TYPE=LVCMOS33 PULL_MODE=UP;
+
+// #32: companion SPI to the on-board BL616 or an external MiSTeryShield20k
+// RP2040 (Dennis's call, 2026-09-22: RP2040 first). Pins cross-checked
+// against MSXnano-MiSTle/fpga/tang9k.cst on the SAME GW2AR-18C
+// package/chip -- already proven there (spi_sclk=13 verified free in that
+// board's own base cst too), not new assignments. spi_dir has no IO_LOC
+// here either, matching that same working reference (there it's pin 75,
+// reassigned there to a DB9 line their shield needs; we have no such
+// conflict, but there's no working example of spi_dir wired to anything,
+// so leaving it unconnected doesn't invent a new configuration).
+IO_LOC  "spi_sclk" 13;
+IO_PORT "spi_sclk" PULL_MODE=UP IO_TYPE=LVCMOS33;
+IO_LOC  "spi_csn" 86;
+IO_PORT "spi_csn" PULL_MODE=UP IO_TYPE=LVCMOS33;
+IO_LOC  "spi_dat" 76;
+IO_PORT "spi_dat" PULL_MODE=UP IO_TYPE=LVCMOS33;
+IO_LOC  "spi_irqn" 48;
+IO_PORT "spi_irqn" PULL_MODE=NONE DRIVE=8 IO_TYPE=LVCMOS33;
+
+// M0S Dock (external companion alternative to the on-board MCU; m0s[2]
+// pulled up so the on-board MCU is used unless an M0S dock actively pulls
+// it low) -- same pins/pull convention as the working reference above.
+IO_LOC  "m0s[0]" 42;
+IO_PORT "m0s[0]" PULL_MODE=UP IO_TYPE=LVCMOS33;
+IO_LOC  "m0s[1]" 41;
+IO_PORT "m0s[1]" PULL_MODE=UP IO_TYPE=LVCMOS33;
+IO_LOC  "m0s[2]" 56;
+IO_PORT "m0s[2]" PULL_MODE=UP IO_TYPE=LVCMOS33;
+IO_LOC  "m0s[3]" 54;
+IO_PORT "m0s[3]" PULL_MODE=UP IO_TYPE=LVCMOS33;
+IO_LOC  "m0s[4]" 51;
+IO_PORT "m0s[4]" PULL_MODE=UP IO_TYPE=LVCMOS33;
 
 // Boot flash, where the HuCard lives. -use_mspi_as_gpio 1 in the build script
 // is what makes these reachable. Pins from CoreSwitch's coreswitch.cst.

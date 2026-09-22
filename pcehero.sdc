@@ -138,3 +138,33 @@ set_input_delay -clock clk_ram_sdram -min 2.5 [get_ports {IO_sdram_dq[*]}]
 # (TA2003) the moment packet_picker doesn't exist in the netlist at all
 # (DI_ENABLE=0), which the async group alone does not.
 create_clock -name clk_audio -period 20833.333 [get_nets {clk_audio}]
+
+# #32: fpga_companion_inst/mcu (source/fpga_companion/mcu_spi_new.v, vendored
+# unmodified) crosses into/out of the external SPI companion's own clock
+# domain, which isn't a declared system clock here any more than it is on
+# MSXHeroTN -- same WARN TA1132 shape as clk_audio above ("determined to be
+# a clock but was not created"), and the SAME fix this project already
+# proved for that case applies: exclude the specific CDC paths rather than
+# let STA auto-infer a bogus fast default and throw spurious violations on a
+# crossing the RTL's own handshake already makes safe. Not invented here --
+# ported directly from MSXnano-MiSTle/fpga/Z80_goauld.sdc's own working
+# treatment of this exact vendored module (same instance names,
+# `fpga_companion_inst`/`mcu`, since this file's own integration used the
+# same names). Confirmed real and needed: build_nano.tcl showed a genuine
+# -2.211 ns "error"-class violation on fpga_companion_inst/mcu/spi_io_dout's
+# own CLEAR net before this was added.
+set_false_path -from [get_pins {fpga_companion_inst/mcu/spi_data_in?*?/?*}] -to [get_pins {fpga_companion_inst/mcu/spi_target?*?/?*}]
+set_false_path -from [get_pins {fpga_companion_inst/mcu/spi_data_in?*?/?*}] -to [get_pins {fpga_companion_inst/mcu/spi_in_data?*?/?*}]
+set_false_path -from [get_pins {fpga_companion_inst/mcu/spi_data_in_ready?*?/?*}] -to [get_pins {fpga_companion_inst/mcu/spi_data_in_readyD?*?/?*}]
+set_false_path -from [get_clocks {clk_sys}] -to [get_pins {fpga_companion_inst/mcu/spi_data_in?*?/?*}]
+set_false_path -from [get_pins {fpga_companion_inst/spi_ext?*?/?*}] -to [get_pins {fpga_companion_inst/mcu/spi_data_in?*?/?*}]
+set_false_path -from [get_pins {fpga_companion_inst/spi_ext?*?/?*}] -to [get_pins {fpga_companion_inst/mcu/spi_sr_in?*?/?*}]
+set_false_path -from [get_clocks {clk_sys}] -to [get_pins {fpga_companion_inst/mcu/spi_io_dout?*?/?*}]
+# Not in MSXHeroTN's own list (their placement evidently didn't surface it
+# separately) but the identical mechanism: mcu_spi_new.v's `spi_io_ss` is
+# `spi_ext ? m0s[2] : spi_csn` (fpga_companion.v), a mux selected by the
+# same quasi-static spi_ext register -- and spi_io_ss is spi_cnt's own
+# ASYNC clear. Confirmed real and needed: build_nano.tcl showed genuine
+# Recovery/Removal "error"-class violations (worst -0.845 ns) from
+# spi_ext_s0/Q into spi_cnt_[0-2]_s1/CLEAR before this line was added.
+set_false_path -from [get_pins {fpga_companion_inst/spi_ext?*?/?*}] -to [get_pins {fpga_companion_inst/mcu/spi_cnt?*?/?*}]

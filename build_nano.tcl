@@ -65,6 +65,10 @@ set_device GW2AR-LV18QN88C8/I7 -device_version C
 # --- ours -------------------------------------------------------------------
 add_file rtl/pcehero_nano_top.v
 add_file rtl/joypad.v      ;# #32: joypad I/O-port protocol decode
+add_file source/fpga_companion/fpga_companion.v  ;# #32: vendored unmodified from
+add_file source/fpga_companion/hid.v              ;# MSXnano-MiSTle/CoreSwitch's own
+add_file source/fpga_companion/mcu_spi_new.v       ;# already-working copy (Apache-2.0,
+add_file source/fpga_companion/sys_ctrl.v          ;# MiSTle-Dev/FPGA-Companion upstream)
 add_file rtl/pce_reset_seq.v   ;# #112: core-release sequencing, pulled out for reuse/test
 add_file rtl/rom_loader.v
 add_file rtl/wram_sdram.v   ;# 103: CPU work RAM -> SDRAM client (inert at WRAM_SDRAM=0)
