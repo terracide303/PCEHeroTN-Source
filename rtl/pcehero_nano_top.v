@@ -1213,7 +1213,9 @@ if (SDRAM_BANK2) begin : g_sdram_bank2
     );
 
     pce_sdram_bank2 #(
-        .RAM_CLOCK_SPEED(86_400_000)   // #130 (2026-09-22): back to the 86.4 MHz golden rate --
+        .RAM_CLOCK_SPEED(129_600_000)  // #121: matches the 129.6 MHz clk_ram above -- refresh
+                                        // cadence must track the real rate. Was: #130
+                                        // (2026-09-22): back to the 86.4 MHz golden rate --
                                         // #14's 129.6 MHz raise reverted in the same commit
                                         // (rtl/clocks_slow.v), see that file's own #130 header.
                                         // Refresh cadence is real-time-derived

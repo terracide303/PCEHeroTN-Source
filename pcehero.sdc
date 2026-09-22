@@ -29,14 +29,16 @@ create_clock -name ex_clk_27m -period 37.037 -waveform {0 18.518} [get_ports {ex
 # physical line as its own statement and choked on the trailing '\' as a
 # syntax error (found 2026-08-24, Windows side, while rebuilding after this
 # file was first added).
-create_generated_clock -name clk_ram -source [get_ports {ex_clk_27m}] -master_clock ex_clk_27m -multiply_by 16 -divide_by 5 [get_pins {clocks_inst/rpll_inst/CLKOUT}]
+create_generated_clock -name clk_ram -source [get_ports {ex_clk_27m}] -master_clock ex_clk_27m -multiply_by 24 -divide_by 5 [get_pins {clocks_inst/rpll_inst/CLKOUT}]
+# #121: 129.6 MHz, 24/5.
 
 # #130: 86.4 / 2 = 43.2 MHz -- the PC Engine core, UNCHANGED (was 129.6/3 at
 # #14, same 43.2 result). Back on a CLKDIV off clk_ram (clkdiv_inst restored
 # in rtl/clocks_slow.v -- CLKOUTD3's fixed /3 can't give this 2:1 ratio), so
 # these two are still phase-locked and this crossing is still a real path,
 # not CDC.
-create_generated_clock -name clk_sys -source [get_pins {clocks_inst/rpll_inst/CLKOUT}] -master_clock clk_ram -divide_by 2 [get_pins {clocks_inst/clkdiv_inst/CLKOUT}]
+create_generated_clock -name clk_sys -source [get_pins {clocks_inst/rpll_inst/CLKOUT}] -master_clock clk_ram -divide_by 3 [get_pins {clocks_inst/rpll_inst/CLKOUTD3}]
+# #121: clk_sys off CLKOUTD3 (fixed /3).
 
 # #106 (DUAL-CLOCK): the DVI pixel/serialiser clocks. #117 (2026-09-14) tried
 # moving rpll_hdmi off clk_sys onto the raw crystal directly, to stop a
@@ -53,7 +55,8 @@ create_generated_clock -name clk_sys -source [get_pins {clocks_inst/rpll_inst/CL
 # off the clk_sys timing budget, not clk_sys itself -- v1 ran clk_pixel =
 # clk_sys and the encoder on clk_sys blew the CPU->VDC-CE cone (build
 # 2f330c6); that lesson is unaffected by this change.
-create_generated_clock -name clk_pixel_x5 -source [get_pins {clocks_inst/clkdiv_inst/CLKOUT}] -master_clock clk_sys -multiply_by 10 -divide_by 3 [get_pins {clocks_inst/rpll_hdmi/CLKOUT}]
+create_generated_clock -name clk_pixel_x5 -source [get_pins {clocks_inst/rpll_inst/CLKOUTD3}] -master_clock clk_sys -multiply_by 10 -divide_by 3 [get_pins {clocks_inst/rpll_hdmi/CLKOUT}]
+# #121: source pin follows clk_sys's move off clkdiv_inst.
 create_generated_clock -name clk_pixel -source [get_pins {clocks_inst/rpll_hdmi/CLKOUT}] -master_clock clk_pixel_x5 -divide_by 5 [get_pins {clocks_inst/clkdiv_pixel/CLKOUT}]
 
 # The clk_sys <-> clk_pixel crossing in pce_scandoubler is a real CDC and is
@@ -114,7 +117,8 @@ set_clock_groups -asynchronous -group [get_clocks {clk_sys clk_ram clk_ram_sdram
 # -- not proposing this is the fix, only that it is the more faithful model
 # the manual actually documents. @build: report_timing-only re-check owed,
 # no flash -- docs/SDRAM_PORT.md LIVE TASK.
-create_generated_clock -name clk_ram_sdram -source [get_pins {clocks_inst/rpll_inst/CLKOUT}] -master_clock clk_ram -phase 270 [get_pins {clocks_inst/rpll_inst/CLKOUTP}]
+create_generated_clock -name clk_ram_sdram -source [get_pins {clocks_inst/rpll_inst/CLKOUT}] -master_clock clk_ram -phase 0 [get_pins {clocks_inst/rpll_inst/CLKOUTP}]
+# #121: 0 deg, matching PSDA_SEL="0000". Hardware trial, real flash candidate.
 set_input_delay -clock clk_ram_sdram -max 5.4 [get_ports {IO_sdram_dq[*]}]
 set_input_delay -clock clk_ram_sdram -min 2.5 [get_ports {IO_sdram_dq[*]}]
 
