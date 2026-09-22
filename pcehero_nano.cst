@@ -48,10 +48,18 @@ IO_PORT "ws2812" IO_TYPE=LVCMOS33 DRIVE=4 PULL_MODE=DOWN;
 // Cross-checked against MSXnano-MiSTle/fpga/tang9k.cst on the same GW2AR-18C
 // board (s1 = 88, s2 = 87). Used for the round-8 GAO capture: the board has no
 // reset line and a power-cycle drops the analyzer's JTAG link, so S1 restarts
-// the CPU with the cable connected. S2 (pin 87) is left free for a future
-// full-reload reset.
+// the CPU with the cable connected.
 IO_LOC  "s1" 88;
 IO_PORT "s1" IO_TYPE=LVCMOS33 PULL_MODE=UP;
+
+// S2 user button -- pin 87, same electrical shape as S1 (active low,
+// internal pull-up). #32: claimed for the joypad's "I" input -- the cheapest
+// real-hardware trial of rtl/joypad.v's protocol decode, not a reset. A
+// previous comment here reserved this pin "for a future full-reload reset";
+// no reset has ever used it, and #32 needs a free real button sooner than
+// that would.
+IO_LOC  "s2" 87;
+IO_PORT "s2" IO_TYPE=LVCMOS33 PULL_MODE=UP;
 
 // Boot flash, where the HuCard lives. -use_mspi_as_gpio 1 in the build script
 // is what makes these reachable. Pins from CoreSwitch's coreswitch.cst.

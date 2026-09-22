@@ -109,6 +109,16 @@ module pcehero_nano_top (
     // reset this board has -- see "S1 -- the manual CPU reset" below.
     input  wire       s1,
 
+    // S2 user button (Tang Nano 20K pin 87), active low. Free until #32:
+    // wired to the joypad's "I" input as the cheapest real-hardware trial
+    // of rtl/joypad.v's protocol decode, ahead of and independent from the
+    // USB-HID-via-BL616-companion input source #32's own fork actually
+    // wants (that route's own companion-firmware/pin questions are still
+    // open -- see docs/PLAN.md #32). s1 is NOT reused for this: it already
+    // has a documented real signal-integrity problem (see "S1 -- the manual
+    // CPU reset" below) and a different job.
+    input  wire       s2,
+
     // On-board WS2812 RGB LED data pin. Unused by this core. Driven to a
     // DEFINED low rather than left floating: a floating WS2812 line couples
     // switching noise / ground bounce into a compact PCB and can knock a PLL
@@ -351,6 +361,24 @@ wire s1_core_rst = ~s1_db;                // pressed (low) => hold the core in r
 // pce_reset_seq's own output (#112), declared above.
 wire core_reset = ~reset_n;
 wire cold_reset = ~reset_n;
+
+// ---------------------------------------------------------------------------
+// S2 -- #32's real-hardware joypad trial input, "I". Same sync+debounce
+// shape as s1 above (2^16 clk_sys ~1.4 ms), a proven pattern on this exact
+// pin family; s2_pressed is active-HIGH (1 = pressed), matching
+// rtl/joypad.v's pad_* convention.
+reg  [2:0] s2_sync = 3'b111;
+always @(posedge clk_sys) s2_sync <= {s2_sync[1:0], s2};
+reg         s2_db  = 1'b1;                // debounced level, 1 = released
+reg  [15:0] s2_cnt = 16'd0;
+always @(posedge clk_sys) begin
+    if (s2_sync[2] == s2_db) s2_cnt <= 16'd0;
+    else begin
+        s2_cnt <= s2_cnt + 1'b1;
+        if (&s2_cnt) s2_db <= s2_sync[2];
+    end
+end
+wire s2_pressed = ~s2_db;
 
 // ---------------------------------------------------------------------------
 wire o_rom_rd;
@@ -605,6 +633,25 @@ wire [1:0]  ctrl_O_sdram_ba;
 wire [3:0]  ctrl_O_sdram_dqm;
 wire        ctrl_mem_ready;
 
+// #32: the PC Engine joypad protocol (rtl/joypad.v, diffed against two
+// working originals -- see its own header). o_joy_out is `pce`'s own
+// JOY_OUT[1:0] below; only bit 0 (SEL) is consumed, same as both references.
+// pad_i is s2_pressed for now -- the USB-HID pad is a separate, still-open
+// input-source question (see the S2 port comment above).
+wire [3:0] joypad_joy_in;
+joypad joypad_inst (
+    .joy_out_sel (o_joy_out[0]),
+    .pad_up      (1'b0),
+    .pad_down    (1'b0),
+    .pad_left    (1'b0),
+    .pad_right   (1'b0),
+    .pad_i       (s2_pressed),
+    .pad_ii      (1'b0),
+    .pad_select  (1'b0),
+    .pad_run     (1'b0),
+    .joy_in      (joypad_joy_in)
+);
+
 // #103: USE_INTERNAL_RAM follows the WRAM_SDRAM / WRAM_BRAM knobs -- either
 // external client needs pce_top's own four work-RAM blocks freed. 1 = the
 // four on-chip work-RAM blocks; 0 = freed, work RAM served externally.
@@ -655,7 +702,7 @@ pce_top #(.USE_INTERNAL_RAM((WRAM_SDRAM || WRAM_BRAM) ? 0 : 1)) pce (
     .SP64             (1'd0),
     .SGX              (1'd0),
     .JOY_OUT          (o_joy_out),
-    .JOY_IN           (4'b1111),
+    .JOY_IN           (joypad_joy_in),
     .CD_EN            (1'd0),
     .EXT_RAM_A        (o_ext_ram_a),
     .EXT_RAM_DO       (o_ext_ram_do),
