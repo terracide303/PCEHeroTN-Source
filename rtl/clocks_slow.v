@@ -230,11 +230,9 @@ assign locked = core_locked & hdmi_locked;
 rPLL rpll_inst (
     .CLKOUT   (clk_ram),
     .LOCK     (core_locked),
-    .CLKOUTP  (clk_ram_sdram),   // #121: 0 deg (unshifted) -- see PSDA_SEL below. Sim-clean sweep
-                                 // finding, real hardware trial pending. Not proven safe yet.
+    .CLKOUTP  (clk_ram_sdram),   // 270 deg shifted -- goes to the CHIP, not the logic
     .CLKOUTD  (),
-    .CLKOUTD3 (clk_sys),        // #121: clkdiv_inst can't do /3, so clk_sys comes off here
-                                 // whenever clk_ram is 3:1 -- same recipe #14 used.
+    .CLKOUTD3 (),                // #130: unused again -- clk_sys back on clkdiv_inst below
     .RESET    (gnd),
     .RESET_P  (gnd),
     .CLKIN    (clkin_27m),
@@ -253,12 +251,13 @@ defparam rpll_inst.IDIV_SEL = 4;            // #14: /5, unchanged -- PFD = 27/5 
                                             // same PFD this project has always used here,
                                             // still >= Gowin's 3 MHz floor.
 defparam rpll_inst.DYN_FBDIV_SEL = "false";
-defparam rpll_inst.FBDIV_SEL = 23;          // #121: x24 -> 27*24/5 = 129.6 MHz, #14's own value.
+defparam rpll_inst.FBDIV_SEL = 15;          // #130: x16 (was x24 at #14) -> 27 * 16/5 = 86.4 MHz.
+                                            // clkdiv_inst (below) gives clk_sys = 86.4/2 =
+                                            // 43.2 MHz, unchanged.
 defparam rpll_inst.DYN_ODIV_SEL = "false";
-defparam rpll_inst.ODIV_SEL = 4;            // #121: VCO = 129.6*4 = 518.4 MHz, #14's own value.
-defparam rpll_inst.PSDA_SEL = "0000";   // #121: 0 deg, unshifted -- sweep result -1.182ns worst
-                                        // DQ Setup slack (was -5.8/-5.9ns at 270), reproduced
-                                        // twice identically. Real hardware trial, Dennis's call.
+defparam rpll_inst.ODIV_SEL = 8;            // #130: VCO = 86.4 * 8 = 691.2 MHz (was 518.4 at
+                                            // #14's ODIV=4/129.6) -- 400-1200 MHz range, in range.
+defparam rpll_inst.PSDA_SEL = "1100";   // 12/16 = 270 deg, matching NanoMig
 defparam rpll_inst.DYN_DA_EN = "false";
 defparam rpll_inst.DUTYDA_SEL = "1000";
 defparam rpll_inst.CLKOUT_FT_DIR = 1'b1;
@@ -370,7 +369,7 @@ defparam rpll_hdmi.DEVICE = "GW2AR-18C";
 // in favour of rpll_inst's CLKOUTD3, a fixed /3 that can't give the 2:1
 // ratio this revert needs. Exact restore of the pre-#14 instantiation.)
 CLKDIV clkdiv_inst (
-    .CLKOUT (),
+    .CLKOUT (clk_sys),
     .HCLKIN (clk_ram),
     .RESETN (core_locked),
     .CALIB  (gnd)
