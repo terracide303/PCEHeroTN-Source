@@ -126,7 +126,13 @@ module pce_sdram_bank2_client #(
     parameter ENABLE_CACHE = 0,
     // #127: 1, 2 or 4 direct-mapped lines when ENABLE_CACHE=1. Default 1 =
     // #126's original one-line cache, unchanged.
-    parameter CACHE_LINES  = 1
+    parameter CACHE_LINES  = 1,
+    // #wideline: 0 (default) = this client's port shape is exactly what it
+    // has always been. 1 = also read b2_dout2 (the engine's burst SECOND
+    // word) at the same A_SETTLE point ram_dout_w already trusts b2_dout,
+    // and present it on ram_dout_w2. ROM only -- WRAM's own instance leaves
+    // this 0 and b2_dout2 tied off, see pcehero_nano_top.v.
+    parameter WIDE_LINE = 0
 ) (
     input  wire        clk,          // clk_sys -- same as rom_loader/wram_sdram
     input  wire        rstn,
@@ -140,12 +146,17 @@ module pce_sdram_bank2_client #(
     input  wire [22:0] ram_addr,
     output reg  [7:0]  ram_dout,
     output reg  [31:0] ram_dout_w,
+    // #wideline: the burst's second word, WIDE_LINE=1 only. Valid on the
+    // same cycle ram_busy first drops after a fetch, exactly like
+    // ram_dout_w -- both come from the same A_SETTLE point below.
+    output reg  [31:0] ram_dout_w2,
     output reg         ram_busy,
 
     // ---- pce_sdram_bank2.v client port (rom_* or wram_*), toggle-style --
     output reg  [18:0] b2_addr,
     output reg  [31:0] b2_din,
     input  wire [31:0] b2_dout,
+    input  wire [31:0] b2_dout2,   // #wideline: WIDE_LINE=1 only, tied off otherwise
     output reg  [3:0]  b2_dqm,
     output reg         b2_req,
     output reg         b2_we,
@@ -204,6 +215,7 @@ always @(posedge clk or negedge rstn) begin
         ram_busy   <= 1'b0;
         ram_dout   <= 8'd0;
         ram_dout_w <= 32'd0;
+        ram_dout_w2 <= 32'd0;  // #wideline
         fill_idx   <= 2'd0;
         for (li = 0; li < 4; li = li + 1) cache_valid[li] <= 1'b0;
     end else begin
@@ -265,6 +277,12 @@ always @(posedge clk or negedge rstn) begin
         A_SETTLE:
             if (settle_cnt >= SETTLE) begin
                 ram_dout_w <= b2_dout;
+                // #wideline: same SETTLE point, same reasoning -- the engine's
+                // burst second word is captured a fixed 1 clk_ram cycle after
+                // the first (pce_sdram_bank2.v's own dqm_extend_r/latch3), well
+                // inside this SETTLE margin (~10 clk_ram cycles). Only meaningful
+                // when WIDE_LINE=1 (ROM); b2_dout2 is tied off for WRAM's instance.
+                if (WIDE_LINE) ram_dout_w2 <= b2_dout2;
                 ram_dout   <= (byte_sel == 2'd0) ? b2_dout[7:0]   :
                               (byte_sel == 2'd1) ? b2_dout[15:8]  :
                               (byte_sel == 2'd2) ? b2_dout[23:16] :

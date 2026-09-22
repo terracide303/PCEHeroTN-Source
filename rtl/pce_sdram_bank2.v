@@ -102,6 +102,13 @@ module pce_sdram_bank2 #(
     input  wire [18:0] rom_addr,
     input  wire [31:0] rom_din,
     output wire [31:0] rom_dout,
+    // #wideline: the burst's SECOND word (the next 4 bytes, rom_addr+1).
+    // Valid by the time rom_ack's own CDC+SETTLE margin at the client lets
+    // it be read -- see the header comment by BURST_LENGTH. WRAM's port is
+    // deliberately NOT widened: its own request line is tied off whenever
+    // WRAM_BRAM=1 (pcehero_nano_top.v), and giving it a second beat it
+    // never asked for is scope this ticket doesn't need.
+    output wire [31:0] rom_dout2,
     input  wire [3:0]  rom_dqm,
     input  wire        rom_req,
     input  wire        rom_we,
@@ -210,7 +217,16 @@ localparam CMD_PRECHARGE    = 3'b010;
 localparam CMD_AUTO_REFRESH = 3'b001;
 localparam CMD_LOAD_MODE    = 3'b000;
 
-localparam BURST_LENGTH   = 3'b000;  // single access, no burst
+localparam BURST_LENGTH   = 3'b001;  // #wideline: burst of 2 (JEDEC SDR mode-register
+                                     // encoding: 000=1, 001=2), ROM reads only -- WRITE
+                                     // still terminates after one beat (NO_WRITE_BURST=1
+                                     // below, a real chip feature for exactly this split).
+                                     // Torlus's FPGAPCE (source/src/pc_engine) gets 64 bits
+                                     // per ROM read this same way, on a 16-bit-wide bus (4
+                                     // beats); our bus is 32-bit, so 2 beats already matches
+                                     // his effective line size. rom_loader.v's own header
+                                     // names this exact technique as the reference's fix for
+                                     // "CPU starvation," never ported before now.
 localparam ACCESS_TYPE    = 1'b0;    // sequential
 localparam CAS_LATENCY    = 3'd2;
 localparam OP_MODE        = 2'b00;
@@ -402,6 +418,13 @@ reg [3:0] write_recent_sr;
 
 reg [1:0] latch1_port, latch2_port;
 
+// #wideline: latch3 is ONE clk_ram cycle behind latch2 -- exactly where the
+// burst's SECOND word (rom_addr+1's 4 bytes) sits on sd_data. The existing
+// latch1->latch2 timing (and the ack toggle that anticipates it) is
+// UNTOUCHED by this; latch3 only ever reads latch2_port, it never feeds
+// back into anything the first beat's own pipeline depends on.
+reg [1:0] latch3_port;
+
 // ---------------------------------------------------------------------
 // #130 debug shadow pipeline -- row+col address, carried alongside the
 // port-tag pipeline above (cas1_port -> cas2_port -> mask2_port ->
@@ -418,6 +441,10 @@ reg [18:0] cas1_addr, cas2_addr, mask_addr, latch1_addr, latch2_addr;
 reg        drive_dq;
 reg [31:0] dq_reg;
 assign sd_data = drive_dq ? dq_reg : {32{1'bz}};
+
+// #wideline: see the CAS-stage comment -- extends sd_dqm's unmask by one
+// cycle to cover the burst's second word.
+reg dqm_extend_r;
 
 // #75-style: register the physical bus one clk_ram behind the pins, matching
 // source/nanomig/sdram.sv's proven read-capture margin (CL+2 slack instead
@@ -444,6 +471,7 @@ always @(posedge clk, negedge reset_n) begin
         cas1_port <= PORT_NONE; cas2_port <= PORT_NONE;
         mask2_port  <= PORT_NONE;
         latch1_port <= PORT_NONE;
+        dqm_extend_r <= 1'b0;  // #wideline
     end else begin
         sd_cke   <= 1'b1;
         drive_dq <= 1'b0;
@@ -554,11 +582,21 @@ always @(posedge clk, negedge reset_n) begin
                     drive_dq  <= 1'b1;
                     dq_reg    <= cas_wdata;
                     sd_dqm    <= cas_dqm;
+                    dqm_extend_r <= 1'b0;  // #wideline: writes never burst (NO_WRITE_BURST=1)
                 end else begin
                     sd_cmd <= CMD_READ;
                     sd_dqm <= 4'h0;   // CL2: enable all four byte lanes for the read
+                    dqm_extend_r <= 1'b1;  // #wideline: arm beat 2's unmask for next cycle
                 end
+            end else begin
+                dqm_extend_r <= 1'b0;  // #wideline: no read issuing this cycle, don't extend
             end
+            // #wideline: DQM has the same latency as the command itself (CL2), so the
+            // value sampled one cycle after the READ command governs the burst's SECOND
+            // word the same way the command cycle's own DQM governs the first. Placed
+            // after the block above so it can win over the 4'hF default regardless of
+            // whether cas1_port also happens to be issuing a new command this same cycle.
+            if (dqm_extend_r) sd_dqm <= 4'h0;
             cas2_port <= cas1_port;
             cas2_ba   <= cas_ba;
             cas2_addr <= cas1_addr;  // #130 debug tap, see reg decl
@@ -590,13 +628,23 @@ reg [31:0] rom_dout_r, wram_dout_r;
 assign rom_dout  = (latch2_port == PORT_ROM)  ? sd_data_q : rom_dout_r;
 assign wram_dout = (latch2_port == PORT_WRAM) ? sd_data_q : wram_dout_r;
 
+// #wideline: the second beat. Same shape as rom_dout/rom_dout_r one stage
+// behind -- latch3_port==PORT_ROM is the cycle sd_data_q holds the burst's
+// second word, so this needs no combinational "still live" arm the way
+// rom_dout has: by the time anything reads rom_dout2, latch3 has long since
+// moved on and only the registered value is ever wanted.
+reg [31:0] rom_dout2_r;
+assign rom_dout2 = rom_dout2_r;
+
 always @(posedge clk, negedge reset_n) begin
     if (!reset_n) begin
         rom_ack     <= 1'b0;
         wram_ack    <= 1'b0;
         latch2_port <= PORT_NONE;
+        latch3_port <= PORT_NONE;
         rom_dout_r  <= 32'd0;
         wram_dout_r <= 32'd0;
+        rom_dout2_r <= 32'd0;
     end else begin
         if (ras_wr) begin
             case (ras2_port)
@@ -608,6 +656,7 @@ always @(posedge clk, negedge reset_n) begin
 
         latch2_port <= latch1_port;
         latch2_addr <= latch1_addr;  // #130 debug tap, see reg decl
+        latch3_port <= latch2_port;  // #wideline: one cycle behind latch2
 
         case (latch1_port)
             PORT_ROM:  rom_ack  <= rom_req;
@@ -620,6 +669,12 @@ always @(posedge clk, negedge reset_n) begin
             PORT_WRAM: wram_dout_r <= sd_data_q;
             default: ;
         endcase
+
+        // #wideline: the burst's second word, captured one cycle after the
+        // first regardless of what latch2_port is doing that cycle -- reads
+        // sd_data_q, not rom_dout/rom_dout_r, so it is unaffected by rom_dout's
+        // own combinational "still on latch2" arm above.
+        if (latch3_port == PORT_ROM) rom_dout2_r <= sd_data_q;
     end
 end
 

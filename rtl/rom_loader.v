@@ -82,6 +82,10 @@ module rom_loader #(
     output reg         ram_write,
     input  wire [7:0]  ram_dout,
     input  wire [31:0] ram_dout_w,
+    // #wideline: the burst's second word (rom_addr+1, i.e. the line's upper
+    // 4 bytes). Only meaningful when the caller wires this to a WIDE_LINE=1
+    // client (pce_sdram_bank2_client.v) -- see that module's own header.
+    input  wire [31:0] ram_dout_w2,
     input  wire        ram_busy,
 
     // the core's ROM interface
@@ -234,11 +238,22 @@ reg        fetching;
 // stays high through a hit, so the CPU does not stall.
 //
 // No invalidation: the ROM is read-only after loading.
-reg [31:0] line_data;
-reg [19:0] line_tag;
+//
+// #wideline (2026-09-22): widened from one 32-bit word to one 64-bit,
+// 8-byte-aligned BURST of 2 words -- pce_sdram_bank2.v now issues a real
+// SDR SDRAM burst-length-2 read (BURST_LENGTH="001") instead of a single
+// beat, so one SDRAM round trip already returns twice as much sequential
+// code before the next real access is needed, on top of whatever the
+// read-ahead below buys further. This is Torlus's own fix (rom_loader.v's
+// header above), ported for real this time -- his 16-bit bus needs a
+// 4-beat burst for 64 bits, ours is 32-bit so 2 beats already matches.
+// Line tag now covers rom_a[21:3] (8-byte granularity), one bit narrower
+// than the old rom_a[21:2] (4-byte).
+reg [63:0] line_data;
+reg [18:0] line_tag;
 reg        line_valid;
 
-wire line_hit = line_valid && (rom_a[21:2] == line_tag);
+wire line_hit = line_valid && (rom_a[21:3] == line_tag);
 
 // READ-AHEAD: a second line, fetched in the BACKGROUND while the CPU is
 // still hitting `line_data`/`line_tag`, so a sequential cross into the next
@@ -262,12 +277,21 @@ wire line_hit = line_valid && (rom_a[21:2] == line_tag);
 // however long the CPU dwells in a line before its next branch -- narrow,
 // and never worse than one extra round trip versus having no prefetch at
 // all for that access.
-reg [31:0] pf_data;
-reg [19:0] pf_tag;
+// #wideline: widened to match line_data/line_tag above -- a prefetched
+// line is now also one 8-byte burst, one line_tag unit ahead.
+//
+// RE-ENABLED 2026-09-22: #wideline's burst-2 change validated in isolation
+// first (Dennis's call) -- full 262144-byte ROM, sequential AND adversarial
+// -DJUMPY patterns, 0 mismatches, 0 protocol violations, both short and
+// full-size runs. Combining the wider line with the read-ahead now.
+localparam ENABLE_PREFETCH = 1;
+
+reg [63:0] pf_data;
+reg [18:0] pf_tag;
 reg        pf_valid;
 reg        prefetching;
 
-wire pf_hit = pf_valid && (rom_a[21:2] == pf_tag);
+wire pf_hit = ENABLE_PREFETCH && pf_valid && (rom_a[21:3] == pf_tag);
 
 
 always @(posedge clk or negedge rstn) begin
@@ -284,11 +308,11 @@ always @(posedge clk or negedge rstn) begin
         hold_lo   <= 8'd0;
         hold_word <= 16'd0;
         line_valid <= 1'b0;
-        line_tag   <= 20'd0;
-        line_data  <= 32'd0;
+        line_tag   <= 19'd0;
+        line_data  <= 64'd0;
         pf_valid    <= 1'b0;
-        pf_tag      <= 20'd0;
-        pf_data     <= 32'd0;
+        pf_tag      <= 19'd0;
+        pf_data     <= 64'd0;
         prefetching <= 1'b0;
         fetching   <= 1'b0;
         rom_ok    <= 1'b0;
@@ -428,13 +452,14 @@ always @(posedge clk or negedge rstn) begin
                     line_valid <= 1'b1;
                     pf_valid   <= 1'b0;
                 end else begin
-                    // Fetch the ALIGNED word containing this byte.
-                    ram_addr <= SDRAM_BASE + {1'b0, rom_a[21:2], 2'b00};
+                    // Fetch the ALIGNED 8-byte burst-2 line containing this
+                    // byte (#wideline -- was a single 4-byte word).
+                    ram_addr <= SDRAM_BASE + {1'b0, rom_a[21:3], 3'b000};
                     ram_req  <= 1'b1;
                     fetching <= 1'b1;
                     state    <= S_FETCH;
                 end
-            end else if (rom_rd && line_hit && !pf_valid && !prefetching) begin
+            end else if (ENABLE_PREFETCH && rom_rd && line_hit && !pf_valid && !prefetching) begin
                 // CPU is being served out of line_data with cycles to
                 // spare -- spend the otherwise-idle bus on the NEXT line
                 // before it's actually needed. See the header comment by
@@ -455,8 +480,8 @@ always @(posedge clk or negedge rstn) begin
                 // entire readback loop, never modelling a real interleaved
                 // non-ROM cycle. Every OTHER branch in this state machine
                 // already gates on rom_rd; this one has to as well.
-                ram_addr    <= SDRAM_BASE + {1'b0, (line_tag + 20'd1), 2'b00};
-                pf_tag      <= line_tag + 20'd1;
+                ram_addr    <= SDRAM_BASE + {1'b0, (line_tag + 19'd1), 3'b000};
+                pf_tag      <= line_tag + 19'd1;
                 ram_req     <= 1'b1;
                 prefetching <= 1'b1;
                 state       <= S_PREFETCH;
@@ -468,8 +493,11 @@ always @(posedge clk or negedge rstn) begin
         S_FETCHED: begin
             ram_req <= 1'b0;
             if (!ram_busy) begin
-                line_data  <= ram_dout_w;
-                line_tag   <= ram_addr[21:2] - SDRAM_BASE[21:2];
+                // #wideline: {second word, first word} -- ram_dout_w2 is
+                // ram_addr+1's 4 bytes (the burst's second beat), matching
+                // rom_do's byte-select mux below (offsets 4-7 -> [63:32]).
+                line_data  <= {ram_dout_w2, ram_dout_w};
+                line_tag   <= ram_addr[21:3] - SDRAM_BASE[21:3];
                 line_valid <= 1'b1;
                 fetching   <= 1'b0;
                 state     <= S_RUN;
@@ -481,7 +509,7 @@ always @(posedge clk or negedge rstn) begin
         S_PREFETCHED: begin
             ram_req <= 1'b0;
             if (!ram_busy) begin
-                pf_data     <= ram_dout_w;
+                pf_data     <= {ram_dout_w2, ram_dout_w};  // #wideline
                 pf_valid    <= 1'b1;
                 prefetching <= 1'b0;
                 state       <= S_RUN;
@@ -531,11 +559,17 @@ end
 assign rom_rdy = ~loading & ~fetching & (~rom_rd | line_hit);
 assign rom_hit = line_hit;
 
-// The requested byte, selected out of the cached word. memory_ctrl stores the
-// byte for address A in lane A[1:0], so the same select applies here.
-assign rom_do = (rom_a[1:0] == 2'd0) ? line_data[7:0]   :
-                (rom_a[1:0] == 2'd1) ? line_data[15:8]  :
-                (rom_a[1:0] == 2'd2) ? line_data[23:16] :
-                                       line_data[31:24];
+// The requested byte, selected out of the cached 8-byte line (#wideline --
+// was a 4-byte word, rom_a[1:0]). memory_ctrl stores the byte for address A
+// in lane A[1:0] within a word; the burst's second word simply continues
+// that same lane convention one word higher, at line_data[63:32].
+assign rom_do = (rom_a[2:0] == 3'd0) ? line_data[7:0]   :
+                (rom_a[2:0] == 3'd1) ? line_data[15:8]  :
+                (rom_a[2:0] == 3'd2) ? line_data[23:16] :
+                (rom_a[2:0] == 3'd3) ? line_data[31:24] :
+                (rom_a[2:0] == 3'd4) ? line_data[39:32] :
+                (rom_a[2:0] == 3'd5) ? line_data[47:40] :
+                (rom_a[2:0] == 3'd6) ? line_data[55:48] :
+                                       line_data[63:56];
 
 endmodule

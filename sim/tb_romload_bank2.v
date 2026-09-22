@@ -51,6 +51,7 @@ module tb_romload_bank2;
     wire [22:0] ram_addr;  wire [7:0] ram_din;
     wire        ram_req, ram_write;
     wire [7:0]  ram_dout;  wire [31:0] ram_dout_w;  wire ram_busy;
+    wire [31:0] ram_dout_w2;  // #wideline
     wire        loading, rom_ok, sdram_ok, mem_ready;
     wire [7:0]  rom_do;    wire rom_rdy, rom_hit;
     wire [15:0] ldr_din16; wire ldr_wword;
@@ -66,6 +67,7 @@ module tb_romload_bank2;
         .ram_addr(ram_addr), .ram_din(ram_din), .ram_req(ram_req),
         .ram_din16(ldr_din16), .ram_wword(ldr_wword),
         .ram_write(ram_write), .ram_dout(ram_dout), .ram_dout_w(ram_dout_w),
+        .ram_dout_w2(ram_dout_w2),  // #wideline
         .ram_busy(ram_busy),
         .rom_a(rom_a), .rom_rd(rom_rd), .rom_clken(rom_clken),
         .rom_do(rom_do), .rom_rdy(rom_rdy), .rom_hit(rom_hit),
@@ -75,17 +77,21 @@ module tb_romload_bank2;
     wire [18:0] b2_addr;
     wire [31:0] b2_din;
     wire [31:0] b2_dout;
+    wire [31:0] b2_dout2;  // #wideline
     wire [3:0]  b2_dqm;
     wire        b2_req, b2_we, b2_ack;
 
     // #126: match the real top -- ROM cache OFF (rom_loader has its own).
-    pce_sdram_bank2_client #(.ENABLE_CACHE(0)) adapter (
+    // #wideline: WIDE_LINE(1) -- matches pcehero_nano_top.v's rom_client.
+    pce_sdram_bank2_client #(.ENABLE_CACHE(0), .WIDE_LINE(1)) adapter (
         .clk(clk_sys), .rstn(rstn),
         .ram_din16(ldr_din16), .ram_wword(ldr_wword),
         .ram_din(ram_din), .ram_req(ram_req), .ram_write(ram_write),
         .ram_addr(ram_addr), .ram_dout(ram_dout), .ram_dout_w(ram_dout_w),
+        .ram_dout_w2(ram_dout_w2),  // #wideline
         .ram_busy(ram_busy),
         .b2_addr(b2_addr), .b2_din(b2_din), .b2_dout(b2_dout),
+        .b2_dout2(b2_dout2),  // #wideline
         .b2_dqm(b2_dqm), .b2_req(b2_req), .b2_we(b2_we), .b2_ack(b2_ack)
     );
 
@@ -108,6 +114,7 @@ module tb_romload_bank2;
     pce_sdram_bank2 #(.RAM_CLOCK_SPEED(86_400_000)) engine (
         .clk(clk_ram), .reset_n(rstn), .ready(mem_ready),
         .rom_addr(b2_addr), .rom_din(b2_din), .rom_dout(b2_dout),
+        .rom_dout2(b2_dout2),  // #wideline
         .rom_dqm(b2_dqm), .rom_req(b2_req), .rom_we(b2_we), .rom_ack(b2_ack),
         .wram_addr(wram_addr_idle), .wram_din(wram_din_idle), .wram_dout(),
         .wram_dqm(wram_dqm_idle), .wram_req(1'b0), .wram_we(1'b0), .wram_ack(),
@@ -116,7 +123,7 @@ module tb_romload_bank2;
         .sd_we(sdram_wen_n), .sd_ras(sdram_ras_n), .sd_cas(sdram_cas_n)
     );
 
-    sdram_model mem (
+    sdram_model #(.BURST_LEN(2)) mem (  // #wideline: matches pce_sdram_bank2.v's BURST_LENGTH="001"
         .clk(clk_ram), .dq(sdram_dq), .addr(sdram_addr), .dqm(sdram_dqm),
         .ba(sdram_ba), .cs_n(sdram_cs_n), .ras_n(sdram_ras_n),
         .cas_n(sdram_cas_n), .we_n(sdram_wen_n)

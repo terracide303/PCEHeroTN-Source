@@ -565,9 +565,10 @@ wire        rom_rdy    = rom_rdy_ldr & wram_rdy_eff;
 // idle defaults at 0 -- same idiom WRAM_BRAM's own probe output uses).
 wire [7:0]  rom_b2_dout;
 wire [31:0] rom_b2_dout_w;
+wire [31:0] rom_b2_dout_w2;  // #wideline: the burst's second word
 wire        rom_b2_busy;
 wire [18:0] rom_b2_addr;
-wire [31:0] rom_b2_din, rom_b2_dout32;
+wire [31:0] rom_b2_din, rom_b2_dout32, rom_b2_dout32_2;  // #wideline
 wire [3:0]  rom_b2_dqm;
 wire        rom_b2_req, rom_b2_we, rom_b2_ack;
 
@@ -958,6 +959,7 @@ rom_loader #(.WORD_WRITE(0)) loader (
     .rstn       (rst_cnt[17]),
     .mem_ready  (mem_ready),
     .ram_dout_w (SDRAM_BANK2 ? rom_b2_dout_w : ram_dout_w),
+    .ram_dout_w2(SDRAM_BANK2 ? rom_b2_dout_w2 : 32'd0),  // #wideline: old engine has no 2nd word
     .mspi_sclk  (mspi_sclk),
     .mspi_cs    (mspi_cs),
     .mspi_mosi  (mspi_mosi),
@@ -1157,7 +1159,7 @@ if (SDRAM_BANK2) begin : g_sdram_bank2
     // #126: cache OFF for ROM -- rom_loader.v already has its own line cache,
     // so every request reaching here is already a line miss (measured: zero
     // benefit, 8.00 clk_sys sequential either way). See the module header.
-    pce_sdram_bank2_client #(.ENABLE_CACHE(0)) rom_client (
+    pce_sdram_bank2_client #(.ENABLE_CACHE(0), .WIDE_LINE(1)) rom_client (
         .clk        (clk_sys),
         .rstn       (rst_cnt[17]),
         .ram_din16  (ldr_ram_din16),
@@ -1168,10 +1170,12 @@ if (SDRAM_BANK2) begin : g_sdram_bank2
         .ram_addr   (ldr_ram_addr),
         .ram_dout   (rom_b2_dout),
         .ram_dout_w (rom_b2_dout_w),
+        .ram_dout_w2(rom_b2_dout_w2),  // #wideline
         .ram_busy   (rom_b2_busy),
         .b2_addr    (rom_b2_addr),
         .b2_din     (rom_b2_din),
         .b2_dout    (rom_b2_dout32),
+        .b2_dout2   (rom_b2_dout32_2),  // #wideline
         .b2_dqm     (rom_b2_dqm),
         .b2_req     (rom_b2_req),
         .b2_we      (rom_b2_we),
@@ -1202,10 +1206,12 @@ if (SDRAM_BANK2) begin : g_sdram_bank2
         .ram_addr   (wc_ram_addr),
         .ram_dout   (wram_b2_dout),
         .ram_dout_w (),   // wram_sdram has no ram_dout_w port -- unused
+        .ram_dout_w2(),   // #wideline: WIDE_LINE=0 here, unused
         .ram_busy   (wram_b2_busy),
         .b2_addr    (wram_b2_addr),
         .b2_din     (wram_b2_din),
         .b2_dout    (wram_b2_dout32),
+        .b2_dout2   (32'd0),  // #wideline: WIDE_LINE=0, tied off
         .b2_dqm     (wram_b2_dqm),
         .b2_req     (wram_b2_req),
         .b2_we      (wram_b2_we),
@@ -1236,6 +1242,7 @@ if (SDRAM_BANK2) begin : g_sdram_bank2
         .ready    (bank2_ready),
 
         .rom_addr (rom_b2_addr), .rom_din (rom_b2_din), .rom_dout (rom_b2_dout32),
+        .rom_dout2(rom_b2_dout32_2),  // #wideline
         .rom_dqm  (rom_b2_dqm),  .rom_req (rom_b2_req), .rom_we  (rom_b2_we), .rom_ack(rom_b2_ack),
 
         .wram_addr(wram_b2_addr), .wram_din(wram_b2_din), .wram_dout(wram_b2_dout32),

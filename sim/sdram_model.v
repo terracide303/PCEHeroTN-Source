@@ -27,7 +27,20 @@
 // hardware.
 `timescale 1ns/1ps
 
-module sdram_model #(parameter POISON = 32'hDEADBEEF) (
+module sdram_model #(parameter POISON = 32'hDEADBEEF,
+    // #wideline (2026-09-22): was implicitly 1 always -- this model never
+    // drove more than one word per CMD_READ regardless of what the real
+    // chip's mode register said, because nothing here ever needed more
+    // than that before. pce_sdram_bank2.v now programs BURST_LENGTH="001"
+    // (2) for ROM reads; BURST_LEN here must match whatever the RTL under
+    // test actually configures, or this model silently tests a narrower
+    // burst than the real chip would deliver. Sequential burst only
+    // (matches our own ACCESS_TYPE=0 setting) -- wraps within a
+    // BURST_LEN-word-aligned boundary, which is what JEDEC sequential
+    // bursts do and is also the only case this project's controller ever
+    // issues (always BURST_LEN-aligned starting addresses).
+    parameter integer BURST_LEN = 1
+) (
     input  wire        clk,
     inout  wire [31:0] dq,
     input  wire [10:0] addr,
@@ -57,8 +70,26 @@ module sdram_model #(parameter POISON = 32'hDEADBEEF) (
 
     integer n_wr = 0, n_rd = 0;
 
+    // #wideline: burst continuation state. beat 0 of a READ is still driven
+    // directly from the CMD_READ branch below (unchanged); this only drives
+    // beats 1..BURST_LEN-1, one per subsequent cycle, address auto-
+    // incrementing -- plain increment, not JEDEC's full wrap-within-boundary
+    // rule, because this controller only ever issues BURST_LEN-aligned start
+    // addresses (a plain increment IS the correct wrap for an aligned start).
+    reg [2:0]  burst_left;
+    reg [22:0] burst_addr;
+    initial begin burst_left = 3'd0; burst_addr = 23'd0; end
+
     always @(posedge clk) begin
         p1 <= p0; d1 <= d0; p0 <= 32'bx; d0 <= 1'b0;
+
+        if (burst_left != 3'd0) begin
+            p0 <= mem[burst_addr];
+            d0 <= 1'b1;
+            burst_addr <= burst_addr + 23'd1;
+            burst_left <= burst_left - 3'd1;
+        end
+
         if (!cs_n) case (cmd)
             CMD_ACTIVE: begin
                 if (bank_open[ba]) begin
@@ -82,6 +113,12 @@ module sdram_model #(parameter POISON = 32'hDEADBEEF) (
                 reg [22:0] a; a = {ba, row[ba], addr[7:0]};
                 p0 <= mem[a]; d0 <= 1'b1; n_rd = n_rd + 1;
                 if (addr[AP_BIT]) bank_open[ba] <= 1'b0;
+                // #wideline: arm beats 1..BURST_LEN-1 (beat 0 is the
+                // assignment right above, same as always).
+                if (BURST_LEN > 1) begin
+                    burst_addr <= a + 23'd1;
+                    burst_left <= BURST_LEN[2:0] - 3'd1;
+                end
             end
             default: ;
         endcase
