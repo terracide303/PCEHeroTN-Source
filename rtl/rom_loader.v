@@ -434,12 +434,27 @@ always @(posedge clk or negedge rstn) begin
                     fetching <= 1'b1;
                     state    <= S_FETCH;
                 end
-            end else if (line_hit && !pf_valid && !prefetching) begin
+            end else if (rom_rd && line_hit && !pf_valid && !prefetching) begin
                 // CPU is being served out of line_data with cycles to
                 // spare -- spend the otherwise-idle bus on the NEXT line
                 // before it's actually needed. See the header comment by
                 // pf_data/pf_tag for what this deliberately does not
                 // handle (a demand miss arriving mid-prefetch).
+                //
+                // **`rom_rd` IS REQUIRED HERE, NOT OPTIONAL.** ROM_A is a
+                // continuous, unlatched copy of CPU_A (source/mister/
+                // pce_top.vhd:573, `ROM_A <= ...CPU_A...`) -- it is NOT
+                // held at the last real ROM address between ROM cycles,
+                // it tracks whatever CPU_A is doing THIS cycle, ROM read
+                // or not. Without this gate, a work-RAM/register/VDC cycle
+                // whose CPU_A value happens to alias line_tag fires a real
+                // speculative SDRAM request off an address that was never
+                // a ROM read to begin with -- caught in review after the
+                // first hardware trial black-screened; the testbench never
+                // exercised this because it holds rom_rd asserted for the
+                // entire readback loop, never modelling a real interleaved
+                // non-ROM cycle. Every OTHER branch in this state machine
+                // already gates on rom_rd; this one has to as well.
                 ram_addr    <= SDRAM_BASE + {1'b0, (line_tag + 20'd1), 2'b00};
                 pf_tag      <= line_tag + 20'd1;
                 ram_req     <= 1'b1;
