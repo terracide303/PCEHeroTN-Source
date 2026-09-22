@@ -1,7 +1,21 @@
 //
 // clocks_slow.v - PCEHeroTN clock generation, SLOWED for #104, SLOWED AGAIN for
 // #117 (2026-09-14), SLOWED AGAIN for #112 (2026-09-16), clk_ram RAISED for
-// #14 (2026-09-20).
+// #14 (2026-09-20), REVERTED to 86.4/43.2 for #130 (2026-09-22).
+//
+// #130 (2026-09-22): reverted clk_ram back to 86.4 MHz (2:1 clk_ram:clk_sys,
+// clkdiv_inst restored) -- round 1's real hardware capture proved #121's DQ
+// Setup violation causes real, reproducible data corruption on ROM reads at
+// 129.6 MHz (6 named DQ bits, stuck at 1, 100% of the time). ROM shares this
+// exact SDRAM bus/DQ path regardless of WRAM_BRAM, so #121 corrupts ROM
+// reads whether or not work RAM is in block RAM -- meaning WRAM_BRAM=1 can't
+// be fairly tested at 129.6 MHz at all. This decouples the two: test
+// WRAM_BRAM=1 at the clock rate the known-good 0x0EBA/0x7891 boots already
+// proved safe, separating "does wram_bram.vhd itself work" (already cleared
+// by #129 -- ext_ram_ce never even asserts) from "does #14's clock raise
+// break ROM reads" (this session's own #130 finding). Exact revert of #14's
+// own commit (85fc75e) -- FBDIV_SEL/ODIV_SEL back to their pre-#14 values,
+// clkdiv_inst restored verbatim (CLKOUTD3's fixed /3 can't give a 2:1 ratio).
 //
 // #14 (2026-09-20): Dennis's priority call -- chase the real-hardware-vs-ours
 // slowdown gap by raising clk_ram, not by another RTL guess. Target: 3:1
@@ -190,12 +204,12 @@
 module clocks_slow (
     input  wire clkin_27m,
 
-    output wire clk_sys,      // 43.2 MHz     -> pce_top CLK (#14: unchanged, now a 3:1 CLKOUTD3 of clk_ram, was a 2:1 CLKDIV)
-    output wire clk_ram,      // 129.6 MHz    -> the SDRAM CONTROLLER's logic (#14: raised from 86.4, Dennis's call)
+    output wire clk_sys,      // 43.2 MHz     -> pce_top CLK (#130: back to a 2:1 CLKDIV of clk_ram, was #14's 3:1 CLKOUTD3)
+    output wire clk_ram,      // 86.4 MHz     -> the SDRAM CONTROLLER's logic (#130: reverted #14's 129.6 raise -- see file header)
     output wire clk_pixel,    // 28.8 MHz     -> DVI pixel clock = clk_sys*2/3 (#125: reverted #112's diagnostic; was 26.0)
     output wire clk_pixel_x5, // 144.0 MHz    -> DVI serialiser = clk_sys*10/3 (#125: reverted #112's diagnostic; was 130.0)
 
-    // 129.6 MHz, PHASE SHIFTED 270 deg -> the SDRAM CHIP's clock pin.
+    // 86.4 MHz, PHASE SHIFTED 270 deg -> the SDRAM CHIP's clock pin.
     //
     // **The controller runs on clk_ram; the chip must be clocked by this.**
     // Not the same signal, and that is the entire point. See rtl/clocks.v for
@@ -212,13 +226,13 @@ wire core_locked, hdmi_locked;
 assign locked = core_locked & hdmi_locked;
 
 // ---------------------------------------------------------------------------
-// 27 MHz -> 129.6 MHz  (#14: raised from 86.4 -- 3:1 clk_ram:clk_sys, was 2:1)
+// 27 MHz -> 86.4 MHz  (#130: reverted #14's 3:1 raise -- back to 2:1 clk_ram:clk_sys)
 rPLL rpll_inst (
     .CLKOUT   (clk_ram),
     .LOCK     (core_locked),
     .CLKOUTP  (clk_ram_sdram),   // 270 deg shifted -- goes to the CHIP, not the logic
     .CLKOUTD  (),
-    .CLKOUTD3 (clk_sys),        // #14: fixed /3 of CLKOUT, in-PLL -- replaces clkdiv_inst
+    .CLKOUTD3 (),                // #130: unused again -- clk_sys back on clkdiv_inst below
     .RESET    (gnd),
     .RESET_P  (gnd),
     .CLKIN    (clkin_27m),
@@ -237,12 +251,12 @@ defparam rpll_inst.IDIV_SEL = 4;            // #14: /5, unchanged -- PFD = 27/5 
                                             // same PFD this project has always used here,
                                             // still >= Gowin's 3 MHz floor.
 defparam rpll_inst.DYN_FBDIV_SEL = "false";
-defparam rpll_inst.FBDIV_SEL = 23;          // #14: x24 (was x16) -> 27 * 24/5 = 129.6 MHz.
-                                            // CLKOUTD3 (fixed /3, below) gives clk_sys =
-                                            // 129.6/3 = 43.2 MHz, unchanged.
+defparam rpll_inst.FBDIV_SEL = 15;          // #130: x16 (was x24 at #14) -> 27 * 16/5 = 86.4 MHz.
+                                            // clkdiv_inst (below) gives clk_sys = 86.4/2 =
+                                            // 43.2 MHz, unchanged.
 defparam rpll_inst.DYN_ODIV_SEL = "false";
-defparam rpll_inst.ODIV_SEL = 4;            // #14: VCO = 129.6 * 4 = 518.4 MHz (was 691.2 at
-                                            // ODIV=8/86.4) -- 400-1200 MHz range, in range.
+defparam rpll_inst.ODIV_SEL = 8;            // #130: VCO = 86.4 * 8 = 691.2 MHz (was 518.4 at
+                                            // #14's ODIV=4/129.6) -- 400-1200 MHz range, in range.
 defparam rpll_inst.PSDA_SEL = "1100";   // 12/16 = 270 deg, matching NanoMig
 defparam rpll_inst.DYN_DA_EN = "false";
 defparam rpll_inst.DUTYDA_SEL = "1000";
@@ -351,10 +365,17 @@ defparam rpll_hdmi.CLKOUTD3_SRC = "CLKOUT";
 defparam rpll_hdmi.DEVICE = "GW2AR-18C";
 
 // ---------------------------------------------------------------------------
-// clk_sys no longer has its own CLKDIV instance (#14): the Gowin CLKDIV
-// primitive's DIV_MODE has no "3" (UG286 Table 5-23: {2, 3.5, 4, 5, 8} only),
-// so a 3:1 ratio cannot be built the way the old 2:1 ratio was. clk_sys is
-// rpll_inst.CLKOUTD3 instead -- see that instance above.
+// 86.4 MHz -> 43.2 MHz  (#130: clkdiv_inst restored -- #14 had removed this
+// in favour of rpll_inst's CLKOUTD3, a fixed /3 that can't give the 2:1
+// ratio this revert needs. Exact restore of the pre-#14 instantiation.)
+CLKDIV clkdiv_inst (
+    .CLKOUT (clk_sys),
+    .HCLKIN (clk_ram),
+    .RESETN (core_locked),
+    .CALIB  (gnd)
+);
+defparam clkdiv_inst.DIV_MODE = "2";
+defparam clkdiv_inst.GSREN = "false";
 // ---------------------------------------------------------------------------
 // 130.0 MHz -> 26.0 MHz  (#106: clk_pixel = clk_pixel_x5 / 5, unchanged; #117/
 // #118 changed the numerator, not this divider)

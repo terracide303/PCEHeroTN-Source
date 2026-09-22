@@ -472,13 +472,19 @@ localparam WRAM_SDRAM = 1;
 // answer ("no headroom") was BSRAM-limited, not timing-limited -- its own
 // measured cost was LUT +5912/register +2408 with every clock closing clean.
 // PARTS_CATALOGUE.md separately states the 8KB work RAM is worth 4 blocks.
-// Back to 0 for #130 (2026-09-21): #129 closed with wram_bram itself ruled
-// out as the black-screen cause (ext_ram_ce never asserted across a full 30
-// real seconds), so there is no live reason left to spend this build's BSRAM
-// on it -- and #130's own new clk_ram-domain jcapture bus needs the budget
-// (docs/PLAN.md #130's own BSRAM-budget note). wram_bram.vhd is still the
-// non-booting probe either way -- would not have been flashed at 1 regardless.
-localparam WRAM_BRAM = 0;
+// Back to 1 for #130 (2026-09-22): the two blockers are now decoupled.
+// #129 already cleared wram_bram.vhd's own logic (ext_ram_ce never even
+// asserted across a full 30 real seconds). This session's own #130 capture
+// then proved #121's DQ Setup violation causes real, reproducible ROM-read
+// corruption specifically at clk_ram=129.6 MHz -- and ROM shares this exact
+// SDRAM bus regardless of WRAM_BRAM, so #128's original 3/3 black-screen
+// trial (run at 129.6 MHz) can't be blamed on wram_bram.vhd fairly. clk_ram
+// is reverted to 86.4 MHz in the same commit (rtl/clocks_slow.v) -- the rate
+// the known-good 0x0EBA/0x7891 boots already proved safe -- so this build
+// tests wram_bram.vhd on its own, without #121's clock-raise-only failure
+// mode in the way. JCAPTURE also off this build (see that localparam) --
+// this is a plain hardware boot trial, not a diagnostic capture.
+localparam WRAM_BRAM = 1;
 
 // #112: bank-interleaved SDRAM engine build-time knob. 0 (default): ships
 // bit-identical to before this ticket -- pce_sdram_ctrl.v (`memory`, below)
@@ -1207,19 +1213,18 @@ if (SDRAM_BANK2) begin : g_sdram_bank2
     );
 
     pce_sdram_bank2 #(
-        .RAM_CLOCK_SPEED(129_600_000)  // #14 (2026-09-20): tracks clk_ram's raise to 129.6
-                                        // MHz (was 86_400_000, the 86.4 MHz golden rate).
+        .RAM_CLOCK_SPEED(86_400_000)   // #130 (2026-09-22): back to the 86.4 MHz golden rate --
+                                        // #14's 129.6 MHz raise reverted in the same commit
+                                        // (rtl/clocks_slow.v), see that file's own #130 header.
                                         // Refresh cadence is real-time-derived
                                         // (TICKS_PER_REFRESH), must track the actual clk_ram
                                         // rate or refresh fires at the wrong real-time
                                         // interval -- same class of mistake #125's refresh
                                         // regression cost this project once already. Only
                                         // feeds refresh_schedule's arithmetic; BANK_DELAY(10)/
-                                        // BANK_WRITE_DELAY(12) below are untouched -- checked
-                                        // against the chip's own real timing budget at the new
-                                        // cycle time (77.16/92.6 ns vs tRC=63/tDAL=35 ns
-                                        // worst-case, docs/SDRAM_PORT.md #14) and both still
-                                        // clear with margin.
+                                        // BANK_WRITE_DELAY(12) below are untouched -- both
+                                        // already massively over-provisioned at this rate
+                                        // (docs/SDRAM_PORT.md #14 entry).
         // BANK_DELAY/BANK_WRITE_DELAY: module defaults (10/12), NOT
         // pcehero_sdtest2_top.v's BANK_WRITE_DELAY(28) diagnostic override --
         // that was an unconfirmed probe for a hypothesis the #112 root-cause
@@ -2938,7 +2943,13 @@ end
 //
 // Gated at instantiation, not just output -- JCAPTURE=0 must elaborate with
 // no extra block RAM, same guarantee WRAM_BRAM's own probe gives above.
-localparam JCAPTURE = 1;
+//
+// Off for #130's WRAM_BRAM=1 trial (2026-09-22): this build tests whether
+// wram_bram.vhd boots at all now clk_ram is back to the proven-safe 86.4 MHz
+// (rtl/clocks_slow.v) -- a plain hardware boot count, same shape as #128's
+// own trial, not a diagnostic capture. WRAM_BRAM=1 needs the BSRAM budget
+// this probe was borrowing (docs/PLAN.md #130's own BSRAM-budget note).
+localparam JCAPTURE = 0;
 
 // None of jcapture's outputs drive anything else in this design -- the host
 // reads captured samples over JTAG directly (the vdr shift register), which
