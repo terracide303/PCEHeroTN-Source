@@ -105,8 +105,16 @@ module pcehero_nano_top (
 
     output wire [5:0] led,
 
-    // S1 user button (Tang Nano 20K pin 88), active low. The only manual
-    // reset this board has -- see "S1 -- the manual CPU reset" below.
+    // S1 user button (Tang Nano 20K pin 88), active low. Originally the
+    // only manual reset this board has -- see "S1 -- the manual CPU reset"
+    // below -- but `s1_core_rst` was dropped from `reset_n` entirely by the
+    // #75 fix (same section) and nothing else in the live design consumes
+    // it, so `s1_db` (the already-debounced level) is free. #32, at
+    // Dennis's own direction: reused as the joypad's "Run" input -- see
+    // `s1_pressed` below. The #75 signal-integrity finding was specific to
+    // the boot-time ROM-copy window (switching noise racing the debounce
+    // right at cold boot); Run is only ever read well after boot, during
+    // normal play, so that finding doesn't carry over to this new use.
     input  wire       s1,
 
     // S2 user button (Tang Nano 20K pin 87), active low. Free until #32:
@@ -114,9 +122,7 @@ module pcehero_nano_top (
     // of rtl/joypad.v's protocol decode, ahead of and independent from the
     // USB-HID-via-BL616-companion input source #32's own fork actually
     // wants (that route's own companion-firmware/pin questions are still
-    // open -- see docs/PLAN.md #32). s1 is NOT reused for this: it already
-    // has a documented real signal-integrity problem (see "S1 -- the manual
-    // CPU reset" below) and a different job.
+    // open -- see docs/PLAN.md #32).
     input  wire       s2,
 
     // On-board WS2812 RGB LED data pin. Unused by this core. Driven to a
@@ -331,6 +337,8 @@ always @(posedge clk_sys) begin
 end
 wire s1_core_rst = ~s1_db;                // pressed (low) => hold the core in reset
                                            // -- NO LONGER GATES reset_n, see below
+wire s1_pressed  = ~s1_db;                // #32: same debounced level, reused as
+                                           // the joypad's "Run" input -- see below
 
 // **#75 FIX 2026-09-05: `s1_core_rst` dropped from `reset_n`.** Round 15
 // proved it directly, not just by correlation: `g15_pin_low_during_copy`
@@ -636,8 +644,11 @@ wire        ctrl_mem_ready;
 // #32: the PC Engine joypad protocol (rtl/joypad.v, diffed against two
 // working originals -- see its own header). o_joy_out is `pce`'s own
 // JOY_OUT[1:0] below; only bit 0 (SEL) is consumed, same as both references.
-// pad_i is s2_pressed for now -- the USB-HID pad is a separate, still-open
-// input-source question (see the S2 port comment above).
+// pad_i is s2_pressed, pad_run is s1_pressed (Dennis's own call, 2026-09-22:
+// the game gates past its title screen on Run, so testing "I" needed Run
+// wired to something too -- S1 was the only other free button. See the S1
+// port comment above for why reusing it here is safe). The USB-HID pad
+// itself is a separate, still-open input-source question either way.
 wire [3:0] joypad_joy_in;
 joypad joypad_inst (
     .joy_out_sel (o_joy_out[0]),
@@ -648,7 +659,7 @@ joypad joypad_inst (
     .pad_i       (s2_pressed),
     .pad_ii      (1'b0),
     .pad_select  (1'b0),
-    .pad_run     (1'b0),
+    .pad_run     (s1_pressed),
     .joy_in      (joypad_joy_in)
 );
 
