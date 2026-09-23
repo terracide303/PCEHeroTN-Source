@@ -69,7 +69,17 @@ module sdc_mcu_read (
     // cycle of latency between address and data -- matched below the same
     // way sd_card.v's own mcu_tx_cnt timing already does)
     output reg [8:0] buf_addr,
-    input      [7:0] buf_dout
+    input      [7:0] buf_dout,
+
+    // #31: real hardware finding -- the companion's own sdc_init() waits
+    // for STATUS's response to show status&0xF0==0x80 before it will even
+    // attempt to browse (src/sdc.c, fetched and read directly). This is
+    // already synchronised into this clock domain by the caller
+    // (rtl/rom_sdc_loader.v) -- a level, not a toggle: it's quasi-static
+    // (set once, held), a plain 2-flop resync is enough, no edge-detect
+    // needed the way the toggle signals above need.
+    input        card_ready,
+    input  [1:0] card_type
 );
 
 localparam [7:0] CMD_STATUS   = 8'd1;
@@ -125,10 +135,17 @@ always @(posedge clk) begin
         end else begin
             if (byte_cnt != 4'd15) byte_cnt <= byte_cnt + 4'd1;
 
-            // ---- CMD 1: STATUS -- one byte, always "not busy" (0x00),
-            // see this file's own header for why that's correct here ----
+            // ---- CMD 1: STATUS -- one byte. Bit 1 (busy) always clear,
+            // see this file's own top comment for why that's correct here
+            // (no CORE_RW, no per-sector negotiation to be busy about).
+            // Bits [7:4] carry "card ready", per the real, hardware-found
+            // requirement this file's own port comment explains -- NOT a
+            // bare 0x00, that was the actual bug (see #31's own ticket
+            // note): sdc_init() waits for exactly status&0xF0==0x80 and
+            // never proceeds without it.
             if (command == CMD_STATUS) begin
-                if (byte_cnt == 4'd0) data_out <= 8'h00;
+                if (byte_cnt == 4'd0)
+                    data_out <= { card_ready, 3'b000, card_type, 2'b00 };
             end
 
             // ---- CMD 3: MCU_READ ----

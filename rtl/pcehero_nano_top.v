@@ -837,6 +837,25 @@ wire        companion_sdc_mcu_read_ready_toggle;
 wire [8:0]  companion_sdc_mcu_buf_addr;
 wire [7:0]  companion_sdc_mcu_buf_dout;
 
+// #31: card_ready/card_type crossed clk_sys -> clk_pixel with a plain
+// 2-flop resync -- both are quasi-static (set once during the card's own
+// power-on init, held afterward), the textbook case that doesn't need the
+// toggle-and-edge-detect technique the request/ready pulses above use.
+// Driven from rom_sdc_loader_inst below (declared here, ahead of that
+// instantiation -- Verilog elaboration doesn't require textual order for
+// module-level wires). sdc_card_type is that same instance's own existing
+// sd_card_type output, declared further down alongside its sibling
+// diagnostic wires -- reused here, not redeclared.
+wire       sdc_card_ready_w;
+reg sdc_card_ready_sync1 = 1'b0, sdc_card_ready_sync2 = 1'b0;
+reg [1:0] sdc_card_type_sync1 = 2'b00, sdc_card_type_sync2 = 2'b00;
+always @(posedge clk_pixel) begin
+    sdc_card_ready_sync1 <= sdc_card_ready_w;
+    sdc_card_ready_sync2 <= sdc_card_ready_sync1;
+    sdc_card_type_sync1  <= sdc_card_type;
+    sdc_card_type_sync2  <= sdc_card_type_sync1;
+end
+
 fpga_companion fpga_companion_inst (
     .clk   (clk_pixel),
     .reset (~pll_locked),
@@ -889,7 +908,10 @@ fpga_companion fpga_companion_inst (
     .sdc_mcu_read_sector      (companion_sdc_mcu_read_sector),
     .sdc_mcu_read_ready_toggle(companion_sdc_mcu_read_ready_toggle),
     .sdc_mcu_buf_addr         (companion_sdc_mcu_buf_addr),
-    .sdc_mcu_buf_dout         (companion_sdc_mcu_buf_dout)
+    .sdc_mcu_buf_dout         (companion_sdc_mcu_buf_dout),
+
+    .sdc_card_ready (sdc_card_ready_sync2),
+    .sdc_card_type  (sdc_card_type_sync2)
 );
 
 // #31: the SD-card engine -- real hardware showed the actual bug this
@@ -955,7 +977,8 @@ rom_sdc_loader #(
     .sectors_total  (sdc_sectors_total),
     .sector_idx_out (sdc_sector_idx),
     .sd_card_stat   (sdc_card_stat),
-    .sd_card_type   (sdc_card_type)
+    .sd_card_type   (sdc_card_type),
+    .sd_card_ready  (sdc_card_ready_w)
 );
 
 // #103: USE_INTERNAL_RAM follows the WRAM_SDRAM / WRAM_BRAM knobs -- either
@@ -3531,8 +3554,26 @@ wire        jcap_user_ir_update, jcap_user_update;
 // (round2_osdenable.tcl), and which SPI target the Pico actually selects
 // (round3_spitarget.tcl, the one that found the real cause -- see the
 // JCAPTURE localparam's own comment above). All three scripts stay in
-// tools/jcapture/ if any of those questions need re-asking. Reverted
-// cleanly back to #130's own bus below.
+// tools/jcapture/ if any of those questions need re-asking.
+//
+// #31, 2026-09-23, RESOLVED same day: this bus was temporarily repurposed
+// again (tools/jcapture/round1_sdcbrowse.tcl) after the MCU-read fix
+// (source/fpga_companion/sdc_mcu_read.v) still showed "no disk" on real
+// hardware despite passing sim. Real finding: STATUS was being sent
+// repeatedly (a saturating counter confirmed 15+ times within the first
+// 500ms) but the companion never progressed to MCU_READ, even though a
+// live capture of this module's own data_out confirmed it really was
+// returning the bare 0x00 intended. Root cause, found by reading FPGA-
+// Companion's own src/sdc.c directly (not guessed): sdc_init()'s own
+// "wait for SD card to become available" loop waits for
+// status&0xF0==0x80 specifically, a bit this file never set --
+// wondertang/sd_reader.sv's own `card_stat` port is a raw internal FSM
+// state number (0-18), not a ready/not-ready flag, and returning a bare
+// 0x00 (or that raw state truncated to 4 bits) never satisfies it. Fixed:
+// sdc_mcu_read.v's STATUS response now carries a real card_ready bit
+// (rtl/rom_sdc_loader.v's own sd_card_ready output, `engine_state !=
+// E_INIT` -- already naturally sticky) in the position sdc_init() checks.
+// Reverted cleanly back to #130's own bus below.
 wire [57:0] jcapture_d = { b2_dbg_write_recent, // [57:54] write-recent history
                             b2_dbg_sd_data_q,    // [53:22] sd_data_q, 32 bits
                             b2_dbg_latch2_port,  // [21:20] which client

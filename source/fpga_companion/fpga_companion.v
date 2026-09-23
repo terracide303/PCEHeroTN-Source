@@ -75,7 +75,12 @@ module fpga_companion (
     output [31:0] sdc_mcu_read_sector,
     input         sdc_mcu_read_ready_toggle,
     output [8:0]  sdc_mcu_buf_addr,
-    input  [7:0]  sdc_mcu_buf_dout
+    input  [7:0]  sdc_mcu_buf_dout,
+
+    // #31: real hardware finding -- see sdc_mcu_read.v's own port comment.
+    // Already synchronised into this (clk_pixel) domain by the caller.
+    input         sdc_card_ready,
+    input  [1:0]  sdc_card_type
 );
 
 wire mcu_hid_strobe;
@@ -182,7 +187,10 @@ sdc_mcu_read sdc_mcu_read_inst (
         .mcu_read_sector      (sdc_mcu_read_sector),
         .mcu_read_ready_toggle(sdc_mcu_read_ready_toggle),
         .buf_addr             (sdc_mcu_buf_addr),
-        .buf_dout             (sdc_mcu_buf_dout)
+        .buf_dout             (sdc_mcu_buf_dout),
+
+        .card_ready(sdc_card_ready),
+        .card_type (sdc_card_type)
         );
 
 wire [7:0] int_ack;

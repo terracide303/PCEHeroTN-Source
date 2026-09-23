@@ -54,7 +54,10 @@ module tb_sdc_mcu_read;
         .mcu_read_sector      (mcu_read_sector),
         .mcu_read_ready_toggle(mcu_read_ready_toggle),
         .buf_addr             (mcu_buf_addr),
-        .buf_dout             (mcu_buf_dout)
+        .buf_dout             (mcu_buf_dout),
+
+        .card_ready(card_ready_sync2),
+        .card_type (card_type_sync2)
     );
 
     // ---- SD physical bus ----
@@ -107,8 +110,24 @@ module tb_sdc_mcu_read;
         .sectors_total  (sectors_total),
         .sector_idx_out (sector_idx_out),
         .sd_card_stat   (sd_card_stat),
-        .sd_card_type   (sd_card_type)
+        .sd_card_type   (sd_card_type),
+        .sd_card_ready  (sd_card_ready)
     );
+
+    // #31: real hardware finding -- STATUS's response must carry a real
+    // "card ready" bit (status&0xF0==0x80) or the companion's own
+    // sdc_init() spins forever. Mirrors pcehero_nano_top.v's own 2-flop
+    // clk_sys -> mcu_clk resync for this quasi-static signal, so this test
+    // exercises the same crossing the real board does.
+    wire sd_card_ready;
+    reg card_ready_sync1 = 1'b0, card_ready_sync2 = 1'b0;
+    reg [1:0] card_type_sync1 = 2'b00, card_type_sync2 = 2'b00;
+    always @(posedge mcu_clk) begin
+        card_ready_sync1 <= sd_card_ready;
+        card_ready_sync2 <= card_ready_sync1;
+        card_type_sync1  <= sd_card_type;
+        card_type_sync2  <= card_type_sync1;
+    end
 
     sdModel #(
         .ramdisk  ("sim/vendor/testdata/ramdisk_test.hex"),
@@ -152,14 +171,36 @@ module tb_sdc_mcu_read;
         repeat (4) @(posedge clk);
         rstn = 1;
 
-        // ---- CMD 1: STATUS -- one byte, must be 0x00 (not busy) ----
-        send_byte(1'b1, 8'd1, resp);        // command byte
-        send_byte(1'b0, 8'h00, resp);       // dummy, response is the status byte
-        if (resp !== 8'h00) begin
+        // ---- CMD 1: STATUS -- one byte. #31: must carry the real "card
+        // ready" bit (bit 7) or the companion's own sdc_init() never
+        // proceeds -- not just "not busy" (0x00), the actual real-hardware
+        // bug. sd_card_ready only asserts once rom_sdc_loader.v's arbiter
+        // leaves E_INIT, which itself waits on sdModel's own real power-on
+        // sequence (CMD0/CMD8/ACMD41 loop/...) -- same reason sdc_init()
+        // in the real firmware POLLS status rather than checking once, so
+        // this test does too, same loop shape as the MCU_READ ready-poll
+        // below.
+        i = 0;
+        resp = 8'h00;
+        while ((resp & 8'hf0) !== 8'h80) begin
+            send_byte(1'b1, 8'd1, resp);        // command byte
+            send_byte(1'b0, 8'h00, resp);       // dummy, response is the status byte
+            i = i + 1;
+            if (i > 200000) begin
+                errors = errors + 1;
+                $display("  FAIL STATUS: ready bit never set after %0d polls (last %02h)", i, resp);
+                $display("============================================================");
+                $display(" tb_sdc_mcu_read RESULT: FAIL (timeout)");
+                $display("============================================================");
+                $fatal(1, "tb_sdc_mcu_read timed out waiting for STATUS ready bit");
+            end
+        end
+        if (resp !== { 1'b1, 3'b000, sd_card_type, 2'b00 }) begin
             errors = errors + 1;
-            $display("  FAIL STATUS: got %02h want 00", resp);
+            $display("  FAIL STATUS: got %02h want %02h (ready bit set, type=%0d)",
+                      resp, { 1'b1, 3'b000, sd_card_type, 2'b00 }, sd_card_type);
         end else
-            $display("  pass STATUS: %02h", resp);
+            $display("  pass STATUS: %02h after %0d polls (ready bit set, type=%0d)", resp, i, sd_card_type);
 
         // ---- CMD 3: MCU_READ sector 100 ----
         send_byte(1'b1, 8'd3, resp);              // command byte

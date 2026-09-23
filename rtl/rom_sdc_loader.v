@@ -144,7 +144,22 @@ module rom_sdc_loader #(
     output wire [15:0]  sectors_total,
     output wire [15:0]  sector_idx_out,
     output wire  [3:0]  sd_card_stat,   // sd_reader.sv's own card_stat
-    output wire  [1:0]  sd_card_type    // 0=unknown,1=SDv1,2=SDv2,3=SDHCv2
+    output wire  [1:0]  sd_card_type,   // 0=unknown,1=SDv1,2=SDv2,3=SDHCv2
+
+    // #31: real hardware finding, not sim -- the companion's own
+    // sdc_init() waits for a specific "card ready" bit pattern
+    // (status&0xF0==0x80) before it will even attempt to browse, per
+    // src/sdc.c fetched and read directly. sd_reader.sv's own card_stat
+    // port is a raw internal FSM state number (its own case-statement
+    // index, 0-18), not a ready/not-ready flag -- passing it through
+    // directly, or returning a bare 0x00, both leave that bit permanently
+    // clear and the companion spins in sdc_init() forever ("no disk" is
+    // the visible result). This is the one clean signal the engine
+    // already has for "the card's initial power-up finished at least
+    // once": once E_INIT is left, the state machine has no path back to
+    // it except a real reset -- naturally sticky already, no extra
+    // register needed.
+    output wire         sd_card_ready
 );
 
 // ---------------------------------------------------------------------
@@ -474,6 +489,7 @@ assign loading        = (state != S_INIT) && (state != S_IDLE);
 assign load_done       = load_done_r;
 assign sectors_total   = sectors_total_r;
 assign sector_idx_out   = sector_idx;
+assign sd_card_ready   = (engine_state != E_INIT);
 
 // ---------------------------------------------------------------------
 // SDRAM write-catcher -- turns each outen/outaddr/outbyte pulse from
