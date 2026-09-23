@@ -765,12 +765,26 @@ joypad joypad_inst (
 // #32: the companion link itself -- USB HID -> joystick0/keyboard, over SPI
 // to whichever MCU answers (on-board BL616 or an external MiSTeryShield20k
 // RP2040, Dennis's call, see the port comment above; identical wiring
-// either way). `clk` just needs to be fast enough to oversample the SPI
-// clock from the MCU side -- MSXHeroTN uses its own ~27 MHz system clock
-// for this same port, so `clk_sys` (this design's own system clock) is the
-// direct equivalent, not a new choice. `reset` uses `~pll_locked`, same
-// reasoning as MSXHeroTN's own comment on this exact port: the companion
-// link and its config should survive a core reset, not be torn down by one.
+// either way). `reset` uses `~pll_locked`, same reasoning as MSXHeroTN's
+// own comment on this exact port: the companion link and its config
+// should survive a core reset, not be torn down by one.
+//
+// `.clk` CHANGED 2026-09-23, real cause of the garbled OSD content found
+// by checking a THIRD real reference, not by guessing further: this was
+// `clk_sys` (~50 MHz), while `osd_u8g2_inst` below runs on `clk_pixel`
+// (28.8 MHz) -- companion_osd_strobe/start/data cross clock domains
+// unsynchronised into a module that was never written expecting that.
+// NanoMig's own real, working instantiation (src/tang/nano20k/top.sv,
+// fetched and read, not assumed) puts its own companion (`mcu_spi`) AND
+// `osd_u8g2` on the exact SAME clock, `clk_28m` -- no exception, no
+// synchroniser, because there's no domain crossing to synchronise at all.
+// That rate is almost exactly this project's own `clk_pixel` (28.8 MHz vs
+// their 28 MHz) -- changed `.clk` here to `clk_pixel` to match that proven
+// shape exactly rather than inventing a different fix. `mcu_spi_new.v`'s
+// own comment ("if the reading side runs at 32 Mhz, this will work up to
+// 64 MHz SPI clock") only needs the local clock fast enough relative to
+// the real (modest, software-paced) Pico SPI rate -- 28.8 MHz keeps
+// comfortable headroom for that, this isn't cutting it close.
 wire [127:0] companion_keyboard;
 wire [7:0]   joystick0;
 wire [7:0]   joystick0_console;
@@ -789,7 +803,7 @@ wire [1:0]   companion_system_autofire;
 wire         companion_system_save;
 
 fpga_companion fpga_companion_inst (
-    .clk   (clk_sys),
+    .clk   (clk_pixel),
     .reset (~pll_locked),
 
     .m0s      (m0s),
@@ -1708,14 +1722,16 @@ end
 // picture -- report whether the square lands centred now, not just less
 // garbled.
 //
-// REVERTED same session: flashed alongside the richer menu content below,
-// together produced a full black screen (no game image), a bigger failure
-// than either change looks capable of on its own (neither adds real new
-// logic -- the offsets are just different constants into adders osd_u8g2
-// already has, the menu content is BSRAM init data). Not yet isolated
-// which one (or the combination) is the real cause -- reverted BOTH back
-// to the last confirmed-working state (0/0, the bare-button menu) rather
-// than leave the board on a black screen while that's still open.
+// REVERTED once already: flashed alongside richer menu content, together
+// produced a black screen. Root cause found afterward and unrelated to
+// either change: the menu-regeneration recipe was corrupting its own
+// output (source/fpga_companion/make_menu_rom.sh's own header comment has
+// the story) -- EVERY hex built that session was corrupted, including the
+// one that first rendered (garbled) successfully. That's fixed and
+// verified now (decompressed and read back clean). Retrying this offset
+// alone, one variable at a time, against the now-genuinely-clean content --
+// this exact value was never actually tested against uncorrupted content
+// before.
 //
 // REGRESSION FOUND AND FIXED, 2026-09-23: `.reset` was `1'b0` here, copying
 // the scandoubler/hdmi_di's own "clk_pixel path never reset" rule -- wrong
@@ -1765,8 +1781,8 @@ osd_u8g2 osd_u8g2_inst (
     .hs (sd_hsync),
     .vs (sd_vsync),
 
-    .x_offset (12'sd0),
-    .y_offset (10'sd0),
+    .x_offset (-12'sd64),
+    .y_offset (10'sd15),
 
     .r_in (sd_rgb[23:18]),
     .g_in (sd_rgb[15:10]),

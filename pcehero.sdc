@@ -153,13 +153,21 @@ create_clock -name clk_audio -period 20833.333 [get_nets {clk_audio}]
 # same names). Confirmed real and needed: build_nano.tcl showed a genuine
 # -2.211 ns "error"-class violation on fpga_companion_inst/mcu/spi_io_dout's
 # own CLEAR net before this was added.
+#
+# `fpga_companion_inst`'s own `.clk` moved from `clk_sys` to `clk_pixel`
+# 2026-09-23 (real cause of garbled OSD content -- see that instantiation's
+# own comment in rtl/pcehero_nano_top.v: a genuine, unsynchronised
+# clk_sys->clk_pixel crossing into osd_u8g2, fixed by matching NanoMig's own
+# proven single-clock shape instead). The two `get_clocks` lines below
+# updated to match -- the pin-pattern lines needed no change, they don't
+# name a clock.
 set_false_path -from [get_pins {fpga_companion_inst/mcu/spi_data_in?*?/?*}] -to [get_pins {fpga_companion_inst/mcu/spi_target?*?/?*}]
 set_false_path -from [get_pins {fpga_companion_inst/mcu/spi_data_in?*?/?*}] -to [get_pins {fpga_companion_inst/mcu/spi_in_data?*?/?*}]
 set_false_path -from [get_pins {fpga_companion_inst/mcu/spi_data_in_ready?*?/?*}] -to [get_pins {fpga_companion_inst/mcu/spi_data_in_readyD?*?/?*}]
-set_false_path -from [get_clocks {clk_sys}] -to [get_pins {fpga_companion_inst/mcu/spi_data_in?*?/?*}]
+set_false_path -from [get_clocks {clk_pixel}] -to [get_pins {fpga_companion_inst/mcu/spi_data_in?*?/?*}]
 set_false_path -from [get_pins {fpga_companion_inst/spi_ext?*?/?*}] -to [get_pins {fpga_companion_inst/mcu/spi_data_in?*?/?*}]
 set_false_path -from [get_pins {fpga_companion_inst/spi_ext?*?/?*}] -to [get_pins {fpga_companion_inst/mcu/spi_sr_in?*?/?*}]
-set_false_path -from [get_clocks {clk_sys}] -to [get_pins {fpga_companion_inst/mcu/spi_io_dout?*?/?*}]
+set_false_path -from [get_clocks {clk_pixel}] -to [get_pins {fpga_companion_inst/mcu/spi_io_dout?*?/?*}]
 # Not in MSXHeroTN's own list (their placement evidently didn't surface it
 # separately) but the identical mechanism: mcu_spi_new.v's `spi_io_ss` is
 # `spi_ext ? m0s[2] : spi_csn` (fpga_companion.v), a mux selected by the
