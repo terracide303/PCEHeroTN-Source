@@ -3705,11 +3705,34 @@ always @(posedge clk_ram) begin
     dbg_vdcprobe_sync2 <= dbg_vdcprobe_sync1;
 end
 
-wire [57:0] jcapture_d = { 15'b0,                    // [57:43] unused this round
-                            dbg_vdcprobe_sync2,       // [42:23] VDC/write probe, see above
-                            dbg_osd_diff_seen_sync2,  // [22]    OSD ever drew over the picture
-                            dbg_flashboot_sync2,      // [21:1]  flash-boot health, see above
-                            pll_locked };             // [0]     basic sanity
+// #31 round 4, 2026-09-23: round 3's own follow-up code read (RESUME_HERE.md,
+// the "CORRECTION" entry right above round 3's own) found vbl_seen's source,
+// o_vdisp, has had ZERO drivers anywhere in rtl/ since the 2026-09-01 VDC
+// diagnostic-port removal -- vbl_seen has never been real evidence VBlank
+// fails, on ANY build, not just this ticket's regression. The REAL vblank
+// signal, o_video_vbl (the actual VIDEO_VBL port), is proven working by this
+// file's own much older comment two screens up ("VIDEO_VBL from the VCE does
+// work -- it is what draws the border") and already has a live edge
+// detector on it (vbl_d, ~line 3047) -- just never wired into a capture bus.
+// One new bit, reusing that existing vbl_d register (not a new tap): does
+// o_video_vbl ever CHANGE at all (either edge), the whole capture window.
+// Toggle, not a single edge direction, so a build that starts mid-blank
+// cannot be missed by asking for the wrong polarity first.
+reg video_vbl_toggle_seen = 0;
+always @(posedge clk_sys)
+    if (!loading && (o_video_vbl != vbl_d)) video_vbl_toggle_seen <= 1'b1;
+reg video_vbl_toggle_seen_sync1 = 0, video_vbl_toggle_seen_sync2 = 0;
+always @(posedge clk_ram) begin
+    video_vbl_toggle_seen_sync1 <= video_vbl_toggle_seen;
+    video_vbl_toggle_seen_sync2 <= video_vbl_toggle_seen_sync1;
+end
+
+wire [57:0] jcapture_d = { 14'b0,                       // [57:44] unused this round
+                            video_vbl_toggle_seen_sync2, // [43]    REAL VBlank ever toggled
+                            dbg_vdcprobe_sync2,           // [42:23] VDC/write probe, see above
+                            dbg_osd_diff_seen_sync2,      // [22]    OSD ever drew over the picture
+                            dbg_flashboot_sync2,          // [21:1]  flash-boot health, see above
+                            pll_locked };                  // [0]    basic sanity
 
 generate
 if (JCAPTURE) begin : g_jcapture
