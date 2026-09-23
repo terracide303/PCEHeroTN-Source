@@ -3727,7 +3727,33 @@ always @(posedge clk_ram) begin
     video_vbl_toggle_seen_sync2 <= video_vbl_toggle_seen_sync1;
 end
 
-wire [57:0] jcapture_d = { 14'b0,                       // [57:44] unused this round
+// #31 round 5, 2026-09-23: round 4 disproved the video-timing theory for
+// real (video_vbl_toggle_seen=1, 30/30 samples) -- the open question is now
+// squarely why the CPU never writes anywhere (any_wr_seen=0, round 3) despite
+// visibly executing across multiple banks (bank_or=0x07). Is that real
+// forward-progressing boot code that just hasn't reached a write yet, or a
+// tight stall loop revisiting a small address range? `fetches` (~line 3251,
+// += 1 on every o_rom_a CHANGE, i.e. counts real forward motion, not just
+// activity -- a loop of 2-3 instructions still advances this every pass)
+// already exists and has never been wired into a capture bus. Captured
+// RAW (not sticky) -- round 4/round 3's untriggered 30-sample poll, 500ms
+// apart, already gives a real time series for free: if this value keeps
+// changing sample-to-sample across the whole 15s, the CPU is still making
+// forward progress the entire window (a stall loop revisiting a SMALL fixed
+// range still changes this counter every pass, but a HALT or a true infinite
+// tight loop over 1-2 addresses would plateau it -- read the low bits'
+// PATTERN across samples, not a single dark/lit verdict). Lower 14 bits only
+// (fits the bus's own remaining spare width) -- wraps mod 16384, which only
+// matters if consecutive samples land on the exact same low-14 value by
+// coincidence after wrapping; at real clk_sys fetch rates over a 500ms gap
+// that is not a realistic collision to worry about.
+reg [13:0] dbg_fetches_sync1 = 0, dbg_fetches_sync2 = 0;
+always @(posedge clk_ram) begin
+    dbg_fetches_sync1 <= fetches[13:0];
+    dbg_fetches_sync2 <= dbg_fetches_sync1;
+end
+
+wire [57:0] jcapture_d = { dbg_fetches_sync2,           // [57:44] fetches[13:0], RAW -- read as a series across samples
                             video_vbl_toggle_seen_sync2, // [43]    REAL VBlank ever toggled
                             dbg_vdcprobe_sync2,           // [42:23] VDC/write probe, see above
                             dbg_osd_diff_seen_sync2,      // [22]    OSD ever drew over the picture
