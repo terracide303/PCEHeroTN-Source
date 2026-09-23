@@ -92,6 +92,22 @@ IO_PORT "m0s[3]" PULL_MODE=UP IO_TYPE=LVCMOS33;
 IO_LOC  "m0s[4]" 51;
 IO_PORT "m0s[4]" PULL_MODE=UP IO_TYPE=LVCMOS33;
 
+// MiSTeryShield20k's own DB9 joystick port -- direct discrete switches, not
+// through the USB companion. Pins cross-checked against
+// MSXnano-MiSTle/fpga/tang9k.cst on the SAME shield, already proven there.
+IO_LOC  "db9[0]" 27;
+IO_PORT "db9[0]" PULL_MODE=UP IO_TYPE=LVCMOS33;
+IO_LOC  "db9[1]" 28;
+IO_PORT "db9[1]" PULL_MODE=UP IO_TYPE=LVCMOS33;
+IO_LOC  "db9[2]" 25;
+IO_PORT "db9[2]" PULL_MODE=UP IO_TYPE=LVCMOS33;
+IO_LOC  "db9[3]" 26;
+IO_PORT "db9[3]" PULL_MODE=UP IO_TYPE=LVCMOS33;
+IO_LOC  "db9[4]" 29;
+IO_PORT "db9[4]" PULL_MODE=UP IO_TYPE=LVCMOS33;
+IO_LOC  "db9[5]" 30;
+IO_PORT "db9[5]" PULL_MODE=UP IO_TYPE=LVCMOS33;
+
 // Boot flash, where the HuCard lives. -use_mspi_as_gpio 1 in the build script
 // is what makes these reachable. Pins from CoreSwitch's coreswitch.cst.
 IO_LOC  "mspi_cs" 60;

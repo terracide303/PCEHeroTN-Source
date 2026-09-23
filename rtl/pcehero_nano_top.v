@@ -131,6 +131,20 @@ module pcehero_nano_top (
     // without depending on that unresolved byte.
     input  wire       s2,
 
+    // #32: the MiSTeryShield20k's own DB9 joystick port -- a direct,
+    // discrete-switch path (NOT through the USB-HID companion at all), so
+    // it can prove out the joypad protocol/wiring independently of whether
+    // the companion firmware side is working. Pins and bit order cross-
+    // checked against MSXnano-MiSTle/fpga/tang9k.cst on the SAME shield
+    // (db9[0]=27/[1]=28/[2]=25/[3]=26/[4]=29/[5]=30, all active-low,
+    // PULL_MODE=UP) -- and its own real, working joy0_msx logic for which
+    // bit is which: db9[2]=Up, db9[1]=Down, db9[4]=Left, db9[3]=Right,
+    // db9[0]=Fire1, db9[5]=Fire2. Merged with the companion's joystick0
+    // below the same way MSXHeroTN merges its own two sources (an OR in
+    // active-high space, same as `~joystick0[i] & db9[j]` is in their
+    // active-low one) -- not a new technique.
+    input  wire [5:0] db9,
+
     // #32: companion SPI interface to the Tang Nano 20K's on-board BL616 OR
     // an external MiSTeryShield20k's own RP2040 (Dennis's call, 2026-09-22:
     // RP2040 first, on-board BL616 later -- both use the SAME
@@ -688,14 +702,61 @@ wire        ctrl_mem_ready;
 // needed) while a real pad's Select/Start is held, once the companion link
 // is confirmed up.
 wire [3:0] joypad_joy_in;
+// #32, 2026-09-23: Dennis's real DB9 stick, not the ported reference,
+// is the ground truth here -- "right stick is going down and down is going
+// right." MSXnano-MiSTle's own decode (Up=db9[2]/Down=db9[1]/Left=db9[4]/
+// Right=db9[3], its own joy0_msx logic) had Right and Down swapped on THIS
+// shield's actual wiring; up/left were not reported wrong, left as ported.
+// When a written source and Dennis disagree, the written source is the
+// suspect (docs/PLAN.md's own standing rule) -- db9[1]/db9[3] swapped below
+// to match what he's actually seeing, not the reference.
+//
+// pad_i (Fire1/db9[0]) reported not working -- not yet re-diagnosed; ask
+// for a fresh read after this swap before changing it, since a rotational
+// mislabeling elsewhere could also explain "does nothing" rather than "does
+// something else".
+//
+// pad_ii's keyboard fallback (companion_keyboard[16], USB HID 'M') REVERTED
+// 2026-09-23, same session: the very next flash after adding it was a black
+// screen, game not booting at all -- a real regression, and a shape this
+// project has hit before and already has a name for (#125/#112/#128,
+// RESUME_HERE.md item 1): a change with no logical connection to the boot
+// path still shifts real PLACEMENT enough to break an already-marginal,
+// pre-existing timing margin elsewhere (the standing #121 IO_sdram_dq
+// risk), even when the crude worst-slack NUMBER checked afterward looks
+// unremarkable. `companion_keyboard` had no fanout anywhere before this --
+// consuming even one bit of it forces the whole 128-bit keyboard decoder in
+// source/fpga_companion/hid.v (previously fully dead-code-eliminated) to
+// actually synthesize and place for the first time, a much bigger physical
+// disruption than the direction swap above. Reverted to isolate it per the
+// one-variable-at-a-time rule (RESUME_HERE.md's own audio-bug precedent) --
+// confirm the boot regression is really gone before trying the M-key
+// feature again, more carefully (a narrower slice of `keyboard`, not the
+// full 128 bits, is the likely next attempt).
+//
+// DIAGNOSTIC ATTEMPT REVERTED, 2026-09-23: wiring db9[0] into pad_ii as well
+// (to test I-vs-II blind) ALSO black-screened the boot, same as the M-key
+// attempt above, even though this change added no new dead logic (db9[0]
+// already had full fanout via pad_i) -- unlike that one, this doesn't fit
+// "reviving a large dead subsystem shifts placement" as an explanation.
+// Real, more worrying reading: clk_sys's own margin has been shrinking with
+// every addition this session (see the build-by-build numbers in
+// docs/PLAN.md #32's notes) and is now thin enough that even a single extra
+// OR-gate input can be the straw that tips the standing #121 IO_sdram_dq
+// risk into actually corrupting a real boot -- not a defect in this specific
+// change, a symptom of how little margin is left on THIS build shape.
+// Reverted rather than pushed further -- further pad_* wiring changes on
+// this exact build should be treated as real risk, not routine, until
+// margin is recovered or the #121 risk itself is addressed (both bigger,
+// separate jobs, not something to improvise mid-diagnosis).
 joypad joypad_inst (
     .joy_out_sel (o_joy_out[0]),
-    .pad_up      (joystick0[3]),
-    .pad_down    (joystick0[2]),
-    .pad_left    (joystick0[1]),
-    .pad_right   (joystick0[0]),
-    .pad_i       (joystick0[4]),
-    .pad_ii      (joystick0[5]),
+    .pad_up      (joystick0[3] | ~db9[2]),
+    .pad_down    (joystick0[2] | ~db9[3]),
+    .pad_left    (joystick0[1] | ~db9[4]),
+    .pad_right   (joystick0[0] | ~db9[1]),
+    .pad_i       (joystick0[4] | ~db9[0]),
+    .pad_ii      (joystick0[5] | ~db9[5]),
     .pad_select  (1'b0),
     .pad_run     (s2_pressed),
     .joy_in      (joypad_joy_in)
@@ -738,9 +799,9 @@ fpga_companion fpga_companion_inst (
     .spi_dat  (spi_dat),
     .spi_irqn (spi_irqn),
 
-    .keyboard          (companion_keyboard),   // #32: not consumed yet -- no
-                                                // keyboard-driven feature in
-                                                // this build
+    .keyboard          (companion_keyboard),   // #32: unconsumed again --
+                                                // reverted, see joypad_inst's
+                                                // own comment below
     .joystick0         (joystick0),
     .joystick0_console (joystick0_console),    // #32: captured, not decoded --
                                                 // see the joypad_inst comment
@@ -1617,12 +1678,31 @@ end
 // line/frame period (its own header), these are just fine trim. NOT yet
 // confirmed against a real picture (needs Dennis's eyes on a real screen,
 // not guessed here); revisit if the overlay turns out visibly off-center.
+//
+// REGRESSION FOUND AND FIXED, 2026-09-23: `.reset` was `1'b0` here, copying
+// the scandoubler/hdmi_di's own "clk_pixel path never reset" rule -- wrong
+// for THIS module specifically. Their rule holds because neither has a
+// register whose job is "start in a known off state"; osd_u8g2's `enabled`
+// (module source, its own `if(reset) enabled <= 1'b0`) is exactly that, and
+// with reset tied permanently low it never received that pulse at all --
+// left to whatever the silicon powers up with, unverified, the same class
+// of assumption this project has already been burned by once (S1's own
+// initial-value history, RESUME_HERE.md). Real-hardware symptom this round,
+// Dennis: "the game boots but i get artifacts after a few secs (lines on
+// top and bottom and weird artifacts during the logo in demo mode)" --
+// consistent with `enabled` powering up asserted, drawing the border/shadow
+// rectangle from boot regardless of any real OSD command, worse over
+// busier content. Fixed: `reset` now `~pll_locked` (`fpga_companion_inst`,
+// just above, already uses the same signal safely). Does NOT reintroduce
+// the pll_locked glitch hazard `sys_rst_n`'s own comment documents (~line
+// 185) -- that hazard is specific to gating the CORE's reset counter, where
+// a glitch restarts the whole boot sequence; here a glitch only re-forces
+// `enabled` back to its safe default (hidden), never producing new garbage.
 wire [23:0] osd_rgb;
 wire [5:0]  osd_r6, osd_g6, osd_b6;
 osd_u8g2 osd_u8g2_inst (
     .clk   (clk_pixel),
-    .reset (1'b0),          // clk_pixel path never reset, same rule as the
-                            // scandoubler/hdmi_di immediately below
+    .reset (~pll_locked),
 
     .data_in_strobe (companion_osd_strobe),
     .data_in_start  (companion_osd_start),
