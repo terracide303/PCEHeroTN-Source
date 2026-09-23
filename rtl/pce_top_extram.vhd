@@ -240,7 +240,24 @@ entity pce_top is
 		DBG_VDC_WDATA    : out std_logic_vector(7 downto 0);
 		DBG_VDC_WSTB     : out std_logic;
 		DBG_VDC_ARMAX    : out std_logic_vector(4 downto 0);
-		DBG_VDC_INITDONE : out std_logic
+		DBG_VDC_INITDONE : out std_logic;
+
+		-- #31 round 6, 2026-09-23: real hardware ANY-write-cycle strobe.
+		-- The top-level jcapture2 bus has been reading o_any_wr/o_ar/o_ram_we/
+		-- o_ram_sel/o_vdc_irq_n/o_vdisp -- ALL of them declared wires in
+		-- pcehero_nano_top.v with ZERO connection to this entity's own port
+		-- list (confirmed by reading this entire port list end to end: no
+		-- ANY_REG_WR-class port has existed here since the 2026-09-01 removal,
+		-- and no VDC0_IRQ_N port was ever re-added either -- only the five
+		-- DBG_VDC_* ports above are real). Every "any_wr_seen=0"/"vdc_irq_seen=1"
+		-- reading rounds 3-5 reported was therefore reading an undriven wire,
+		-- not real CPU write behaviour -- see RESUME_HERE.md's own correction.
+		-- Same registered-snapshot technique as DBG_VDC_WSTB above (no
+		-- datapath effect): CPU_CE and not CPU_WR_N is true on ANY completed
+		-- CPU write cycle, to ANY address, hardware I/O or RAM or VDC alike --
+		-- genuinely the "any_wr" signal this project has been trying to read
+		-- since round 3.
+		DBG_CPU_WR       : out std_logic
 	);
 end pce_top;
 
@@ -295,6 +312,7 @@ signal dbg_vdc_wdata_r	: std_logic_vector(7 downto 0) := (others => '0');
 signal dbg_vdc_wstb_r	: std_logic := '0';
 signal dbg_vdc_armax_r	: std_logic_vector(4 downto 0) := (others => '0');
 signal dbg_vdc_initdone_r: std_logic := '0';
+signal dbg_cpu_wr_r    : std_logic := '0';
 signal VRAM0_READ   : std_logic;
 signal VRAM0_WRITE  : std_logic;
 signal VRAM0_ADDR   : std_logic_vector(15 downto 0);
@@ -630,6 +648,24 @@ DBG_VDC_WDATA    <= dbg_vdc_wdata_r;
 DBG_VDC_WSTB     <= dbg_vdc_wstb_r;
 DBG_VDC_ARMAX    <= dbg_vdc_armax_r;
 DBG_VDC_INITDONE <= dbg_vdc_initdone_r;
+
+-- #31 round 6: registered snapshot of ANY CPU write cycle, any address --
+-- separate process, own signal, so this specific fix cannot be confused with
+-- or accidentally merged into the VDC-only tap above. Same style: 1-clk
+-- pulse, cleared by RESET, no datapath effect (dbg_cpu_wr_r feeds only this
+-- one output port).
+process( CLK )
+begin
+	if rising_edge( CLK ) then
+		if RESET = '1' then
+			dbg_cpu_wr_r <= '0';
+		else
+			dbg_cpu_wr_r <= CPU_CE and (not CPU_WR_N);
+		end if;
+	end if;
+end process;
+
+DBG_CPU_WR <= dbg_cpu_wr_r;
 
 generate_SGX: if (LITE = 0) generate begin
 

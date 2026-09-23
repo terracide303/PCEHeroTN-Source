@@ -492,6 +492,24 @@ wire o_video_vbl;
 // VDC vblank-interrupt diagnostic. Declared here because the instantiation
 // below references them; the LED mapping and the truth table they decide are
 // documented at the led[] assignments.
+//
+// #31 round 6, 2026-09-23, CORRECTION: EVERY wire below (not just the three
+// the earlier round-3/4 correction caught -- o_vdisp/o_cpuwr_pend/o_slot_cpu)
+// has ZERO connection anywhere in the CURRENT pce_top instantiation
+// (rtl/pce_top_extram.vhd's real entity port list, read end to end -- no
+// VDC0_IRQ_N port, no ANY_REG_WR-class port, nothing beyond the five
+// DBG_VDC_* ports, has existed here since the 2026-09-01 diagnostic-port
+// removal). o_vdc_irq_n, o_ar, o_any_wr, o_ram_we, o_ram_sel, o_cr_ie_vc,
+// o_irq_vbl, o_cr_ie_rc, o_irq_rcr, o_irq_any, o_vce_wr, o_vdc_wr are ALL
+// permanently-undriven dangling wires. Every sticky latch reading them
+// (any_wr_seen, ar_or, ar_nonzero_seen, ar2_seen, ram_sel_seen,
+// cpuwr_pend_seen, vce_written, vdc_written, irq_vbl_s, ie_any_s,
+// vdc_irq_seen, irq1_low_seen) has been latching a constant, synthesis-
+// resolved value since before this ticket started -- rounds 2-5's own
+// "any_wr_seen=0"/"vdc_irq_seen=1" readings prove nothing about real CPU
+// write behaviour. Kept declared (so every existing latch below still
+// elaborates unchanged, a correction not a rewrite) but no longer trusted --
+// see w_dbg_cpu_wr below for the one real replacement built this round.
 wire o_vdc_irq_n;
 wire o_vce_wr, o_vdc_wr;
 wire o_vram_write_raw, o_vram_a15;
@@ -513,6 +531,11 @@ wire [7:0] w_dbg_vdc_wdata;
 wire       w_dbg_vdc_wstb;
 wire [4:0] w_dbg_vdc_armax;
 wire       w_dbg_vdc_initdone;
+
+// #31 round 6: the one real fix for the dead o_any_wr/o_ar/o_ram_we/
+// o_ram_sel/o_vdc_irq_n/o_vdisp family above -- a genuinely driven port,
+// added to pce_top_extram.vhd the same way the five DBG_VDC_* ports were.
+wire       w_dbg_cpu_wr;
 
 // ---------------------------------------------------------------------------
 // **#103: the CPU 8 KB work RAM, served from SDRAM.**
@@ -1089,7 +1112,8 @@ pce_top #(.USE_INTERNAL_RAM((WRAM_SDRAM || WRAM_BRAM) ? 0 : 1)) pce (
     .DBG_VDC_WDATA    (w_dbg_vdc_wdata),
     .DBG_VDC_WSTB     (w_dbg_vdc_wstb),
     .DBG_VDC_ARMAX    (w_dbg_vdc_armax),
-    .DBG_VDC_INITDONE (w_dbg_vdc_initdone)
+    .DBG_VDC_INITDONE (w_dbg_vdc_initdone),
+    .DBG_CPU_WR       (w_dbg_cpu_wr)
 );
 
 // ---------------------------------------------------------------------------
@@ -3137,6 +3161,9 @@ reg ram_read_nonzero = 0;
 // Does the CPU ever ADDRESS the work RAM page? Needs MPR1 = $F8 from TAM #$02.
 reg ram_sel_seen = 0;
 // Sanity: does the CPU write ANYWHERE? If this is dark, nothing else matters.
+// STILL reads the dead o_any_wr (see the correction above w_dbg_cpu_wr's own
+// declaration) -- kept as-is so this specific latch's history is legible;
+// any_wr_real_seen right below is the trustworthy replacement.
 reg any_wr_seen = 0;
 always @(posedge clk_sys) begin
     if (!loading && o_ram_we)          ram_write_seen   <= 1'b1;
@@ -3144,6 +3171,15 @@ always @(posedge clk_sys) begin
     if (!loading && o_any_wr)          any_wr_seen      <= 1'b1;
     if (!loading && o_ram_do != 8'd0)  ram_read_nonzero <= 1'b1;
 end
+
+// #31 round 6: the real replacement, driven by w_dbg_cpu_wr (genuinely wired
+// to pce_top_extram.vhd's new DBG_CPU_WR port -- CPU_CE and not CPU_WR_N,
+// any address, any write cycle). Not gated on !loading: the whole point this
+// round is to also catch a write during a repeated/held reset, if that is
+// what is actually happening -- loading only ever gates the flash-copy
+// phase, unrelated to reset_n.
+reg any_wr_real_seen = 0;
+always @(posedge clk_sys) if (w_dbg_cpu_wr) any_wr_real_seen <= 1'b1;
 
 // AR held exactly 2 -- re-checked, since the sticky OR cannot distinguish
 // "selected register 2" from "held a value with bit 1 set".
@@ -3680,22 +3716,31 @@ end
 //                      DARK, the two disagree: a real, narrow lead pointing
 //                      at o_vdisp specifically rather than VDC vblank
 //                      generation as a whole.
-//   slot_cpu_seen      the memory-arbitration slot machine ever reaches a
-//                      CPU slot at all. Dark here means the CPU never gets
-//                      a bus cycle, upstream of everything else -- a
-//                      starvation/arbitration fault, not a VDC fault.
-//   ie_any_s           the CPU ever enables interrupts (IE bits set). Dark
-//                      + irq_vbl_s lit means an IRQ condition exists but is
-//                      masked -- expected during early init, not itself a
-//                      fault unless it stays dark the whole capture window.
+//   slot_cpu_seen      WAS the memory-arbitration slot-machine tap -- o_slot_cpu
+//                      is a confirmed dead wire (see the correction above
+//                      o_vdc_irq_n's declaration), so this bit position is
+//                      REPURPOSED, round 6: core_ran, the sticky "was
+//                      reset_n ever high" latch (~line 2350) -- answers
+//                      round 5's own "never reaching/completing the boot
+//                      prologue" candidate directly: dark here across the
+//                      whole capture means reset_n has never once gone high.
+//   ie_any_s           WAS the "CPU ever enables interrupts" tap -- o_cr_ie_vc/
+//                      o_cr_ie_rc are ALSO confirmed dead wires (round 6's own
+//                      correction, see above). REPURPOSED, round 6:
+//                      any_wr_real_seen, driven by the new, genuinely-wired
+//                      DBG_CPU_WR port (pce_top_extram.vhd) -- CPU_CE and not
+//                      CPU_WR_N, any address. THIS is the real replacement
+//                      for any_wr_seen (still in this bus, still dead, kept
+//                      for continuity only -- see any_wr_seen's own
+//                      declaration comment).
 //   bank_or[4:0]       sticky OR of every ROM bank (o_rom_a[17:13]) ever
 //                      addressed -- which banks the CPU has actually
 //                      reached, finer-grained than above8k_seen's single
 //                      bit, for free (already computed, never captured).
-//   ar_or[4:0]         sticky OR of every AR value ever held -- which VDC
-//                      registers (if any) the CPU has selected, beyond the
-//                      single ar2_seen bit.
-wire [19:0] dbg_vdcprobe_d = { ar_or, bank_or, ie_any_s, slot_cpu_seen,
+//   ar_or[4:0]         DEAD -- o_ar has zero drivers (round 6 correction).
+//                      Kept in the bus only so its bit position doesn't
+//                      shift every other field's meaning; do not trust it.
+wire [19:0] dbg_vdcprobe_d = { ar_or, bank_or, any_wr_real_seen, core_ran,
                                 irq_vbl_s, vdc_written, vce_written,
                                 cpuwr_pend_seen, ar2_seen, ar_nonzero_seen,
                                 ram_sel_seen, any_wr_seen };
@@ -3753,9 +3798,14 @@ always @(posedge clk_ram) begin
     dbg_fetches_sync2 <= dbg_fetches_sync1;
 end
 
+// #31 round 6, 2026-09-23: dbg_vdcprobe_d's own local bit 8 (was
+// slot_cpu_seen) and bit 9 (was ie_any_s) are repurposed in place -- core_ran
+// and any_wr_real_seen, see the comments at dbg_vdcprobe_d's own declaration
+// above. Bus width UNCHANGED (still 58 bits) -- a correction to what two
+// existing dead bits mean, not new instrumentation cost.
 wire [57:0] jcapture_d = { dbg_fetches_sync2,           // [57:44] fetches[13:0], RAW -- read as a series across samples
                             video_vbl_toggle_seen_sync2, // [43]    REAL VBlank ever toggled
-                            dbg_vdcprobe_sync2,           // [42:23] VDC/write probe, see above
+                            dbg_vdcprobe_sync2,           // [42:23] VDC/write probe, see above -- bits 18/17 now core_ran/any_wr_real_seen
                             dbg_osd_diff_seen_sync2,      // [22]    OSD ever drew over the picture
                             dbg_flashboot_sync2,          // [21:1]  flash-boot health, see above
                             pll_locked };                  // [0]    basic sanity
