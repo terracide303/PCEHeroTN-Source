@@ -1,3 +1,11 @@
+// Vendored from MSXnano-MiSTle/CoreSwitch's own copy (Apache-2.0,
+// MiSTle-Dev/FPGA-Companion upstream). #30 made one deliberate change: added
+// sdc_inst (source/fpga_companion/sdc.v, new, not vendored) and its ports,
+// to decode the SDC target's (SPI target 3) core-initiated INSERTED/DIRECT
+// commands -- the upstream copy left mcu_sdc_strobe/mcu_sdc_din wired to
+// nothing at all (mcu_sdc_din tied to 8'h00), the same kind of silent gap
+// that #32 found in the OSD path (missing menu ROM). Everything else in
+// this file is unmodified.
 module fpga_companion (
     input        clk,
     input        reset,
@@ -38,7 +46,17 @@ module fpga_companion (
     output [1:0] system_keyboard,
     output       system_db9_port,
     output [1:0] system_autofire,
-    output       system_save
+    output       system_save,
+
+    // SDC channel (SPI target 3), core-initiated direction only -- see
+    // source/fpga_companion/sdc.v for the command layout and why CORE_RW
+    // (per-sector) isn't decoded here.
+    output        sdc_inserted_strobe,
+    output [7:0]  sdc_inserted_drive,
+    output [31:0] sdc_inserted_size,
+    output        sdc_direct_strobe,
+    output [7:0]  sdc_direct_drive,
+    output [31:0] sdc_direct_start_sector
 );
 
 wire mcu_hid_strobe;
@@ -112,6 +130,22 @@ mcu_spi mcu (
         .mcu_hid_din(hid_data_out),
         .mcu_osd_din(8'b00000000),
         .mcu_sdc_din(8'b00000000)
+        );
+
+sdc sdc_inst (
+        .clk(clk),
+        .reset(reset),
+
+        .data_in_strobe(mcu_sdc_strobe),
+        .data_in_start(mcu_start),
+        .data_in(mcu_data_out),
+
+        .inserted_strobe(sdc_inserted_strobe),
+        .inserted_drive(sdc_inserted_drive),
+        .inserted_size(sdc_inserted_size),
+        .direct_strobe(sdc_direct_strobe),
+        .direct_drive(sdc_direct_drive),
+        .direct_start_sector(sdc_direct_start_sector)
         );
 
 wire [7:0] int_ack;

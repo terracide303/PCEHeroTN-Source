@@ -65,10 +65,15 @@ set_device GW2AR-LV18QN88C8/I7 -device_version C
 # --- ours -------------------------------------------------------------------
 add_file rtl/pcehero_nano_top.v
 add_file rtl/joypad.v      ;# #32: joypad I/O-port protocol decode
-add_file source/fpga_companion/fpga_companion.v  ;# #32: vendored unmodified from
-add_file source/fpga_companion/hid.v              ;# MSXnano-MiSTle/CoreSwitch's own
-add_file source/fpga_companion/mcu_spi_new.v       ;# already-working copy (Apache-2.0,
-add_file source/fpga_companion/sys_ctrl.v          ;# MiSTle-Dev/FPGA-Companion upstream)
+add_file source/fpga_companion/fpga_companion.v  ;# #32: vendored from MSXnano-MiSTle/
+add_file source/fpga_companion/hid.v              ;# CoreSwitch's own already-working
+add_file source/fpga_companion/mcu_spi_new.v       ;# copy (Apache-2.0, MiSTle-Dev/
+add_file source/fpga_companion/sys_ctrl.v          ;# FPGA-Companion upstream). #30 added
+                                                    ;# one new instance (sdc_inst) and its
+                                                    ;# ports to fpga_companion.v itself --
+                                                    ;# no longer unmodified, see its header.
+add_file source/fpga_companion/sdc.v   ;# #30: new, not vendored -- decodes SPI_SDC_INSERTED/
+                                        ;# DIRECT (SPI target 3), see the file's own header
 add_file source/fpga_companion/osd_u8g2.v  ;# F12 OSD overlay, vendored unmodified from
                                             ;# MSXnano-MiSTle (itself MiSTle-Dev/MiSTeryNano
                                             ;# upstream), GPLv3 -- see the file's own header

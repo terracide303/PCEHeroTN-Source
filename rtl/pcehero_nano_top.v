@@ -802,6 +802,19 @@ wire         companion_system_db9_port;
 wire [1:0]   companion_system_autofire;
 wire         companion_system_save;
 
+// #30: SDC target (3), core-initiated INSERTED/DIRECT -- clk_pixel domain,
+// same as fpga_companion_inst itself (no crossing introduced here). Not yet
+// consumed: rtl/rom_sdc_loader.v (clk_sys domain, still to be written) will
+// need its own real synchronizer to cross these into the SD-reading state
+// machine, the same discipline #32's CDC bug taught the hard way -- do not
+// wire these into a clk_sys consumer without one.
+wire        companion_sdc_inserted_strobe;
+wire [7:0]  companion_sdc_inserted_drive;
+wire [31:0] companion_sdc_inserted_size;
+wire        companion_sdc_direct_strobe;
+wire [7:0]  companion_sdc_direct_drive;
+wire [31:0] companion_sdc_direct_start_sector;
+
 fpga_companion fpga_companion_inst (
     .clk   (clk_pixel),
     .reset (~pll_locked),
@@ -841,7 +854,14 @@ fpga_companion fpga_companion_inst (
     .system_keyboard    (companion_system_keyboard),
     .system_db9_port    (companion_system_db9_port),
     .system_autofire    (companion_system_autofire),
-    .system_save        (companion_system_save)
+    .system_save        (companion_system_save),
+
+    .sdc_inserted_strobe     (companion_sdc_inserted_strobe),
+    .sdc_inserted_drive      (companion_sdc_inserted_drive),
+    .sdc_inserted_size       (companion_sdc_inserted_size),
+    .sdc_direct_strobe       (companion_sdc_direct_strobe),
+    .sdc_direct_drive        (companion_sdc_direct_drive),
+    .sdc_direct_start_sector (companion_sdc_direct_start_sector)
 );
 
 // #103: USE_INTERNAL_RAM follows the WRAM_SDRAM / WRAM_BRAM knobs -- either
