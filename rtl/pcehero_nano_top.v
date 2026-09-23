@@ -3628,7 +3628,85 @@ always @(posedge clk_ram) begin
     dbg_osd_diff_seen_sync1 <= dbg_osd_diff_seen;
     dbg_osd_diff_seen_sync2 <= dbg_osd_diff_seen_sync1;
 end
-wire [57:0] jcapture_d = { 35'b0,                    // [57:23] unused this round
+
+// #31 round 3, 2026-09-23: round 2 proved the CPU fetches/executes ROM
+// correctly (any_fetch_seen/vec_*/reset_vec_ok/above8k_seen all lit, no
+// mism_* content fault) but vbl_seen AND ram_write_seen are BOTH dark --
+// the CPU never writes work RAM and a full VBlank never completes. That
+// leaves two very different real causes still unseparated: the CPU could
+// be stalled upstream of ANY write at all (never reaches the memory-slot
+// arbiter, or executes pure read/branch code this whole time), or it could
+// genuinely be programming the VDC/VCE (register selects, port writes)
+// without those writes ever reaching work RAM specifically, while VDC's
+// own vblank generation independently never toggles for an unrelated
+// reason. Round 3 answers which, at ZERO new logic cost: every signal
+// below is an EXISTING sticky latch (~line 3135 on, #14/#40 vintage) that
+// was never wired into a capture bus before now -- this is a rewire, not
+// new instrumentation. One real thing to watch for while reading results:
+// this file's own round-4 history (~line 3327) once found o_vdc_irq_n/
+// o_irq_vbl/o_vdc_wr/o_vdc_wr_a with ZERO real drivers, a dead-wire fault
+// that made vdc_written/irq_vbl_s/vce_written latch constant 0 for reasons
+// having nothing to do with the CPU. Round 2 already proved o_vdc_irq_n is
+// NOT dead now (vdc_irq_seen lit for real) -- but o_vdc_wr/o_vce_wr/
+// o_irq_vbl are separate wires and that specific PA2091 was never
+// reconfirmed fixed for them. If vdc_written/vce_written/irq_vbl_s all
+// come back dark while ar_nonzero_seen/any_wr_seen are lit (CPU clearly
+// writing SOMEWHERE), treat that as a live candidate for the same old
+// dead-wire class, not a new finding about CPU behaviour -- check the
+// pce_top instantiation's own port list before trusting a dark reading
+// here at face value.
+//
+//   any_wr_seen       the CPU issues a write instruction to ANYTHING, any
+//                      address. Dark here voids every reading below it --
+//                      the CPU is not storing anywhere, full stop.
+//   ram_sel_seen       MPR1 was ever set to $F8 (work RAM page selected).
+//                      Dark + any_wr_seen lit -- writes are going somewhere
+//                      that is not work RAM (zero page under a different
+//                      MPR, or straight to hardware ports).
+//   ar_nonzero_seen /
+//   ar2_seen           the VDC address register was ever written at all /
+//                       ever selected exactly register 2 (VRAM data port)
+//                       -- the CPU attempting to program the VDC.
+//   cpuwr_pend_seen    a VRAM write was actually ACCEPTED by the VDC (not
+//                      just requested) -- separates "selected the register"
+//                      from "the write really landed".
+//   vce_written /
+//   vdc_written        direct write-strobe taps on o_vce_wr / o_vdc_wr --
+//                      see the dead-wire caution above before trusting a
+//                      dark reading alone.
+//   irq_vbl_s          sticky o_irq_vbl (the VDC's own interrupt-flag-level
+//                      vblank signal) -- if this is LIT while vbl_seen
+//                      (the o_vdisp falling-edge detector, round 2) stays
+//                      DARK, the two disagree: a real, narrow lead pointing
+//                      at o_vdisp specifically rather than VDC vblank
+//                      generation as a whole.
+//   slot_cpu_seen      the memory-arbitration slot machine ever reaches a
+//                      CPU slot at all. Dark here means the CPU never gets
+//                      a bus cycle, upstream of everything else -- a
+//                      starvation/arbitration fault, not a VDC fault.
+//   ie_any_s           the CPU ever enables interrupts (IE bits set). Dark
+//                      + irq_vbl_s lit means an IRQ condition exists but is
+//                      masked -- expected during early init, not itself a
+//                      fault unless it stays dark the whole capture window.
+//   bank_or[4:0]       sticky OR of every ROM bank (o_rom_a[17:13]) ever
+//                      addressed -- which banks the CPU has actually
+//                      reached, finer-grained than above8k_seen's single
+//                      bit, for free (already computed, never captured).
+//   ar_or[4:0]         sticky OR of every AR value ever held -- which VDC
+//                      registers (if any) the CPU has selected, beyond the
+//                      single ar2_seen bit.
+wire [19:0] dbg_vdcprobe_d = { ar_or, bank_or, ie_any_s, slot_cpu_seen,
+                                irq_vbl_s, vdc_written, vce_written,
+                                cpuwr_pend_seen, ar2_seen, ar_nonzero_seen,
+                                ram_sel_seen, any_wr_seen };
+reg [19:0] dbg_vdcprobe_sync1 = 0, dbg_vdcprobe_sync2 = 0;
+always @(posedge clk_ram) begin
+    dbg_vdcprobe_sync1 <= dbg_vdcprobe_d;
+    dbg_vdcprobe_sync2 <= dbg_vdcprobe_sync1;
+end
+
+wire [57:0] jcapture_d = { 15'b0,                    // [57:43] unused this round
+                            dbg_vdcprobe_sync2,       // [42:23] VDC/write probe, see above
                             dbg_osd_diff_seen_sync2,  // [22]    OSD ever drew over the picture
                             dbg_flashboot_sync2,      // [21:1]  flash-boot health, see above
                             pll_locked };             // [0]     basic sanity
