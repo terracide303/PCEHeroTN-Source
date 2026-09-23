@@ -69,7 +69,7 @@ module tb_romload_bank2;
         .ram_write(ram_write), .ram_dout(ram_dout), .ram_dout_w(ram_dout_w),
         .ram_dout_w2(ram_dout_w2),  // #wideline
         .ram_busy(ram_busy),
-        .rom_a(rom_a), .rom_rd(rom_rd), .rom_clken(rom_clken),
+        .rom_a(rom_a), .rom_rd(rom_rd), .rom_clken(rom_clken), .cache_invalidate(1'b0),
         .rom_do(rom_do), .rom_rdy(rom_rdy), .rom_hit(rom_hit),
         .loading(loading), .rom_ok(rom_ok), .sdram_ok(sdram_ok)
     );

@@ -266,7 +266,7 @@ module tb_cdc;
         .ram_addr(ram_addr_raw), .ram_din(ram_din_raw), .ram_req(ram_req_raw),
         .ram_write(ram_write_raw),
         .ram_dout(rl_do), .ram_dout_w(rl_dw), .ram_busy(rl_busy),
-        .rom_a(rom_a), .rom_rd(rom_rd), .rom_clken(rom_clken),
+        .rom_a(rom_a), .rom_rd(rom_rd), .rom_clken(rom_clken), .cache_invalidate(1'b0),
         .rom_do(rom_do), .rom_rdy(rom_rdy), .rom_hit(rom_hit),
         .loading(loading), .rom_ok(rom_ok), .sdram_ok(sdram_ok)
     );

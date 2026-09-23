@@ -418,7 +418,38 @@ wire s1_pressed  = ~s1_db;                // #32: same debounced level, reused a
 // unconditionally now, S1 no longer has a say in it.
 // `reset_n` itself (= sys_rst_n & ~loading & ~vram_clearing) is now
 // pce_reset_seq's own output (#112), declared above.
-wire core_reset = ~reset_n;
+// #31 round 7: an OSD-picked game load (rom_sdc_loader_inst's own
+// load_done, a genuine one-cycle pulse in the clk_sys domain -- that
+// module's own port comment) needs to restart the CPU so it fetches from
+// the JUST-OVERWRITTEN SDRAM content instead of continuing to execute
+// whatever it had cached/was running from the OLD ROM. A single clk_sys
+// cycle is not trusted as a real CPU reset on its own -- every OTHER
+// reset in this design is held for a deliberate multi-millisecond pass
+// (pce_reset_seq.v's own ~6-12ms VRAM-clear pace), never a single pulse --
+// so this stretches load_done into an 18-bit counter's worth (2^18 clk_sys
+// cycles =~ 6.07ms at 43.2MHz), matching that same established convention
+// rather than trusting a marginal one-cycle pulse to reliably reset every
+// piece of internal HuC6280/VDC state.
+//
+// Deliberately separate from `cold_reset`/COLD_RESET (unchanged, still
+// `~reset_n`, still only a real power-on event) -- COLD_RESET's real job
+// (per pce_top_extram.vhd's own header, battery-backed save RAM init) has
+// nothing to do with picking a different game mid-session, and should not
+// fire on every OSD reload.
+reg [17:0] sdc_soft_reset_cnt    = 18'd0;
+reg        sdc_soft_reset_active = 1'b0;
+always @(posedge clk_sys) begin
+    if (sdc_load_done) begin
+        sdc_soft_reset_active <= 1'b1;
+        sdc_soft_reset_cnt    <= 18'd0;
+    end else if (sdc_soft_reset_active) begin
+        if (&sdc_soft_reset_cnt) sdc_soft_reset_active <= 1'b0;
+        else                     sdc_soft_reset_cnt    <= sdc_soft_reset_cnt + 1'b1;
+    end
+end
+wire sdc_soft_reset = sdc_soft_reset_active;
+
+wire core_reset = ~reset_n | sdc_soft_reset;
 wire cold_reset = ~reset_n;
 
 // ---------------------------------------------------------------------------
@@ -643,11 +674,63 @@ wire        wram_rdy_eff    = WRAM_BRAM ? wram_bram_rdy : wram_rdy;
 assign      wram_ext_di     = WRAM_BRAM ? wram_bram_dout : wram_sdram_ext_di;
 
 wire        rom_rdy_ldr;
-wire [22:0] ldr_ram_addr;
-wire [7:0]  ldr_ram_din;
-wire        ldr_ram_req, ldr_ram_write;
+// #31 round 7: rom_loader.v's own RAW output -- was named ldr_ram_addr/
+// etc and fed the rom_client adapter directly. Renamed _raw_ so those
+// names can become the ARBITRATED bus below instead (rom_client's own
+// connections are unchanged -- it still reads ldr_ram_addr/din/req/write,
+// just now a mux output rather than a direct wire).
+wire [22:0] ldr_raw_ram_addr;
+wire [7:0]  ldr_raw_ram_din;
+wire        ldr_raw_ram_req, ldr_raw_ram_write;
 wire        ldr_ram_wword;
 wire [15:0] ldr_ram_din16;
+
+// #31 round 7: rom_sdc_loader_inst's own SDRAM write-catcher output --
+// real, sim-proven (sim/tb_rom_sdc_loader.v: PASS, 0 errors) but was left
+// disconnected until now (see that instance's own header comment above).
+wire [22:0] sdc_ram_addr;
+wire [7:0]  sdc_ram_din;
+wire        sdc_ram_req, sdc_ram_write;
+
+// #31 round 7: mutual-exclusion arbiter over the ROM channel's shared bus,
+// same priority-mux idiom as wram_active_eff above (one flag, one owner at
+// a time) -- NOT a new arbitration primitive. SD only takes a NEW grant
+// while rom_loader.v is genuinely idle (ldr_raw_ram_req low -- no fetch or
+// prefetch in flight, and never mid-transaction since S_WRITE/S_FETCH/
+// S_PREFETCH are the only states that assert it and are all short,
+// bounded bursts); once granted, SD keeps the bus until its OWN one-byte
+// write completes (its req drops naturally, W_WAIT -> W_IDLE in
+// rom_sdc_loader.v), never yanked mid-write either way. Safe for
+// rom_loader.v specifically because every ram_busy-reading state
+// transition in that module is reachable only from a state where its OWN
+// ram_req is already asserted (checked directly, rtl/rom_loader.v) -- an
+// SD-owned busy pulse while rom_loader.v is idle (req low) cannot perturb
+// it. rom_sdc_loader_inst's own write-catcher is content to wait
+// indefinitely for a grant (W_REQ just re-asserts its held address/data
+// every cycle until ram_busy actually rises), so a rom_loader.v fetch in
+// flight when SD wants to start merely delays the grant by one short,
+// bounded round trip -- matching the "ample slack... several-cycle SDRAM
+// round trip between bytes" reasoning rom_sdc_loader.v's own header
+// already gives for why this needs no FIFO.
+reg sdc_owns_bus = 1'b0;
+always @(posedge clk_sys) begin
+    if (!ldr_raw_ram_req && !sdc_ram_req)
+        sdc_owns_bus <= 1'b0;
+    else if (!ldr_raw_ram_req && !sdc_owns_bus)
+        sdc_owns_bus <= sdc_ram_req;
+end
+
+wire [22:0] ldr_ram_addr  = sdc_owns_bus ? sdc_ram_addr  : ldr_raw_ram_addr;
+wire [7:0]  ldr_ram_din   = sdc_owns_bus ? sdc_ram_din   : ldr_raw_ram_din;
+wire        ldr_ram_req   = sdc_owns_bus ? sdc_ram_req   : ldr_raw_ram_req;
+wire        ldr_ram_write = sdc_owns_bus ? sdc_ram_write : ldr_raw_ram_write;
+
+// Fed to rom_sdc_loader_inst's own .ram_busy() port -- only the real
+// rom_b2_busy while SD actually owns the bus; 0 otherwise, so its
+// write-catcher's W_REQ state (see above) correctly keeps waiting for a
+// grant rather than reading a stray busy pulse that belongs to a
+// rom_loader.v transaction it does not own.
+wire sdc_ram_busy = sdc_owns_bus ? rom_b2_busy : 1'b0;
 
 // The muxed CPU/ROM port that feeds pce_sdram_ctrl. Names kept so the `memory`
 // instance and every debug tap downstream are unchanged. #112: at
@@ -946,17 +1029,22 @@ fpga_companion fpga_companion_inst (
 // arbiter and the core's own DIRECT-mode sequential read (rtl/
 // rom_sdc_loader.v's own header has the full design).
 //
-// SCOPED DELIBERATELY NARROW THIS ROUND: the SDRAM write port
-// (ram_addr/ram_din/ram_req/ram_write) is left UNCONNECTED here -- this
-// fixes BROWSING, not yet GAME LOADING. rom_loader.v (below) still owns
-// the real, currently-working flash-boot path; replacing it with this
-// module's own core-read output is real, separate integration work
-// (Dennis's own recorded call: SD loading should eventually REPLACE the
-// flash-boot path, not coexist with it -- not done in this commit, to
-// keep tonight's real hardware trial to the one actual bug report).
-// ram_busy tied low so the write-catcher, if ever triggered by a real
-// INSERTED+DIRECT sequence, just harmlessly free-runs rather than
-// hanging -- it cannot reach real SDRAM from here regardless.
+// #31 round 7, 2026-09-24: the SDRAM write port is now REALLY wired
+// (sdc_ram_addr/din/req/write/busy below) -- see the arbiter declared just
+// above the rom_client adapter instantiation (search "sdc_owns_bus") for
+// how it shares the ROM channel's bus with rom_loader.v without a second
+// SDRAM engine. Reread against how OSD trials actually happen in this
+// ticket (F12 pressed AFTER the game is already running from flash) rather
+// than Dennis's own "SD loading eventually replaces the flash-baked game"
+// quote taken as "remove flash-boot at power-on": rom_loader.v (below)
+// keeps its exact, unchanged, currently-working flash-boot path as the
+// safe power-on default -- this module ADDS a mid-session reload, an
+// OSD-picked file overwrites the SAME SDRAM ROM region rom_loader.v serves
+// from, then a CPU-only soft reset (pcehero_nano_top.v's own sdc_soft_reset,
+// search that name) restarts execution against the new bytes. Flash-boot
+// itself is not modified, touched, or made conditional by any of this --
+// zero regression risk to the one thing that has worked all session if
+// this new path is never triggered (no OSD pick made).
 wire        sdc_loading, sdc_load_done;
 wire [15:0] sdc_sectors_total, sdc_sector_idx;
 wire [3:0]  sdc_card_stat;
@@ -989,11 +1077,17 @@ rom_sdc_loader #(
     .mcu_buf_addr         (companion_sdc_mcu_buf_addr),
     .mcu_buf_dout         (companion_sdc_mcu_buf_dout),
 
-    .ram_addr (),
-    .ram_din  (),
-    .ram_req  (),
-    .ram_write(),
-    .ram_busy (1'b0),
+    // #31 round 7: real GAME LOADING wiring -- was left open/tied low
+    // ("BROWSING, not yet GAME LOADING", this instance's own header note
+    // above). sdc_ram_* feed the arbiter declared just above the rom_client
+    // adapter instantiation further down, which grants this module the
+    // shared ROM-channel bus only while rom_loader.v's own loader is idle
+    // (see that arbiter's own comment for why this is safe).
+    .ram_addr (sdc_ram_addr),
+    .ram_din  (sdc_ram_din),
+    .ram_req  (sdc_ram_req),
+    .ram_write(sdc_ram_write),
+    .ram_busy (sdc_ram_busy),
 
     .loading        (sdc_loading),
     .load_done      (sdc_load_done),
@@ -1364,14 +1458,15 @@ rom_loader #(.WORD_WRITE(0)) loader (
     .mspi_cs    (mspi_cs),
     .mspi_mosi  (mspi_mosi),
     .mspi_miso  (mspi_miso),
-    .ram_addr   (ldr_ram_addr),
-    .ram_din    (ldr_ram_din),
+    .ram_addr   (ldr_raw_ram_addr),
+    .ram_din    (ldr_raw_ram_din),
     .ram_din16  (ldr_ram_din16),
     .ram_wword  (ldr_ram_wword),
-    .ram_req    (ldr_ram_req),
-    .ram_write  (ldr_ram_write),
+    .ram_req    (ldr_raw_ram_req),
+    .ram_write  (ldr_raw_ram_write),
     .ram_dout   (SDRAM_BANK2 ? rom_b2_dout : ram_dout),
     .ram_busy   (SDRAM_BANK2 ? rom_b2_busy : ram_busy),
+    .cache_invalidate(sdc_load_done),
     .rom_a      (o_rom_a),
     .rom_rd     (o_rom_rd),
     .rom_clken  (o_rom_clken),

@@ -109,6 +109,17 @@ module rom_loader #(
     output wire [7:0]  rom_do,
     output wire        rom_rdy,
 
+    // #31: a mid-session SD-card game load has just overwritten this same
+    // SDRAM region with a DIFFERENT ROM's bytes -- this module's own line
+    // cache (line_data/pf_data) has no way to know that on its own and would
+    // otherwise keep serving the OLD ROM's stale cached bytes forever, even
+    // after the CPU is reset and starts fetching from $001FFE again. One
+    // pulse, any width -- clears line_valid/pf_valid only, does NOT reset
+    // `state` (must NOT re-trigger S_START/the flash copy, which would
+    // immediately overwrite the very SD-loaded content this exists to
+    // protect). Tied 0 by every caller that never does SD loading.
+    input  wire        cache_invalidate,
+
     // The cached line actually covers rom_a. **Needed for any diagnostic that
     // compares rom_do against a known value**: rom_rdy is ~loading & ~fetching,
     // so it is high even when the cache holds a DIFFERENT line, and rom_do is
@@ -519,6 +530,19 @@ always @(posedge clk or negedge rstn) begin
         default: state <= S_START;
 
         endcase
+
+        // #31: applied AFTER the case above, deliberately -- so an
+        // invalidate pulse always wins over whatever the state machine did
+        // this same cycle (S_FETCHED/S_PREFETCHED setting line_valid/
+        // pf_valid), rather than racing it. In practice the CPU is held in
+        // its own reset during this pulse (see pcehero_nano_top.v's
+        // sdc_soft_reset), so state is idle in S_RUN with no fetch in
+        // flight regardless -- this ordering is a correctness guarantee,
+        // not a fix for an observed collision.
+        if (cache_invalidate) begin
+            line_valid <= 1'b0;
+            pf_valid   <= 1'b0;
+        end
     end
 end
 

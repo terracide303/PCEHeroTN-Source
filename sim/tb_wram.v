@@ -121,7 +121,7 @@ module tb_wram;
         .ram_addr(ldr_addr), .ram_din(ldr_din), .ram_din16(ldr_din16),
         .ram_wword(ldr_wword), .ram_req(ldr_req), .ram_write(ldr_write),
         .ram_dout(ram_dout), .ram_dout_w(ram_dout_w), .ram_busy(ram_busy),
-        .rom_a(rom_a), .rom_rd(rom_rd), .rom_clken(rom_clken),
+        .rom_a(rom_a), .rom_rd(rom_rd), .rom_clken(rom_clken), .cache_invalidate(1'b0),
         .rom_do(rom_do), .rom_rdy(rom_rdy_ldr), .rom_hit(rom_hit),
         .loading(loading), .rom_ok(rom_ok), .sdram_ok(sdram_ok)
     );
