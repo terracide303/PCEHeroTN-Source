@@ -7,6 +7,12 @@
 //           Support CardType   : SDv1.1 , SDv2  or SDHCv2
 //--------------------------------------------------------------------------------------------------------
 // SD Writing support added by Felipe Antoniosi for WonderTANG project
+//
+// Vendored from MSXnano-MiSTle (BSD-2-Clause, see LICENSE alongside this
+// file). #30 made one deliberate, behaviour-preserving edit: named the
+// previously-anonymous sd_crc_16 instance so this file simulates under
+// Icarus Verilog, not just Gowin's own synthesizer -- see that instance's
+// own comment. Everything else is unmodified.
 
 module sd_reader # (
     parameter [2:0] CLK_DIV = 3'd2,     // when clk =   0~ 25MHz , set CLK_DIV = 3'd1,
@@ -301,8 +307,13 @@ reg [15:0] crc_out;
 reg crc_ena = 0;
 reg crc_bit;
 
-sd_crc_16(
-.BITVAL(crc_bit), 
+// #30: named this instance (was anonymous, `sd_crc_16(...)` with no
+// instance name) -- valid to Gowin's synthesizer but a syntax error to
+// Icarus Verilog ("Invalid module instantiation"), which this project's
+// whole sim/ discipline is built on. Purely a naming fix, no behaviour
+// change -- everything below this line is unmodified upstream.
+sd_crc_16 sd_crc_16_inst(
+.BITVAL(crc_bit),
 .ENABLE(crc_ena), 
 .BITSTRB(clk), 
 .CLEAR(crc_init), 

@@ -1,0 +1,189 @@
+// #30 -- CLOSES(sim), full pipeline: rtl/rom_sdc_loader.v drives the real
+// (vendored) wondertang/sd_reader.sv against sim/vendor/sdModel.v, a real
+// behavioural SD card (OpenCores, LGPL -- see sim/vendor/README.md for why
+// this one and not something NanoMig/MiSTeryNano ship, neither of which
+// has an SD card sim model of their own). Drives mcu_inserted_strobe/
+// mcu_direct_strobe directly (the already-proven output shape of
+// source/fpga_companion/sdc.v, see sim/tb_sdc.v) rather than re-driving
+// raw SPI bytes through sdc.v again -- that decode is already closed.
+//
+// sim/vendor/testdata/ramdisk_test.hex plants a known 1024-byte pattern
+// (byte[i] = i & 0xff) at byte offset 0xC800 (sector 100 * 512), a
+// 2-sector, sector-aligned file -- the simplest real case. Mimics an
+// INSERTED (size=1024) followed by a DIRECT (start_sector=100), the same
+// order src/sdc.c's own sdc_image_inserted()/sdc_image_enable_direct()
+// use (#30's ticket note has the source).
+//
+// Two independent, deliberately non-integer-multiple clocks (clk 23 ns,
+// mcu_clk 34 ns) -- exercises the real clk_pixel -> clk_sys crossing this
+// module's own header describes, not just a same-clock same-domain check.
+//
+// Build / run: sh sim/run_rom_sdc_loader.sh
+`timescale 1ns/1ps
+
+module tb_rom_sdc_loader;
+
+    reg clk = 0;
+    reg mcu_clk = 0;
+    reg rstn = 0;
+
+    always #11.5 clk     = ~clk;     // ~43.5 MHz, matches real clk_sys's bucket
+    always #17   mcu_clk = ~mcu_clk; // ~29.4 MHz, close to real clk_pixel, and NOT
+                                      // a clean multiple of clk's period on purpose
+
+    // ---- stimulus: mimics sdc.v's own output shape, mcu_clk domain ----
+    reg        mcu_direct_strobe = 0;
+    reg [31:0] mcu_direct_start_sector = 0;
+    reg        mcu_inserted_strobe = 0;
+    reg [31:0] mcu_inserted_size = 0;
+
+    // ---- SD physical bus ----
+    wire        sd_sclk;
+    wire        sd_cmd_net;
+    wire [3:0]  sd_dat_bus;
+
+    // ---- SDRAM write port, real memory_ctrl mimicked with an edge-
+    // triggered single-cycle-busy ack, same as rom_loader.v's own
+    // S_WRITE/S_WRDONE shape expects -- just enough to check WHAT gets
+    // written WHERE, not a claim about real memory_ctrl's exact timing ----
+    wire [22:0] ram_addr;
+    wire [7:0]  ram_din;
+    wire        ram_req, ram_write;
+    reg         ram_busy_r = 0;
+    reg         ram_req_d  = 0;
+    reg [7:0]   captured_mem [0:2047];
+    integer     writes_seen = 0;
+
+    always @(posedge clk) begin
+        ram_req_d <= ram_req;
+        ram_busy_r <= ram_req && !ram_req_d;
+        if (ram_req && !ram_req_d && ram_write) begin
+            captured_mem[ram_addr] <= ram_din;
+            writes_seen <= writes_seen + 1;
+        end
+    end
+
+    wire        loading, load_done;
+    wire [15:0] sectors_total, sector_idx_out;
+    wire [3:0]  sd_card_stat;
+    wire [1:0]  sd_card_type;
+
+    rom_sdc_loader #(
+        .SDRAM_BASE (23'h000000),
+        .SD_CLK_DIV (3'd2),
+        .SD_SIMULATE(1)
+    ) dut (
+        .clk    (clk),
+        .rstn   (rstn),
+        .mcu_clk(mcu_clk),
+
+        .sd_sclk (sd_sclk),
+        .sd_cmd  (sd_cmd_net),
+        .sd_dat0 (sd_dat_bus[0]),
+        .sd_dat1 (sd_dat_bus[1]),
+        .sd_dat2 (sd_dat_bus[2]),
+        .sd_dat3 (sd_dat_bus[3]),
+
+        .mcu_direct_strobe      (mcu_direct_strobe),
+        .mcu_direct_start_sector(mcu_direct_start_sector),
+        .mcu_inserted_strobe    (mcu_inserted_strobe),
+        .mcu_inserted_size      (mcu_inserted_size),
+
+        .ram_addr (ram_addr),
+        .ram_din  (ram_din),
+        .ram_req  (ram_req),
+        .ram_write(ram_write),
+        .ram_busy (ram_busy_r),
+
+        .loading        (loading),
+        .load_done      (load_done),
+        .sectors_total  (sectors_total),
+        .sector_idx_out (sector_idx_out),
+        .sd_card_stat   (sd_card_stat),
+        .sd_card_type   (sd_card_type)
+    );
+
+    sdModel #(
+        .ramdisk  ("sim/vendor/testdata/ramdisk_test.hex"),
+        .log_file ("sim/rom_sdc_loader_sdmodel.log")   // sdModel.v $finish's at
+                                                          // time 0 if this can't
+                                                          // be opened -- must be
+                                                          // a real writable path
+    ) card (
+        .sdClk (sd_sclk),
+        .cmd   (sd_cmd_net),
+        .dat   (sd_dat_bus)
+    );
+
+    integer errors = 0;
+    integer i;
+
+    task send_mcu_pulse;   // one mcu_clk cycle, matching sdc.v's own strobe shape
+        input is_direct;
+        begin
+            @(posedge mcu_clk);
+            if (is_direct) mcu_direct_strobe   = 1'b1;
+            else           mcu_inserted_strobe = 1'b1;
+            @(posedge mcu_clk);
+            mcu_direct_strobe   = 1'b0;
+            mcu_inserted_strobe = 1'b0;
+        end
+    endtask
+
+    initial begin
+        for (i = 0; i < 2048; i = i + 1) captured_mem[i] = 8'hxx;
+
+        repeat (4) @(posedge clk);
+        rstn = 1;
+
+        // INSERTED (size=1024, 2 full sectors) precedes DIRECT, matching
+        // sdc.c's own real call order (#30's ticket note)
+        mcu_inserted_size = 32'd1024;
+        send_mcu_pulse(1'b0);
+
+        mcu_direct_start_sector = 32'd100;   // matches ramdisk_test.hex's @C800 = 100*512
+        send_mcu_pulse(1'b1);
+
+        $display("  stimulus sent: INSERTED size=1024, DIRECT start_sector=100");
+    end
+
+    // watchdog -- generous: rung-1 estimate was ~60-100k clk cycles for a
+    // 2-sector load at SD_SIMULATE=1, this gives 20x that before declaring
+    // a real hang rather than a slow-but-working load
+    initial begin
+        #50000000;   // 50 ms of sim time
+        $display("  FAIL: watchdog timeout, load_done never fired");
+        errors = errors + 1;
+        $display("============================================================");
+        $display(" tb_rom_sdc_loader RESULT: FAIL (timeout)");
+        $display("============================================================");
+        $fatal(1, "tb_rom_sdc_loader timed out");
+    end
+
+    always @(posedge load_done) begin
+        $display("  load_done fired: sectors_total=%0d writes_seen=%0d", sectors_total, writes_seen);
+
+        if (writes_seen !== 1024) begin
+            errors = errors + 1;
+            $display("  FAIL: expected 1024 SDRAM writes, saw %0d", writes_seen);
+        end else
+            $display("  pass: 1024 SDRAM writes seen");
+
+        for (i = 0; i < 1024; i = i + 1) begin
+            if (captured_mem[i] !== (i & 8'hff)) begin
+                errors = errors + 1;
+                $display("  FAIL byte %0d: got %02h want %02h", i, captured_mem[i], i & 8'hff);
+            end
+        end
+        if (errors == 0)
+            $display("  pass: all 1024 bytes landed at the right address with the right value");
+
+        $display("============================================================");
+        $display(" tb_rom_sdc_loader RESULT: %s (%0d error%0s)",
+                  (errors == 0) ? "PASS" : "FAIL", errors, (errors == 1) ? "" : "s");
+        $display("============================================================");
+        if (errors != 0) $fatal(1, "tb_rom_sdc_loader failed");
+        $finish;
+    end
+
+endmodule
