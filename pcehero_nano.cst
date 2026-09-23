@@ -108,6 +108,23 @@ IO_PORT "db9[4]" PULL_MODE=UP IO_TYPE=LVCMOS33;
 IO_LOC  "db9[5]" 30;
 IO_PORT "db9[5]" PULL_MODE=UP IO_TYPE=LVCMOS33;
 
+// #30/#31: the Tang Nano 20K's own onboard microSD slot. Pins and settings
+// (plain LVCMOS33, no PULL_MODE -- the card slot has its own pull-ups)
+// cross-checked against MSXnano-MiSTle/fpga/tang9k.cst, already proven
+// working there on this same GW2AR-18C package.
+IO_LOC  "sd_sclk" 83;
+IO_PORT "sd_sclk" IO_TYPE=LVCMOS33;
+IO_LOC  "sd_cmd" 82;
+IO_PORT "sd_cmd" IO_TYPE=LVCMOS33;
+IO_LOC  "sd_dat[0]" 84;
+IO_PORT "sd_dat[0]" IO_TYPE=LVCMOS33;
+IO_LOC  "sd_dat[1]" 85;
+IO_PORT "sd_dat[1]" IO_TYPE=LVCMOS33;
+IO_LOC  "sd_dat[2]" 80;
+IO_PORT "sd_dat[2]" IO_TYPE=LVCMOS33;
+IO_LOC  "sd_dat[3]" 81;
+IO_PORT "sd_dat[3]" IO_TYPE=LVCMOS33;
+
 // Boot flash, where the HuCard lives. -use_mspi_as_gpio 1 in the build script
 // is what makes these reachable. Pins from CoreSwitch's coreswitch.cst.
 IO_LOC  "mspi_cs" 60;

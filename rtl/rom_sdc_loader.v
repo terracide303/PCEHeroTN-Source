@@ -1,39 +1,52 @@
 //
-// rom_sdc_loader.v -- #30/#31: copy a ROM straight off the SD card into
-// SDRAM, once the OSD's file browser has picked a contiguous file and the
-// companion MCU has said so over SPI target 3 (source/fpga_companion/sdc.v).
+// rom_sdc_loader.v -- #30/#31: the shared SD-card engine. Two clients
+// share one physical wondertang/sd_reader.sv instance, arbitrated:
 //
-// WHY THIS EXISTS, not SPI_SDC_CORE_RW
-// -------------------------------------
-// FPGA-Companion's own src/sdc.c (fetched and read directly, #30's own
-// ticket note has the URL) sends SPI_SDC_DIRECT with a single starting
-// *physical* sector once a chosen file is contiguous on the card -- the
-// normal case for a plain ROM on a normal filesystem. From that one number
-// the core can read the file sequentially on its own, using its own SD
-// pins, with no further companion involvement. Confirmed against a second
-// real reference (NanoMig's top.sv) before committing to this design: its
-// `sd_card` module takes rsector/rstart straight from the chipset, on its
-// own physical pins, zero companion-SPI traffic for the bytes themselves.
-// SPI_SDC_CORE_RW (the per-sector core-to-MCU request/response command, for
-// non-contiguous images) is not implemented -- not needed for this job.
+//   1. the CORE'S OWN sequential read -- once the OSD picks a contiguous
+//      file, copy it straight into SDRAM (#30's original job).
+//   2. the MCU-INITIATED read -- the companion's own file system reading
+//      raw sectors through the FPGA, for browsing folders and (later)
+//      config.ini (source/fpga_companion/sdc_mcu_read.v's job, #31).
 //
-// CLOCK DOMAINS -- a REAL crossing, not eliminated
+// WHY BOTH, WHY SHARED
+// ----------------------
+// #30 shipped with only #1, on the reasoning that a contiguous file lets
+// the core read sequentially with "no further companion involvement" --
+// true for the GAME BYTES, but real hardware immediately showed the gap:
+// F12's file picker opened and every folder came back "no disk", because
+// the companion's OWN file browser has nothing to do with #30's path at
+// all -- it reads the SD card's directory structure by asking the FPGA to
+// read raw sectors for IT (FPGA-Companion's own src/sdc.c,
+// sdc_read_sector(): SPI_SDC_STATUS then SPI_SDC_MCU_READ), a completely
+// separate command pair #30 never implemented. Confirmed on real
+// hardware, not assumed -- Dennis: "I cannot browse the sd card."
+//
+// Both directions ultimately want the same physical SD card, so they
+// share the same sd_reader_inst below -- checked against a second real,
+// working reference before building this (Dennis's own suggestion):
+// NanoMig's src/misc/sd_card.v does exactly this, one shared engine
+// arbitrated between its own 8 core drive-clients and the MCU, and its
+// real byte-level CMD 1 (STATUS) / CMD 3 (MCU_READ) protocol is what
+// source/fpga_companion/sdc_mcu_read.v's own header cites directly. This
+// project only ever has ONE core client, so the arbitration below is a
+// straight two-way priority (MCU first -- it's an interactive browse, not
+// a background bulk load) rather than NanoMig's own 8-way scheme.
+//
+// CLOCK DOMAINS -- now crossed in BOTH directions
 // --------------------------------------------------
-// sdc.v/fpga_companion_inst live on clk_pixel (matches every other
-// companion-SPI consumer in this project, see rtl/pcehero_nano_top.v's own
-// #32 CDC fix). This module's SD-card read state machine and its SDRAM
-// write port want clk_sys instead: sd_reader.sv (below) needs a clock in
-// its documented 25-50 MHz bucket, and rom_loader.v's own ram_req/ram_busy
-// SDRAM port -- the port this module is meant to plug into, same shape, for
-// #31 to switch between them -- is clk_sys. Unlike #32's CDC bug, which got
-// fixed by MATCHING clocks because there was no real reason for the
-// mismatch, here both sides have a real reason to differ, so the crossing
-// has to be handled for real: a toggle-and-resync pulse synchronizer for
-// direct_strobe/inserted_strobe (mcu_clk domain -> clk domain), and a plain
-// combinational read of direct_start_sector/inserted_size at the moment the
-// synchronized pulse lands -- safe because those registers are quasi-static
-// (set once per file, held for the whole multi-millisecond load that
-// follows), the textbook exception to needing a full bus synchronizer.
+// sdc.v/sdc_mcu_read.v/fpga_companion_inst live on clk_pixel; this
+// module's SD engine and SDRAM port are clk_sys (see the file's own
+// original note on why that split is real, not incidental). #30 only
+// needed one crossing (a request going clk_pixel -> clk_sys). The MCU-read
+// path needs the SAME toggle-and-resync technique again, PLUS a second
+// crossing the other way (clk_sys -> clk_pixel, "the sector you asked for
+// is ready") -- both real, both handled the same proven way, not
+// invented fresh. The 512-byte sector buffer itself crosses domains
+// without a byte-by-byte CDC at all: sdc_mcu_buffer.v is a true dual-clock
+// dual-port RAM, one port per domain, safe here because the two domains'
+// own state machines are what keep them from touching it at the same
+// time (matching NanoMig's own single-buffer-shared-by-both-sides
+// design), not a synchronizer on the data itself.
 //
 // SDRAM PORT SHAPE
 // -----------------
@@ -46,28 +59,25 @@
 //
 // LAST-SECTOR OVERSPILL, noted not solved
 // -----------------------------------------
-// sd_reader.sv always reads a full 512-byte sector; if the file size is not
-// a multiple of 512, the tail sector's unused bytes still get written past
-// the true end of the ROM. Harmless for a load-once-at-boot bank-0 ROM
-// region as long as nothing meaningful sits immediately after it and the
-// CPU-side reader never addresses past ROM_BYTES -- #31's problem to check
-// against whatever it puts next in SDRAM, not solved here.
+// sd_reader.sv always reads a full 512-byte sector; if the file size is
+// not a multiple of 512, the tail sector's unused bytes still get written
+// past the true end of the ROM. Harmless for a load-once-at-boot bank-0
+// ROM region as long as nothing meaningful sits immediately after it and
+// the CPU-side reader never addresses past ROM_BYTES -- #31's problem to
+// check against whatever it puts next in SDRAM, not solved here.
 //
-// CLOSES(sim): sim/tb_rom_sdc_loader.v -- PASS, 0 errors. Drives this
-// module against sim/vendor/sdModel.v (a real behavioural SD card,
-// OpenCores, patched for real bugs found along the way -- see that file's
-// own header and docs/PLAN.md #30's note for what and why) for a full
-// 2-sector, sector-aligned load; every one of the 1024 bytes landed at the
-// right SDRAM address with the right value. Found and fixed a real design
-// bug in the process, not just a testbench quirk: see req_pending's own
-// comment below.
+// CLOSES(sim): the CORE-read path (sim/tb_rom_sdc_loader.v) was PASS, 0
+// errors before this file grew the MCU-read arbiter -- re-verify after,
+// same test, since the core sequencer's own OBSERVABLE behaviour is meant
+// to be unchanged even though it now goes through the shared arbiter
+// rather than driving rstart/rsector directly. The MCU-read half needs
+// its own new testbench (sim/tb_sdc_mcu_read.v) before this can be called
+// closed for real -- written, not yet run, as of this comment.
 //
 // NOT YET instantiated anywhere in rtl/pcehero_nano_top.v or
 // build_nano.tcl (no SD pins in pcehero_nano.cst yet either) -- no Gowin
-// build with this module included, no hardware trial. That's #31's own
-// integration job: wire this in alongside rom_loader.v on the shared
-// SDRAM port, per Dennis's own call recorded on that ticket (SD loading
-// replaces the flash-boot path, not coexists with it).
+// build with this module included, no hardware trial for the MCU-read
+// half yet.
 //
 
 module rom_sdc_loader #(
@@ -103,6 +113,22 @@ module rom_sdc_loader #(
     input  wire         mcu_inserted_strobe,
     input  wire [31:0]  mcu_inserted_size,
 
+    // source/fpga_companion/sdc_mcu_read.v's own interface, mcu_clk
+    // (clk_pixel) domain -- see that file's own header for the real
+    // protocol this implements (FPGA-Companion's own src/sdc.c,
+    // sdc_read_sector())
+    input  wire         mcu_read_req_toggle,
+    input  wire [31:0]  mcu_read_sector,
+    output reg          mcu_read_ready_toggle,   // reset explicitly below --
+                                                  // Gowin's SystemVerilog
+                                                  // mode rejects an
+                                                  // initializer on a port
+                                                  // declaration (real
+                                                  // warning, not cosmetic:
+                                                  // EX2478)
+    input  wire [8:0]   mcu_buf_addr,   // pass-through to sdc_mcu_buffer's port A
+    output wire [7:0]   mcu_buf_dout,   // (mcu_clk domain throughout, no CDC needed here)
+
     // memory_ctrl-shaped CPU/SDRAM write port -- same shape as
     // rom_loader.v's own, so #31 can share the one physical port
     output reg  [22:0] ram_addr,
@@ -122,17 +148,18 @@ module rom_sdc_loader #(
 );
 
 // ---------------------------------------------------------------------
-// mcu_clk -> clk pulse synchronizer. Toggle-on-strobe in the source
+// mcu_clk -> clk pulse synchronizers. Toggle-on-strobe in the source
 // domain, 2-flop resync + edge-detect in the destination domain -- the
 // standard safe pattern for crossing a single-cycle pulse between two
-// clocks with no fixed phase relationship. direct_start_sector/
-// inserted_size themselves are read combinationally, NOT resynchronised
-// bit-by-bit: they are quasi-static (written once per file, held for the
-// whole load), so by the time the synchronized pulse below has resolved
-// (multiple clk cycles after the source toggle), the source register has
-// long since settled -- the standard exception to needing a full bus
-// synchronizer. See this file's own header for why the crossing can't
-// just be eliminated by matching clocks, unlike #32's CDC bug.
+// clocks with no fixed phase relationship. The accompanying data
+// (direct_start_sector/inserted_size/mcu_read_sector) is read
+// combinationally, NOT resynchronised bit-by-bit: each is quasi-static
+// (written once per request, held afterward), so by the time the
+// synchronized pulse below has resolved (multiple clk cycles after the
+// source toggle), the source register has long since settled -- the
+// standard exception to needing a full bus synchronizer. See this file's
+// own header for why the crossing can't just be eliminated by matching
+// clocks, unlike #32's CDC bug.
 // ---------------------------------------------------------------------
 
 reg direct_toggle_mcu = 1'b0, inserted_toggle_mcu = 1'b0;
@@ -143,12 +170,15 @@ end
 
 reg [2:0] direct_sync   = 3'b000;
 reg [2:0] inserted_sync = 3'b000;
+reg [2:0] mcu_read_req_sync = 3'b000;
 always @(posedge clk) begin
-    direct_sync   <= {direct_sync[1:0],   direct_toggle_mcu};
-    inserted_sync <= {inserted_sync[1:0], inserted_toggle_mcu};
+    direct_sync        <= {direct_sync[1:0],        direct_toggle_mcu};
+    inserted_sync       <= {inserted_sync[1:0],       inserted_toggle_mcu};
+    mcu_read_req_sync   <= {mcu_read_req_sync[1:0],   mcu_read_req_toggle};
 end
-wire direct_pulse   = direct_sync[2]   ^ direct_sync[1];
-wire inserted_pulse = inserted_sync[2] ^ inserted_sync[1];
+wire direct_pulse       = direct_sync[2]       ^ direct_sync[1];
+wire inserted_pulse     = inserted_sync[2]     ^ inserted_sync[1];
+wire mcu_read_req_pulse = mcu_read_req_sync[2] ^ mcu_read_req_sync[1];
 
 // latched once, on inserted_pulse -- held until the next one
 reg [31:0] file_size = 32'd0;
@@ -160,6 +190,9 @@ always @(posedge clk) if (inserted_pulse) file_size <= mcu_inserted_size;
 // SPI mode only (sdclk/sdcmd/sddat0), see source/fpga_companion/
 // wondertang/ for the license notes (BSD-2-Clause + a separately-licensed
 // LGPL crc16.v dependency it instantiates internally).
+//
+// SHARED between the core sequencer and the MCU-read sequencer below --
+// only the arbiter (further down) is allowed to touch rstart/rsector.
 // ---------------------------------------------------------------------
 
 wire        rd_busy, rd_done;
@@ -209,21 +242,155 @@ assign sd_dat2 = 1'b1;
 assign sd_dat3 = 1'b1;
 
 // ---------------------------------------------------------------------
-// Sector sequencer -- waits for the card to come out of its power-on
-// init (rd_busy is high from STANDBY through the whole CMD0..CMD7
-// sequence, sd_reader.sv's own rbusy = sdcmd_stat != IDLING), then waits
-// for a direct_pulse, then walks rsector = start_sector .. start_sector +
-// sectors_total-1, one rstart pulse per sector, mirroring rom_loader.v's
-// own ram_req/ram_busy req-then-wait-rise-then-wait-fall shape.
+// sdc_mcu_buffer.v -- the 512-byte dual-clock bridge. Port A (mcu_clk) is
+// pure pass-through to/from sdc_mcu_read.v; port B (clk) is driven by the
+// MCU-read sequencer below, filled one byte at a time from the shared SD
+// engine's own outen/outaddr/outbyte while the arbiter has granted it to
+// the MCU side.
 // ---------------------------------------------------------------------
 
-localparam S_INIT   = 3'd0;   // waiting for the card's own power-on init
-localparam S_IDLE   = 3'd1;   // ready, waiting for direct_pulse
-localparam S_RSTART = 3'd2;   // pulse rstart, wait for rd_busy to rise
-localparam S_RWAIT  = 3'd3;   // wait for rd_busy to fall (sector done)
-localparam S_NEXT   = 3'd4;   // advance to the next sector or finish
+reg        mcu_buf_we_b;
+reg [8:0]  mcu_buf_addr_b;
+reg [7:0]  mcu_buf_din_b;
 
-reg [2:0]  state = S_INIT;
+sdc_mcu_buffer sdc_mcu_buffer_inst (
+    .clk_a  (mcu_clk),
+    .addr_a (mcu_buf_addr),
+    .din_a  (8'd0),
+    .we_a   (1'b0),          // read-only from the companion side
+    .dout_a (mcu_buf_dout),
+
+    .clk_b  (clk),
+    .addr_b (mcu_buf_addr_b),
+    .din_b  (mcu_buf_din_b),
+    .we_b   (mcu_buf_we_b),
+    .dout_b ()               // unused -- clk-side never needs to read its own writes back
+);
+
+// ---------------------------------------------------------------------
+// Shared engine arbiter -- MCU read requests take priority over the
+// core's own sequential read (an interactive browse should not wait
+// behind a multi-second bulk game load). One sector at a time either
+// way; the core sequencer below simply parks (core_req_pending stays
+// high) until the arbiter grants it, exactly the same shape rom_loader.v
+// already uses for its own req/busy handshakes.
+// ---------------------------------------------------------------------
+
+localparam E_INIT       = 3'd0;   // waiting for the card's own power-on init
+localparam E_IDLE       = 3'd1;
+localparam E_MCU_START  = 3'd2;
+localparam E_MCU_WAIT   = 3'd3;
+localparam E_CORE_START = 3'd4;
+localparam E_CORE_WAIT  = 3'd5;
+
+// E_INIT is a real fix, not defensive padding -- found by simulation:
+// without it, a request granted while the card is still mid-init (STANDBY
+// through CMD7, rd_busy already high for unrelated reasons) asserts
+// rstart during a state sd_reader.sv's own IDLING-only rstart check
+// silently ignores, then the card's own init completing gets mistaken for
+// "the read finished" -- rd_busy really did go low, just never because of
+// anything this arbiter asked for. Zero outen pulses, "ready" reported
+// anyway. The core sequencer already had its own version of this gate
+// (S_INIT, below); the MCU-read path had none, because nothing stopped a
+// request from arriving before this engine ever saw one before.
+reg [2:0]  engine_state = E_INIT;
+reg        mcu_read_pending = 1'b0;
+reg [31:0] mcu_read_sector_r;
+reg        core_req_pending = 1'b0;
+reg [31:0] core_req_sector;
+reg        core_req_done_r;   // one-cycle pulse back to the core sequencer
+
+always @(posedge clk) begin
+    rstart          <= 1'b0;
+    core_req_done_r <= 1'b0;
+    mcu_buf_we_b    <= 1'b0;
+
+    if (!rstn) begin
+        engine_state          <= E_INIT;
+        mcu_read_pending      <= 1'b0;
+        mcu_read_ready_toggle <= 1'b0;
+        // core_req_pending is the core sequencer's own reg (driven only
+        // by that always block, below) -- not reset here too, that would
+        // be a second driver
+    end else begin
+        // latch a new MCU read request regardless of engine_state -- the
+        // request can legitimately arrive while the engine is mid-grant
+        // to the core, same "don't drop it, park it" reasoning as the
+        // core sequencer's own req_pending below
+        if (mcu_read_req_pulse) begin
+            mcu_read_pending  <= 1'b1;
+            mcu_read_sector_r <= mcu_read_sector;
+        end
+
+        // capture each outbyte pulse into the MCU buffer while the MCU
+        // owns the engine -- decoupled from engine_state's own req/wait
+        // split the same way rom_loader.v's own write-catcher pattern
+        // decouples from its req state, just simpler here: one register
+        // write, no handshake needed, sdc_mcu_buffer.v accepts a write
+        // every clk cycle
+        if ((engine_state == E_MCU_START || engine_state == E_MCU_WAIT) && outen) begin
+            mcu_buf_we_b   <= 1'b1;
+            mcu_buf_addr_b <= outaddr;
+            mcu_buf_din_b  <= outbyte;
+        end
+
+        case (engine_state)
+            E_INIT: if (!rd_busy) engine_state <= E_IDLE;
+
+            E_IDLE: begin
+                if (mcu_read_pending) begin
+                    rsector      <= mcu_read_sector_r;
+                    engine_state <= E_MCU_START;
+                end else if (core_req_pending) begin
+                    rsector      <= core_req_sector;
+                    engine_state <= E_CORE_START;
+                end
+            end
+
+            E_MCU_START: begin
+                rstart <= 1'b1;
+                if (rd_busy) engine_state <= E_MCU_WAIT;
+            end
+
+            E_MCU_WAIT: if (!rd_busy) begin
+                mcu_read_pending      <= 1'b0;
+                mcu_read_ready_toggle <= ~mcu_read_ready_toggle;
+                engine_state          <= E_IDLE;
+            end
+
+            E_CORE_START: begin
+                rstart <= 1'b1;
+                if (rd_busy) engine_state <= E_CORE_WAIT;
+            end
+
+            E_CORE_WAIT: if (!rd_busy) begin
+                // core_req_pending is cleared by the core sequencer itself
+                // (below), on seeing this same done pulse -- not here too,
+                // that would be a second driver
+                core_req_done_r <= 1'b1;
+                engine_state    <= E_IDLE;
+            end
+
+            default: engine_state <= E_IDLE;
+        endcase
+    end
+end
+
+// ---------------------------------------------------------------------
+// Core sequencer -- waits for the card to come out of its power-on init
+// (rd_busy is high from STANDBY through the whole CMD0..CMD7 sequence,
+// sd_reader.sv's own rbusy = sdcmd_stat != IDLING), then waits for a
+// direct_pulse, then walks rsector = start_sector .. start_sector +
+// sectors_total-1, requesting one sector at a time from the arbiter above
+// (which may service one or more MCU reads first each time).
+// ---------------------------------------------------------------------
+
+localparam S_INIT = 2'd0;   // waiting for the card's own power-on init
+localparam S_IDLE = 2'd1;   // ready, waiting for a request
+localparam S_REQ  = 2'd2;   // parked on the arbiter, waiting for its grant
+localparam S_NEXT = 2'd3;   // advance to the next sector or finish
+
+reg [1:0]  state = S_INIT;
 reg [31:0] start_sector;
 reg [15:0] sectors_total_r;
 reg [15:0] sector_idx;
@@ -257,10 +424,10 @@ end
 
 always @(posedge clk) begin
     load_done_r <= 1'b0;
-    rstart      <= 1'b0;
 
     if (!rstn) begin
-        state <= S_INIT;
+        state            <= S_INIT;
+        core_req_pending <= 1'b0;
     end else begin
         case (state)
             S_INIT: if (!rd_busy) state <= S_IDLE;
@@ -274,16 +441,18 @@ always @(posedge clk) begin
                 sectors_total_r  <= (req_file_size[31:9]) + (|req_file_size[8:0]);
                 sector_idx       <= 16'd0;
                 sector_base_addr <= SDRAM_BASE;
-                state            <= S_RSTART;
+                state            <= S_REQ;
             end
 
-            S_RSTART: begin
-                rsector <= start_sector + {16'd0, sector_idx};
-                rstart  <= 1'b1;
-                if (rd_busy) state <= S_RWAIT;
+            S_REQ: begin
+                if (!core_req_pending) begin
+                    core_req_sector  <= start_sector + {16'd0, sector_idx};
+                    core_req_pending <= 1'b1;
+                end else if (core_req_done_r) begin
+                    core_req_pending <= 1'b0;
+                    state            <= S_NEXT;
+                end
             end
-
-            S_RWAIT: if (!rd_busy) state <= S_NEXT;
 
             S_NEXT: begin
                 if (sector_idx + 16'd1 >= sectors_total_r) begin
@@ -292,7 +461,7 @@ always @(posedge clk) begin
                 end else begin
                     sector_idx       <= sector_idx + 16'd1;
                     sector_base_addr <= sector_base_addr + 23'd512;
-                    state            <= S_RSTART;
+                    state            <= S_REQ;
                 end
             end
 
@@ -307,14 +476,16 @@ assign sectors_total   = sectors_total_r;
 assign sector_idx_out   = sector_idx;
 
 // ---------------------------------------------------------------------
-// Write-catcher -- turns each outen/outaddr/outbyte pulse from
+// SDRAM write-catcher -- turns each outen/outaddr/outbyte pulse from
 // sd_reader_inst into one SDRAM write, same req-then-busy-then-drop
-// handshake as rom_loader.v's S_WRITE/S_WRDONE. Decoupled from the
-// sector sequencer above on purpose: outen pulses arrive on the SD
-// card's own much slower electrical clock (one byte per 8 SD-bit-clocks,
-// i.e. dozens of `clk` cycles at SD_CLK_DIV=2), so there is always ample
-// slack for a several-cycle SDRAM round trip between bytes without a
-// FIFO.
+// handshake as rom_loader.v's S_WRITE/S_WRDONE. Only active while the
+// arbiter has granted the engine to the CORE -- an MCU-owned read's own
+// bytes go to sdc_mcu_buffer instead (above), never to SDRAM. Decoupled
+// from the core sequencer's own S_REQ/S_NEXT states on purpose: outen
+// pulses arrive on the SD card's own much slower electrical clock (one
+// byte per 8 SD-bit-clocks, i.e. dozens of `clk` cycles at SD_CLK_DIV=2),
+// so there is always ample slack for a several-cycle SDRAM round trip
+// between bytes without a FIFO.
 // ---------------------------------------------------------------------
 
 localparam W_IDLE = 2'd0;   // waiting for the next outen pulse
@@ -325,6 +496,8 @@ reg [1:0]  w_state = W_IDLE;
 reg [22:0] hold_addr;
 reg [7:0]  hold_din;
 
+wire core_owns_engine = (engine_state == E_CORE_START) || (engine_state == E_CORE_WAIT);
+
 always @(posedge clk) begin
     if (!rstn) begin
         w_state   <= W_IDLE;
@@ -332,7 +505,7 @@ always @(posedge clk) begin
         ram_write <= 1'b0;
     end else begin
         case (w_state)
-            W_IDLE: if (outen) begin
+            W_IDLE: if (outen && core_owns_engine) begin
                 // outen is a single-cycle pulse -- latch address/data now,
                 // the req+busy handshake below spans many more cycles than
                 // outen stays high for

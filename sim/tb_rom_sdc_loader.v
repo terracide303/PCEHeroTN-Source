@@ -89,6 +89,15 @@ module tb_rom_sdc_loader;
         .mcu_inserted_strobe    (mcu_inserted_strobe),
         .mcu_inserted_size      (mcu_inserted_size),
 
+        // MCU-read path -- not this testbench's job (see
+        // sim/tb_sdc_mcu_read.v), tied inert so the core-read regression
+        // stays deterministic
+        .mcu_read_req_toggle   (1'b0),
+        .mcu_read_sector       (32'd0),
+        .mcu_read_ready_toggle (),
+        .mcu_buf_addr          (9'd0),
+        .mcu_buf_dout          (),
+
         .ram_addr (ram_addr),
         .ram_din  (ram_din),
         .ram_req  (ram_req),

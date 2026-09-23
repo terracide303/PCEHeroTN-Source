@@ -13,6 +13,7 @@ export PATH="/c/iverilog/bin:$PATH"
 iverilog -g2012 -o sim/rom_sdc_loader.vvp \
     sim/tb_rom_sdc_loader.v \
     rtl/rom_sdc_loader.v \
+    rtl/sdc_mcu_buffer.v \
     source/fpga_companion/wondertang/sd_reader.sv \
     source/fpga_companion/wondertang/sdcmd_ctrl.sv \
     source/fpga_companion/wondertang/crc16.v \

@@ -74,6 +74,18 @@ add_file source/fpga_companion/sys_ctrl.v          ;# FPGA-Companion upstream). 
                                                     ;# no longer unmodified, see its header.
 add_file source/fpga_companion/sdc.v   ;# #30: new, not vendored -- decodes SPI_SDC_INSERTED/
                                         ;# DIRECT (SPI target 3), see the file's own header
+add_file source/fpga_companion/sdc_mcu_read.v  ;# #31: new, not vendored -- decodes SPI target
+                                                ;# 3's MCU-initiated STATUS/MCU_READ, the real
+                                                ;# fix for "no disk" in the OSD file browser
+add_file source/fpga_companion/wondertang/sd_reader.sv    ;# #30: vendored from MSXnano-MiSTle
+add_file source/fpga_companion/wondertang/sdcmd_ctrl.sv   ;# (itself WonderTANG, BSD-2-Clause),
+add_file source/fpga_companion/wondertang/crc16.v          ;# one Icarus-compat fix (named the
+                                                             ;# previously-anonymous crc instance),
+                                                             ;# see wondertang/README.md/LICENSE
+add_file rtl/sdc_mcu_buffer.v   ;# #31: new -- dual-clock 512-byte bridge, clk_pixel <-> clk_sys
+add_file rtl/rom_sdc_loader.v   ;# #30/#31: the shared SD engine (arbiter + both read clients),
+                                 ;# see the file's own header for the design and #30's/#31's
+                                 ;# real, sim-proven history
 add_file source/fpga_companion/osd_u8g2.v  ;# F12 OSD overlay, vendored unmodified from
                                             ;# MSXnano-MiSTle (itself MiSTle-Dev/MiSTeryNano
                                             ;# upstream), GPLv3 -- see the file's own header

@@ -4,8 +4,16 @@
 // to decode the SDC target's (SPI target 3) core-initiated INSERTED/DIRECT
 // commands -- the upstream copy left mcu_sdc_strobe/mcu_sdc_din wired to
 // nothing at all (mcu_sdc_din tied to 8'h00), the same kind of silent gap
-// that #32 found in the OSD path (missing menu ROM). Everything else in
-// this file is unmodified.
+// that #32 found in the OSD path (missing menu ROM).
+//
+// #31 added a second: sdc_mcu_read_inst (source/fpga_companion/
+// sdc_mcu_read.v), decoding the SDC target's MCU-INITIATED direction (CMD
+// 1 STATUS, CMD 3 MCU_READ) -- the half sdc_inst never covered, and the
+// real reason "no disk" showed up in the OSD file browser on real
+// hardware: the companion's own file system reads raw SD sectors through
+// the FPGA this way, not through sdc_inst's own INSERTED/DIRECT path at
+// all. mcu_sdc_din now carries that module's own data_out instead of a
+// hardcoded 0. Everything else in this file is unmodified.
 module fpga_companion (
     input        clk,
     input        reset,
@@ -56,7 +64,18 @@ module fpga_companion (
     output [31:0] sdc_inserted_size,
     output        sdc_direct_strobe,
     output [7:0]  sdc_direct_drive,
-    output [31:0] sdc_direct_start_sector
+    output [31:0] sdc_direct_start_sector,
+
+    // SDC channel (SPI target 3), MCU-initiated direction -- see
+    // source/fpga_companion/sdc_mcu_read.v for the real command layout
+    // (checked against FPGA-Companion's own src/sdc.c and a second real
+    // reference, NanoMig's src/misc/sd_card.v). Crossed into clk_sys by
+    // rtl/rom_sdc_loader.v, which owns the actual physical SD read.
+    output        sdc_mcu_read_req_toggle,
+    output [31:0] sdc_mcu_read_sector,
+    input         sdc_mcu_read_ready_toggle,
+    output [8:0]  sdc_mcu_buf_addr,
+    input  [7:0]  sdc_mcu_buf_dout
 );
 
 wire mcu_hid_strobe;
@@ -129,8 +148,10 @@ mcu_spi mcu (
         .mcu_sys_din(sys_data_out),
         .mcu_hid_din(hid_data_out),
         .mcu_osd_din(8'b00000000),
-        .mcu_sdc_din(8'b00000000)
+        .mcu_sdc_din(mcu_sdc_din)
         );
+
+wire [7:0] mcu_sdc_din;
 
 sdc sdc_inst (
         .clk(clk),
@@ -146,6 +167,22 @@ sdc sdc_inst (
         .direct_strobe(sdc_direct_strobe),
         .direct_drive(sdc_direct_drive),
         .direct_start_sector(sdc_direct_start_sector)
+        );
+
+sdc_mcu_read sdc_mcu_read_inst (
+        .clk(clk),
+        .reset(reset),
+
+        .data_in_strobe(mcu_sdc_strobe),
+        .data_in_start(mcu_start),
+        .data_in(mcu_data_out),
+        .data_out(mcu_sdc_din),
+
+        .mcu_read_req_toggle  (sdc_mcu_read_req_toggle),
+        .mcu_read_sector      (sdc_mcu_read_sector),
+        .mcu_read_ready_toggle(sdc_mcu_read_ready_toggle),
+        .buf_addr             (sdc_mcu_buf_addr),
+        .buf_dout             (sdc_mcu_buf_dout)
         );
 
 wire [7:0] int_ack;

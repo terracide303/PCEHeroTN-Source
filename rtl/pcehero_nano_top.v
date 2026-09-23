@@ -164,6 +164,18 @@ module pcehero_nano_top (
     output wire       spi_irqn,
     inout  wire [4:0] m0s,
 
+    // #30/#31: the Tang Nano 20K's own onboard microSD slot. Real pin
+    // numbers from MSXnano-MiSTle's own working tang9k.cst (sd_sclk=83,
+    // sd_cmd=82, sd_dat0=84, sd_dat1=85, sd_dat2=80, sd_dat3=81) -- that
+    // project's own sd_reader.sv (SPI mode, only sdclk/sdcmd/sddat0 ever
+    // driven/read) is the same module vendored here, unchanged. sd_dat[3:1]
+    // exist only so rom_sdc_loader.v can tie them high (keeps the card out
+    // of native 4-bit mode, per that file's own upstream comment) -- never
+    // read.
+    output wire        sd_sclk,
+    inout  wire        sd_cmd,
+    inout  wire [3:0]  sd_dat,
+
     // On-board WS2812 RGB LED data pin. Unused by this core. Driven to a
     // DEFINED low rather than left floating: a floating WS2812 line couples
     // switching noise / ground bounce into a compact PCB and can knock a PLL
@@ -815,6 +827,16 @@ wire        companion_sdc_direct_strobe;
 wire [7:0]  companion_sdc_direct_drive;
 wire [31:0] companion_sdc_direct_start_sector;
 
+// #31: SDC target (3), MCU-initiated STATUS/MCU_READ -- also clk_pixel
+// domain, same reasoning as above. Now consumed: rom_sdc_loader_inst below
+// owns the real clk_pixel <-> clk_sys crossing (both directions this
+// time), see that module's own header.
+wire        companion_sdc_mcu_read_req_toggle;
+wire [31:0] companion_sdc_mcu_read_sector;
+wire        companion_sdc_mcu_read_ready_toggle;
+wire [8:0]  companion_sdc_mcu_buf_addr;
+wire [7:0]  companion_sdc_mcu_buf_dout;
+
 fpga_companion fpga_companion_inst (
     .clk   (clk_pixel),
     .reset (~pll_locked),
@@ -861,7 +883,79 @@ fpga_companion fpga_companion_inst (
     .sdc_inserted_size       (companion_sdc_inserted_size),
     .sdc_direct_strobe       (companion_sdc_direct_strobe),
     .sdc_direct_drive        (companion_sdc_direct_drive),
-    .sdc_direct_start_sector (companion_sdc_direct_start_sector)
+    .sdc_direct_start_sector (companion_sdc_direct_start_sector),
+
+    .sdc_mcu_read_req_toggle  (companion_sdc_mcu_read_req_toggle),
+    .sdc_mcu_read_sector      (companion_sdc_mcu_read_sector),
+    .sdc_mcu_read_ready_toggle(companion_sdc_mcu_read_ready_toggle),
+    .sdc_mcu_buf_addr         (companion_sdc_mcu_buf_addr),
+    .sdc_mcu_buf_dout         (companion_sdc_mcu_buf_dout)
+);
+
+// #31: the SD-card engine -- real hardware showed the actual bug this
+// closes: F12's file picker opened, but every folder read back "no disk",
+// because the companion's own file browser needs the MCU-initiated
+// STATUS/MCU_READ direction (source/fpga_companion/sdc_mcu_read.v, wired
+// above into fpga_companion_inst), which nothing implemented until now.
+// This instance owns the real physical SD connection AND both the MCU-read
+// arbiter and the core's own DIRECT-mode sequential read (rtl/
+// rom_sdc_loader.v's own header has the full design).
+//
+// SCOPED DELIBERATELY NARROW THIS ROUND: the SDRAM write port
+// (ram_addr/ram_din/ram_req/ram_write) is left UNCONNECTED here -- this
+// fixes BROWSING, not yet GAME LOADING. rom_loader.v (below) still owns
+// the real, currently-working flash-boot path; replacing it with this
+// module's own core-read output is real, separate integration work
+// (Dennis's own recorded call: SD loading should eventually REPLACE the
+// flash-boot path, not coexist with it -- not done in this commit, to
+// keep tonight's real hardware trial to the one actual bug report).
+// ram_busy tied low so the write-catcher, if ever triggered by a real
+// INSERTED+DIRECT sequence, just harmlessly free-runs rather than
+// hanging -- it cannot reach real SDRAM from here regardless.
+wire        sdc_loading, sdc_load_done;
+wire [15:0] sdc_sectors_total, sdc_sector_idx;
+wire [3:0]  sdc_card_stat;
+wire [1:0]  sdc_card_type;
+
+rom_sdc_loader #(
+    .SDRAM_BASE (23'h000000),
+    .SD_CLK_DIV (3'd2),
+    .SD_SIMULATE(0)   // real hardware -- MUST be 0, see this parameter's own comment
+) rom_sdc_loader_inst (
+    .clk    (clk_sys),
+    .rstn   (sys_rst_n),
+    .mcu_clk(clk_pixel),
+
+    .sd_sclk (sd_sclk),
+    .sd_cmd  (sd_cmd),
+    .sd_dat0 (sd_dat[0]),
+    .sd_dat1 (sd_dat[1]),
+    .sd_dat2 (sd_dat[2]),
+    .sd_dat3 (sd_dat[3]),
+
+    .mcu_direct_strobe      (companion_sdc_direct_strobe),
+    .mcu_direct_start_sector(companion_sdc_direct_start_sector),
+    .mcu_inserted_strobe    (companion_sdc_inserted_strobe),
+    .mcu_inserted_size      (companion_sdc_inserted_size),
+
+    .mcu_read_req_toggle  (companion_sdc_mcu_read_req_toggle),
+    .mcu_read_sector      (companion_sdc_mcu_read_sector),
+    .mcu_read_ready_toggle(companion_sdc_mcu_read_ready_toggle),
+    .mcu_buf_addr         (companion_sdc_mcu_buf_addr),
+    .mcu_buf_dout         (companion_sdc_mcu_buf_dout),
+
+    .ram_addr (),
+    .ram_din  (),
+    .ram_req  (),
+    .ram_write(),
+    .ram_busy (1'b0),
+
+    .loading        (sdc_loading),
+    .load_done      (sdc_load_done),
+    .sectors_total  (sdc_sectors_total),
+    .sector_idx_out (sdc_sector_idx),
+    .sd_card_stat   (sdc_card_stat),
+    .sd_card_type   (sdc_card_type)
 );
 
 // #103: USE_INTERNAL_RAM follows the WRAM_SDRAM / WRAM_BRAM knobs -- either
