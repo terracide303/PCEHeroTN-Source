@@ -35,24 +35,31 @@
 init
 scan_chain
 
+# NOTE: capture_fields is LSB-first (matches jcapture_d's own Verilog
+# concatenation read right-to-left) -- round1_sdcbrowse.tcl's own sys_rst_n
+# (that bus's bit[0]) listed first is the proof, not something to reassume.
+# Got this backwards the first time through this round: with spare (a
+# hardwired-zero region) listed FIRST instead of last, every subsequent
+# field read from a shifted-wrong position and came back all-zero --
+# tooling bug, not a real "PLL never locks" finding. Fixed here.
 set capture_fields {
-	{ spare             35 }
-	{ osd_diff_seen      1 }
-	{ any_fetch_seen     1 }
-	{ vec_addr_seen      1 }
-	{ vec_rdy_seen       1 }
-	{ vec_byte           8 }
-	{ reset_vec_ok       1 }
-	{ above8k_seen       1 }
-	{ mism_00            1 }
-	{ mism_1F            1 }
-	{ mism_10            1 }
-	{ mism_20            1 }
-	{ ram_write_seen     1 }
-	{ vbl_seen           1 }
-	{ vdc_irq_seen       1 }
-	{ dbg_loading        1 }
 	{ pll_locked         1 }
+	{ dbg_loading        1 }
+	{ vdc_irq_seen       1 }
+	{ vbl_seen           1 }
+	{ ram_write_seen     1 }
+	{ mism_20            1 }
+	{ mism_10            1 }
+	{ mism_1F            1 }
+	{ mism_00            1 }
+	{ above8k_seen       1 }
+	{ reset_vec_ok       1 }
+	{ vec_byte           8 }
+	{ vec_rdy_seen       1 }
+	{ vec_addr_seen      1 }
+	{ any_fetch_seen     1 }
+	{ osd_diff_seen      1 }
+	{ spare             35 }
 }
 
 proc signal {args} { }
@@ -92,7 +99,7 @@ for {set i 0} {$i < $n_samples} {incr i} {
 		}
 		lappend vals $d
 	}
-	puts "  sample $i: pll_locked=[lindex $vals 16] dbg_loading=[lindex $vals 15] vdc_irq_seen=[lindex $vals 14] vbl_seen=[lindex $vals 13] ram_write_seen=[lindex $vals 12] mism_20=[lindex $vals 11] mism_10=[lindex $vals 10] mism_1F=[lindex $vals 9] mism_00=[lindex $vals 8] above8k_seen=[lindex $vals 7] reset_vec_ok=[lindex $vals 6] vec_byte=[format 0x%02X [lindex $vals 5]] vec_rdy_seen=[lindex $vals 4] vec_addr_seen=[lindex $vals 3] any_fetch_seen=[lindex $vals 2] osd_diff_seen=[lindex $vals 1]"
+	puts "  sample $i: pll_locked=[lindex $vals 0] dbg_loading=[lindex $vals 1] vdc_irq_seen=[lindex $vals 2] vbl_seen=[lindex $vals 3] ram_write_seen=[lindex $vals 4] mism_20=[lindex $vals 5] mism_10=[lindex $vals 6] mism_1F=[lindex $vals 7] mism_00=[lindex $vals 8] above8k_seen=[lindex $vals 9] reset_vec_ok=[lindex $vals 10] vec_byte=[format 0x%02X [lindex $vals 11]] vec_rdy_seen=[lindex $vals 12] vec_addr_seen=[lindex $vals 13] any_fetch_seen=[lindex $vals 14] osd_diff_seen=[lindex $vals 15]"
 	after $interval_ms
 }
 exit

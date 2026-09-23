@@ -3503,7 +3503,14 @@ end
 // an obvious error. Fixed there: a real, minimal, PCEHeroTN-specific menu
 // (source/fpga_companion/pcehero_menu.xml) now exists and is what's
 // actually streamed. Reverted back to 0, the normal shipping value.
-localparam JCAPTURE = 0;
+//
+// TEMPORARY AGAIN, 2026-09-23, #31 round 2: flipped to 1 for
+// tools/jcapture/round2_bootcheck.tcl -- forgot this the first time through
+// (flashed with JCAPTURE still 0, openocd correctly reported "Capture
+// width: 0" instead of the expected 58, since the probe was never
+// instantiated at all). Revert to 0 once this round's real question is
+// answered, same discipline as every round before it.
+localparam JCAPTURE = 1;
 
 // None of jcapture's outputs drive anything else in this design -- the host
 // reads captured samples over JTAG directly (the vdr shift register), which
