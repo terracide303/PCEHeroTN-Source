@@ -1931,6 +1931,22 @@ osd_u8g2 osd_u8g2_inst (
 );
 assign osd_rgb = { osd_r6, osd_r6[5:4], osd_g6, osd_g6[5:4], osd_b6, osd_b6[5:4] };
 
+// #31, 2026-09-23: real hardware finding needed -- is the OSD compositor
+// (osd_u8g2_inst, a vendored file, no diagnostics added inside it per this
+// project's own rule) stuck genuinely covering the picture right now,
+// independent of anyone pressing F12? A boundary-only check, not a probe
+// inside the vendored module: when `enabled` is really 0, osd_u8g2's own
+// mux is an exact passthrough (`r_out = r_in` etc, its own source, ~line
+// 60), so `osd_rgb` must be bit-identical to `sd_rgb` on every cycle --
+// this project's own earlier bit-depth note already established sd_rgb's
+// own low bits are already a replication of the same 3 real source bits
+// osd_rgb reconstructs the same way, so this is an exact equality, not an
+// approximation. Any real difference means the OSD is actively drawing
+// SOMETHING over the picture at that instant.
+wire       dbg_osd_diff = (osd_rgb != sd_rgb);
+reg        dbg_osd_diff_seen = 1'b0;
+always @(posedge clk_pixel) if (dbg_osd_diff) dbg_osd_diff_seen <= 1'b1;
+
 // ---------------------------------------------------------------------------
 // #34: DATA-ISLAND LAYER.  rtl/pce_hdmi_di.v rebuilds a line-locked pixel
 // position from the scandoubler's pipelined de/hsync/vsync and drives the three
@@ -3573,12 +3589,42 @@ wire        jcap_user_ir_update, jcap_user_update;
 // sdc_mcu_read.v's STATUS response now carries a real card_ready bit
 // (rtl/rom_sdc_loader.v's own sd_card_ready output, `engine_state !=
 // E_INIT` -- already naturally sticky) in the position sdc_init() checks.
-// Reverted cleanly back to #130's own bus below.
-wire [57:0] jcapture_d = { b2_dbg_write_recent, // [57:54] write-recent history
-                            b2_dbg_sd_data_q,    // [53:22] sd_data_q, 32 bits
-                            b2_dbg_latch2_port,  // [21:20] which client
-                            b2_dbg_latch2_addr,  // [19:1]  row+col address
-                            sys_rst_n };         // [0]     trigger source
+// #31, 2026-09-23, repurposed again: the flash-boot RTL and the OSD/video
+// pipeline are both confirmed byte-identical to the last confirmed-working
+// baseline (diffed against a84a0b3, see RESUME_HERE.md) and a clean, healthy-
+// margin rebuild still black-screens real hardware -- rung 2 exhausted, per
+// this project's own established pattern (#32's own history) the next real
+// step is a live capture, not a fourth RTL theory. Reuses #14/#40's own
+// existing clk_sys sticky debug latches (~line 3090 on) rather than adding
+// new ones -- does the CPU ever fetch ROM at all, is the reset vector served
+// correctly and with the right byte, is ROM content correct at three more
+// checkpoints (mism_00/1F/10/20), does the CPU ever write RAM or see VBlank/
+// a VDC IRQ, and is boot still stuck in the flash-copy phase right now
+// (dbg_loading). dbg_osd_diff_seen (declared at its own boundary-only tap,
+// ~line 1934, right after osd_rgb) answers the other half: is the OSD
+// compositor covering the picture with something, independent of F12.
+// Plain 2-flop resync into this bus's own clk_ram domain for everything --
+// clk_sys is a divided/phase-related derivative of clk_ram (same rpll_inst),
+// not guaranteed hazard-free to sample raw, same discipline this same day's
+// card_ready crossing used. Reverted cleanly back to #130's own bus above
+// this comment block once this round's real question is answered.
+wire [20:0] dbg_flashboot_d = { any_fetch_seen, vec_addr_seen, vec_rdy_seen,
+                                 vec_byte, reset_vec_ok, above8k_seen,
+                                 mism_00, mism_1F, mism_10, mism_20,
+                                 ram_write_seen, vbl_seen, vdc_irq_seen,
+                                 dbg_loading };
+reg [20:0] dbg_flashboot_sync1 = 0, dbg_flashboot_sync2 = 0;
+reg        dbg_osd_diff_seen_sync1 = 0, dbg_osd_diff_seen_sync2 = 0;
+always @(posedge clk_ram) begin
+    dbg_flashboot_sync1     <= dbg_flashboot_d;
+    dbg_flashboot_sync2     <= dbg_flashboot_sync1;
+    dbg_osd_diff_seen_sync1 <= dbg_osd_diff_seen;
+    dbg_osd_diff_seen_sync2 <= dbg_osd_diff_seen_sync1;
+end
+wire [57:0] jcapture_d = { 35'b0,                    // [57:23] unused this round
+                            dbg_osd_diff_seen_sync2,  // [22]    OSD ever drew over the picture
+                            dbg_flashboot_sync2,      // [21:1]  flash-boot health, see above
+                            pll_locked };             // [0]     basic sanity
 
 generate
 if (JCAPTURE) begin : g_jcapture
