@@ -751,8 +751,8 @@ fpga_companion fpga_companion_inst (
 
     .osd_strobe (companion_osd_strobe),
     .osd_start  (companion_osd_start),
-    .osd_data   (companion_osd_data),          // #32: not consumed yet -- OSD
-                                                // compositing is #30/#31's job
+    .osd_data   (companion_osd_data),          // #32/F12 OSD: composited onto
+                                                // the video path below (osd_u8g2_inst)
 
     .system_reset       (companion_system_reset),
     .system_turbo       (companion_system_turbo),
@@ -1593,6 +1593,58 @@ always @(posedge clk_pixel) begin
 end
 
 // ---------------------------------------------------------------------------
+// #32/F12 OSD: composites the FPGA-Companion overlay onto the scandoubler's
+// own raster, same insertion point as the real working reference this was
+// ported from -- MiSTeryNano's own src/tang/nano20k/video.v (fetched and
+// read this session, not guessed): osd_u8g2 sits directly on the scandoubler
+// output (their sd_r/sd_g/sd_b/sd_hs_n/sd_vs_n), clocked on clk_pixel, ahead
+// of their HDMI encoder -- the exact same shape as this file's own
+// scandoubler -> pce_hdmi_di handoff, just with osd_u8g2 spliced in between.
+//
+// Bit-depth note, checked not assumed: osd_u8g2.v's r_in/g_in/b_in are 6
+// bits (that reference's own pipeline is 6-bit-native, e.g. VGA/LCD 666),
+// but sd_rgb here is 8 bits/channel. Confirmed lossless to truncate for this
+// specific source: rtl/pce_top_extram.vhd's own VIDEO_R/G/B ports are only
+// 3 bits wide (real PC Engine hardware is a 3-3-3 RGB palette) -- whatever
+// fills sd_rgb's low 5 bits is already just pce_scandoubler.v's own
+// replication of those same 3 real bits, so keeping the top 6 of 8 loses
+// nothing the source ever had. Reconstructed back to 8 bits the same way
+// the rest of this pipeline already expands low-precision color (replicate
+// the top bits into the low ones, not zero-pad, so black level and
+// brightness don't shift when the OSD module is in the path).
+//
+// x_offset/y_offset left at 0 -- the module self-centers from the measured
+// line/frame period (its own header), these are just fine trim. NOT yet
+// confirmed against a real picture (needs Dennis's eyes on a real screen,
+// not guessed here); revisit if the overlay turns out visibly off-center.
+wire [23:0] osd_rgb;
+wire [5:0]  osd_r6, osd_g6, osd_b6;
+osd_u8g2 osd_u8g2_inst (
+    .clk   (clk_pixel),
+    .reset (1'b0),          // clk_pixel path never reset, same rule as the
+                            // scandoubler/hdmi_di immediately below
+
+    .data_in_strobe (companion_osd_strobe),
+    .data_in_start  (companion_osd_start),
+    .data_in        (companion_osd_data),
+
+    .hs (sd_hsync),
+    .vs (sd_vsync),
+
+    .x_offset (12'sd0),
+    .y_offset (10'sd0),
+
+    .r_in (sd_rgb[23:18]),
+    .g_in (sd_rgb[15:10]),
+    .b_in (sd_rgb[7:2]),
+
+    .r_out (osd_r6),
+    .g_out (osd_g6),
+    .b_out (osd_b6)
+);
+assign osd_rgb = { osd_r6, osd_r6[5:4], osd_g6, osd_g6[5:4], osd_b6, osd_b6[5:4] };
+
+// ---------------------------------------------------------------------------
 // #34: DATA-ISLAND LAYER.  rtl/pce_hdmi_di.v rebuilds a line-locked pixel
 // position from the scandoubler's pipelined de/hsync/vsync and drives the three
 // tmds_channel encoders with the full HDMI mode set + the TERC4 packet stream
@@ -1647,7 +1699,7 @@ pce_hdmi_di #(
     .reset       (1'b0),                  // clk_pixel video path is never reset
                                           // (same rule as pce_scandoubler) --
                                           // FF/BSRAM power-up initial values only
-    .rgb         (sd_rgb),
+    .rgb         (osd_rgb),
     .de          (sd_de),
     .hsync       (sd_hsync),
     .vsync       (sd_vsync),

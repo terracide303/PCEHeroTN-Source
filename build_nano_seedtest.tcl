@@ -12,6 +12,9 @@ add_file source/fpga_companion/fpga_companion.v  ;# #32: vendored unmodified fro
 add_file source/fpga_companion/hid.v              ;# MSXnano-MiSTle/CoreSwitch's own
 add_file source/fpga_companion/mcu_spi_new.v       ;# already-working copy (Apache-2.0,
 add_file source/fpga_companion/sys_ctrl.v          ;# MiSTle-Dev/FPGA-Companion upstream)
+add_file source/fpga_companion/osd_u8g2.v  ;# F12 OSD overlay, vendored unmodified from
+                                            ;# MSXnano-MiSTle (itself MiSTle-Dev/MiSTeryNano
+                                            ;# upstream), GPLv3 -- see the file's own header
 add_file rtl/pce_reset_seq.v   ;# #112: core-release sequencing, pulled out for reuse/test
 add_file rtl/rom_loader.v
 add_file rtl/flash_reader.v
