@@ -1674,10 +1674,48 @@ end
 // the top bits into the low ones, not zero-pad, so black level and
 // brightness don't shift when the OSD module is in the path).
 //
-// x_offset/y_offset left at 0 -- the module self-centers from the measured
-// line/frame period (its own header), these are just fine trim. NOT yet
-// confirmed against a real picture (needs Dennis's eyes on a real screen,
-// not guessed here); revisit if the overlay turns out visibly off-center.
+// x_offset/y_offset, 2026-09-23: real hardware confirmed the overlay draws
+// (a "square", Dennis) once the OSD-enable command actually reached it (see
+// the menu-XML fix in source/fpga_companion/sys_ctrl.v) -- but garbled, and
+// 0/0 was never more than a placeholder. Derived the same way the working
+// reference derives its own (v9958_top.v's own comment: "Correction =
+// [real visual center] - line/2"), from this project's own real raster
+// constants rather than guessed:
+//   hcnt resets HS_WIDTH (64, rtl/pce_scandoubler.v) clk_pixel ticks AFTER
+//   the raw `ox` counter pce_hdmi_di.v's own H_ACT_LO/H_ACT_HI (95/815) are
+//   measured against, so in hcnt-space active video runs 31..751. The
+//   pillarboxed VISIBLE picture (rtl/pcehero_nano_top.v's own scandoubler
+//   instance, H_CONT_START=135, H_CONT_W=640, measured in `ox`) sits at
+//   hcnt 135-64=71 .. 71+640=711, centred at 391. Module default (no
+//   offset) targets hcntL/2 -- hcntL is the measured total line period,
+//   ~910 (pce_hdmi_di's own LINE parameter, which the scandoubler's raster
+//   must already match for pce_hdmi_di's re-derivation to work at all) --
+//   so default landing is ~455. x_offset = 391 - 455 = -64.
+//   vcnt resets at vsync's own START (unlike hcnt, which resets at hsync's
+//   END) -- osd_u8g2.v's own vcnt logic triggers on vs's falling edge, so
+//   vcnt already aligns with pce_hdmi_di's V_ACT_START (38) with no pulse-
+//   width subtraction needed. Active spans vcnt 38..518 (V_ACT_LINES=480),
+//   centred at 278. Total frame lines not directly available from a single
+//   named parameter here; assumed ~525 (standard NTSC total, consistent
+//   with this project's own 480-line active window) for vcntL/2 ~263.
+//   y_offset = 278 - 263 = +15.
+// NOT independently hardware-verified pixel-exact -- both this project's
+// own scandoubler and MSXnano-MiSTle's reference needed a real-hardware
+// correction pass after their first analytical derivation (that project's
+// own history: "previous offsets were derived from the wrong coordinate
+// system... Horizontal is recomputed"). Treat this the same way: a real
+// first estimate, not a guess, but still owed a check against the real
+// picture -- report whether the square lands centred now, not just less
+// garbled.
+//
+// REVERTED same session: flashed alongside the richer menu content below,
+// together produced a full black screen (no game image), a bigger failure
+// than either change looks capable of on its own (neither adds real new
+// logic -- the offsets are just different constants into adders osd_u8g2
+// already has, the menu content is BSRAM init data). Not yet isolated
+// which one (or the combination) is the real cause -- reverted BOTH back
+// to the last confirmed-working state (0/0, the bare-button menu) rather
+// than leave the board on a black screen while that's still open.
 //
 // REGRESSION FOUND AND FIXED, 2026-09-23: `.reset` was `1'b0` here, copying
 // the scandoubler/hdmi_di's own "clk_pixel path never reset" rule -- wrong
@@ -1698,6 +1736,22 @@ end
 // 185) -- that hazard is specific to gating the CORE's reset counter, where
 // a glitch restarts the whole boot sequence; here a glitch only re-forces
 // `enabled` back to its safe default (hidden), never producing new garbage.
+// SECOND REGRESSION ATTEMPT, 2026-09-23, REVERTED THE SAME SESSION: tried
+// `.hs`/`.vs` inverted (`~sd_hsync`/`~sd_vsync`), reasoning that
+// rtl/pce_scandoubler.v's port comment ("high in active, low during pulse")
+// meant active-high while osd_u8g2 wants active-low. That reasoning was
+// WRONG -- checked the actual pulse-generation RTL directly rather than
+// trusting the comment's wording a second time: `h_pulse = (ox <
+// HS_WIDTH)` (true during the pulse) then `hsync <= ~h_pulse` -- hsync is
+// LOW during the pulse, HIGH otherwise, which IS already the standard
+// active-low convention osd_u8g2 wants, fed in unmodified. Inverting it
+// was backwards and caused a full black screen (no game image at all) --
+// with the OSD's `enabled` now genuinely set (real companion traffic
+// confirmed via the jcapture2 capture above), the wrong polarity broke
+// `hcnt`/`vcnt` badly enough to corrupt the whole picture, not just hide a
+// small overlay. Reverted to plain `sd_hsync`/`sd_vsync` -- the ORIGINAL
+// wiring, which was correct all along; whatever stops the overlay itself
+// from appearing is a separate question, still open.
 wire [23:0] osd_rgb;
 wire [5:0]  osd_r6, osd_g6, osd_b6;
 osd_u8g2 osd_u8g2_inst (
@@ -3252,6 +3306,34 @@ end
 // (rtl/clocks_slow.v) -- a plain hardware boot count, same shape as #128's
 // own trial, not a diagnostic capture. WRAM_BRAM=1 needs the BSRAM budget
 // this probe was borrowing (docs/PLAN.md #130's own BSRAM-budget note).
+//
+// TEMPORARY 2026-09-23, #32, RESOLVED same day: flipped to 1 to watch the
+// raw companion SPI/m0s pins directly after HID and OSD both showed zero
+// response on real hardware despite confirmed-correct Pico firmware.
+// Real finding via jcapture2 (tools/jcapture/round1_companion.tcl): before
+// a full power-cycle of the board+shield, m0s[3:0] (the real SPI clock/data
+// once the external dock is detected) had NEVER shown a single high pulse
+// since the last reset, even though shield-DETECTION itself (m0s[2]) was
+// working -- the Pico's own SPI master was simply never actually running.
+// After a genuine power-cycle (not just an FPGA reflash), the SAME capture
+// showed real activity on all four lines -- the link came up.
+//
+// TEMPORARY AGAIN, same day, RESOLVED: real bus activity confirmed alive
+// but the OSD channel specifically never received a single command even
+// with real F12 presses during the capture window (round2_osdenable.tcl).
+// A follow-on capture (round3_spitarget.tcl) watched mcu_spi_new.v's own
+// target-selection register directly and found the real cause: the Pico
+// polls sysctrl (target 0) and the SD card (target 3) repeatedly but never
+// once touches HID (1) or OSD (2) -- consistent with its own
+// sys_wait4fpga()/osd_init() sequence stalling on the menu-XML response
+// sysctrl CMD 8 serves. That response was silently uninitialised garbage:
+// source/fpga_companion/sys_ctrl.v's own $readmemh referenced a path
+// ("src/usb/msxnano_xml.hex") that only exists in MSXnano-MiSTle's own repo
+// layout, not here -- Gowin warns (EX3988) but does not fail the build, so
+// every build since that file was vendored served garbage on CMD 8 without
+// an obvious error. Fixed there: a real, minimal, PCEHeroTN-specific menu
+// (source/fpga_companion/pcehero_menu.xml) now exists and is what's
+// actually streamed. Reverted back to 0, the normal shipping value.
 localparam JCAPTURE = 0;
 
 // None of jcapture's outputs drive anything else in this design -- the host
@@ -3312,6 +3394,15 @@ wire        jcap_user_ir_update, jcap_user_update;
 // whether a WRITE was issued at the CAS stage, testing the read-after-write
 // bus-turnaround hypothesis directly instead of trying to reconfirm round 1
 // with a tap that turned out to be dead.
+// #32, 2026-09-23: this bus was temporarily repurposed three times this
+// session for real-hardware diagnosis of "F12 shows nothing" -- the
+// companion SPI/m0s electrical layer (tools/jcapture/round1_companion.tcl),
+// whether the OSD-enable command reaches osd_u8g2.v at all
+// (round2_osdenable.tcl), and which SPI target the Pico actually selects
+// (round3_spitarget.tcl, the one that found the real cause -- see the
+// JCAPTURE localparam's own comment above). All three scripts stay in
+// tools/jcapture/ if any of those questions need re-asking. Reverted
+// cleanly back to #130's own bus below.
 wire [57:0] jcapture_d = { b2_dbg_write_recent, // [57:54] write-recent history
                             b2_dbg_sd_data_q,    // [53:22] sd_data_q, 32 bits
                             b2_dbg_latch2_port,  // [21:20] which client
