@@ -237,8 +237,13 @@ hid hid_inst (
         .joystick0(joystick0),
         .joystick0_console(joystick0_console),
         .joystick1(joystick1)
-         );   
+         );
 
+// #31 round 9, CONFIRMED on real hardware -- see the full reasoning at
+// int_in's own instantiation below (search DISABLE_SDC_IRQ there). 1 =
+// the SDC interrupt bit is tied back to its pre-round-8 hard 0. Real
+// follow-up work still needed, not done tonight -- see that comment.
+localparam DISABLE_SDC_IRQ = 1;
 
 sysctrl sysctrl (
         .clk(clk),
@@ -260,8 +265,35 @@ sysctrl sysctrl (
         // bit lives in, regardless of how correctly that response is
         // driven -- a real, separate requirement from the STATUS/CORE_RW
         // byte protocol itself.
+        //
+        // #31 round 9, 2026-09-24, CONFIRMED ROOT CAUSE -- Dennis's own
+        // real report: selecting a game in the OSD crashed it, real
+        // hardware, every time, on round 8's build. This was the FIRST
+        // time this interrupt bit had ever actually asserted to a real
+        // MCU (permanently 0 before round 8), firing within a few
+        // clk_pixel cycles of the SAME INSERTED command the MCU's own
+        // sdc_image_open() is still sending as part of the very keypress
+        // that triggers it -- a real reentrancy hazard if the companion
+        // firmware's own interrupt handling isn't safe against firing
+        // while still mid-transaction. CONFIRMED on real hardware,
+        // Dennis's own eyes: with DISABLE_SDC_IRQ=1 (removing ONLY this
+        // bit, tied back to the original hard 0 -- the STATUS/CORE_RW
+        // byte protocol itself is untouched, the MCU can still see a
+        // pending request on any unrelated STATUS poll, it just never
+        // gets pushed an interrupt telling it to), the SAME selection that
+        // crashed the OSD on round 8 no longer does. **Still open, real
+        // follow-up work, not done tonight**: with no interrupt, nothing
+        // currently prompts the MCU to ever actually poll and service a
+        // pending request -- game selection is back to a safe no-op
+        // (matching round 7's own "nothing happens", not round 8's
+        // crash), not a working reload. A real fix needs either a safe
+        // delay before asserting this interrupt (letting sdc_image_open()
+        // fully return first) or a different, non-interrupt trigger for
+        // sdc_handle_event() -- not simply leaving this disabled forever.
+        // Kept as a named, understood knob so the next round can pick
+        // this up directly.
         .int_out_n(spi_intn),
-        .int_in( { 4'b0000, sdc_core_rw_want, 1'b0, hid_int, 1'b0 }),
+        .int_in( { 4'b0000, (DISABLE_SDC_IRQ ? 1'b0 : sdc_core_rw_want), 1'b0, hid_int, 1'b0 }),
         .int_ack( int_ack ),
 
         .buttons( {1'b0, 1'b0} ),

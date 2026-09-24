@@ -712,6 +712,33 @@ wire        sdc_ram_req, sdc_ram_write;
 // bounded round trip -- matching the "ample slack... several-cycle SDRAM
 // round trip between bytes" reasoning rom_sdc_loader.v's own header
 // already gives for why this needs no FIFO.
+// #31 round 9, 2026-09-24, CONFIRMED ROOT CAUSE -- Dennis's own real
+// report: the R-Type intro glitched and never reached real gameplay on
+// round 8's build, but was clean on a84a0b3 (pre-SD-work). Checked
+// against a second, real, WORKING reference first (NanoMig's own
+// src/misc/sd_rw.v, fetched and read directly): it also auto-initialises
+// its SD card unconditionally at reset with the same slow-then-fast clock
+// shape our own vendored wondertang/sd_reader.sv already uses -- ruling
+// out "the SD engine's own hardware activity is inherently unsafe" as the
+// explanation, since a shipping product does the identical thing. Real
+// cause, per this project's own repeated history ("richer OSD content
+// regressed real hardware... despite clean STA both times"): this
+// arbiter's own mux was unconditionally in the CPU's ROM-fetch critical
+// path, every single fetch, whether SD was ever used or not -- clean
+// synthesis/TNS the whole time, real hardware corruption anyway.
+// CONFIRMED on real hardware, Dennis's own eyes: with
+// ISOLATE_SD_FROM_ROM_BUS=1 (bypassing ONLY this mux -- rom_sdc_loader_inst
+// stays instantiated and running exactly as before, still real hardware
+// activity, just disconnected from ever reaching the shared SDRAM port),
+// the SAME intro that glitched on round 8 is now clean, matching
+// a84a0b3. **Still open, real follow-up work, not done tonight**: this
+// disables actual game-loading (the write-catcher can never reach SDRAM),
+// so the real fix is a lower-cost arbiter that doesn't add a logic level
+// to rom_loader.v's own critical path when SD is idle -- not simply
+// leaving this bypassed forever. Kept as a named, understood knob (not
+// silently reverted) so the next round can pick this up directly.
+localparam ISOLATE_SD_FROM_ROM_BUS = 1;
+
 reg sdc_owns_bus = 1'b0;
 always @(posedge clk_sys) begin
     if (!ldr_raw_ram_req && !sdc_ram_req)
@@ -720,17 +747,19 @@ always @(posedge clk_sys) begin
         sdc_owns_bus <= sdc_ram_req;
 end
 
-wire [22:0] ldr_ram_addr  = sdc_owns_bus ? sdc_ram_addr  : ldr_raw_ram_addr;
-wire [7:0]  ldr_ram_din   = sdc_owns_bus ? sdc_ram_din   : ldr_raw_ram_din;
-wire        ldr_ram_req   = sdc_owns_bus ? sdc_ram_req   : ldr_raw_ram_req;
-wire        ldr_ram_write = sdc_owns_bus ? sdc_ram_write : ldr_raw_ram_write;
+wire [22:0] ldr_ram_addr  = (ISOLATE_SD_FROM_ROM_BUS || !sdc_owns_bus) ? ldr_raw_ram_addr  : sdc_ram_addr;
+wire [7:0]  ldr_ram_din   = (ISOLATE_SD_FROM_ROM_BUS || !sdc_owns_bus) ? ldr_raw_ram_din   : sdc_ram_din;
+wire        ldr_ram_req   = (ISOLATE_SD_FROM_ROM_BUS || !sdc_owns_bus) ? ldr_raw_ram_req   : sdc_ram_req;
+wire        ldr_ram_write = (ISOLATE_SD_FROM_ROM_BUS || !sdc_owns_bus) ? ldr_raw_ram_write : sdc_ram_write;
 
 // Fed to rom_sdc_loader_inst's own .ram_busy() port -- only the real
-// rom_b2_busy while SD actually owns the bus; 0 otherwise, so its
-// write-catcher's W_REQ state (see above) correctly keeps waiting for a
-// grant rather than reading a stray busy pulse that belongs to a
-// rom_loader.v transaction it does not own.
-wire sdc_ram_busy = sdc_owns_bus ? rom_b2_busy : 1'b0;
+// rom_b2_busy while SD actually owns the bus; 0 otherwise (including
+// always, at ISOLATE_SD_FROM_ROM_BUS=1), so its write-catcher's W_REQ
+// state (see above) correctly keeps waiting for a grant rather than
+// reading a stray busy pulse that belongs to a rom_loader.v transaction
+// it does not own -- or, in the isolated case, a grant that can never
+// come at all, which is exactly the point of this diagnostic.
+wire sdc_ram_busy = (!ISOLATE_SD_FROM_ROM_BUS && sdc_owns_bus) ? rom_b2_busy : 1'b0;
 
 // The muxed CPU/ROM port that feeds pce_sdram_ctrl. Names kept so the `memory`
 // instance and every debug tap downstream are unchanged. #112: at
