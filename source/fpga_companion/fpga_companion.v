@@ -93,7 +93,14 @@ module fpga_companion (
     input  [31:0] sdc_core_rw_lsector,
     output        sdc_core_rw_reply_toggle,
     output [31:0] sdc_core_rw_reply_psector,
-    input         sdc_core_rw_local_busy
+    input         sdc_core_rw_local_busy,
+
+    // #31 round 10: deliberately NOT the same signal as sdc_core_rw_want
+    // above -- see this port's own use at int_in's instantiation below for
+    // the real reasoning (a genuine, ~6ms-delayed version of the same
+    // level, so the interrupt can never fire while the companion firmware
+    // is still mid-transaction on the very command that caused it).
+    input         sdc_core_rw_irq
 );
 
 wire mcu_hid_strobe;
@@ -239,11 +246,53 @@ hid hid_inst (
         .joystick1(joystick1)
          );
 
-// #31 round 9, CONFIRMED on real hardware -- see the full reasoning at
-// int_in's own instantiation below (search DISABLE_SDC_IRQ there). 1 =
-// the SDC interrupt bit is tied back to its pre-round-8 hard 0. Real
-// follow-up work still needed, not done tonight -- see that comment.
+// #31 round 10: round 9's own real follow-up task, done -- see the full
+// reasoning at int_in's own instantiation below. 1 = an emergency escape
+// hatch back to round 9's own confirmed-safe state (interrupt fully
+// tied 0) if round 10's delayed trigger ever needs to be ruled out on
+// real hardware; 0 is the real, intended state now.
 localparam DISABLE_SDC_IRQ = 1;
+
+// #31 round 12, real hardware root cause -- round 10/11's own diagnostic
+// trace (rtl/pcehero_nano_top.v's own sticky bits, corrected read) showed
+// the interrupt DOES fire and the sequencer DOES start, but NO CORE_RW
+// reply EVER comes back -- hung, not crashed-then-recovered, even capped
+// at 4 sectors (round 11) instead of a real file's ~512, ruling out "too
+// many interrupts" as the cause. Checked hid.v's OWN real, working
+// interrupt (the only other one in this file) directly, not assumed:
+// `irq` there is a proper one-shot flag -- set once on a real edge,
+// EXPLICITLY held off from firing again until the MCU has actually
+// serviced it (CMD 4, `irq_enable <= 1'b1` only then) -- never a
+// sustained level. Round 10/11's own sdc_core_rw_irq was wired as a
+// sustained LEVEL instead (tied directly to core_rw_want, staying
+// asserted the WHOLE round trip) -- if the MCU's own main loop polls
+// faster than one round trip takes (very likely), it would see the same
+// pending interrupt on every poll and could re-invoke sdc_handle_event()
+// for the SAME still-outstanding request repeatedly, sending overlapping
+// SPI_SDC_CORE_RW commands on the one physical bus before the first is
+// even done -- a real, concrete hang mechanism, not hypothetical.
+// sdc_irq_flag below replicates hid.v's own exact shape: set once on
+// core_rw_irq's rising edge, cleared only when core_rw_reply_toggle
+// actually changes (the real "this request was serviced" event, this
+// module's own equivalent of hid.v's CMD-4 read) -- never a bare level.
+reg sdc_irq_flag              = 1'b0;
+reg sdc_core_rw_irq_d         = 1'b0;
+reg sdc_core_rw_reply_toggle_d = 1'b0;
+always @(posedge clk) begin
+    if (reset) begin
+        sdc_irq_flag               <= 1'b0;
+        sdc_core_rw_irq_d          <= 1'b0;
+        sdc_core_rw_reply_toggle_d <= 1'b0;
+    end else begin
+        sdc_core_rw_irq_d          <= sdc_core_rw_irq;
+        sdc_core_rw_reply_toggle_d <= sdc_core_rw_reply_toggle;
+
+        if (sdc_core_rw_irq && !sdc_core_rw_irq_d)
+            sdc_irq_flag <= 1'b1;
+        else if (sdc_core_rw_reply_toggle != sdc_core_rw_reply_toggle_d)
+            sdc_irq_flag <= 1'b0;
+    end
+end
 
 sysctrl sysctrl (
         .clk(clk),
@@ -266,34 +315,41 @@ sysctrl sysctrl (
         // driven -- a real, separate requirement from the STATUS/CORE_RW
         // byte protocol itself.
         //
-        // #31 round 9, 2026-09-24, CONFIRMED ROOT CAUSE -- Dennis's own
-        // real report: selecting a game in the OSD crashed it, real
-        // hardware, every time, on round 8's build. This was the FIRST
-        // time this interrupt bit had ever actually asserted to a real
-        // MCU (permanently 0 before round 8), firing within a few
-        // clk_pixel cycles of the SAME INSERTED command the MCU's own
+        // #31 round 9, CONFIRMED ROOT CAUSE -- Dennis's own real report:
+        // selecting a game in the OSD crashed it, real hardware, every
+        // time, on round 8's build. This was the FIRST time this
+        // interrupt bit had ever actually asserted to a real MCU
+        // (permanently 0 before round 8), firing within a few clk_pixel
+        // cycles of the SAME INSERTED command the MCU's own
         // sdc_image_open() is still sending as part of the very keypress
         // that triggers it -- a real reentrancy hazard if the companion
         // firmware's own interrupt handling isn't safe against firing
-        // while still mid-transaction. CONFIRMED on real hardware,
-        // Dennis's own eyes: with DISABLE_SDC_IRQ=1 (removing ONLY this
-        // bit, tied back to the original hard 0 -- the STATUS/CORE_RW
-        // byte protocol itself is untouched, the MCU can still see a
-        // pending request on any unrelated STATUS poll, it just never
-        // gets pushed an interrupt telling it to), the SAME selection that
-        // crashed the OSD on round 8 no longer does. **Still open, real
-        // follow-up work, not done tonight**: with no interrupt, nothing
-        // currently prompts the MCU to ever actually poll and service a
-        // pending request -- game selection is back to a safe no-op
-        // (matching round 7's own "nothing happens", not round 8's
-        // crash), not a working reload. A real fix needs either a safe
-        // delay before asserting this interrupt (letting sdc_image_open()
-        // fully return first) or a different, non-interrupt trigger for
-        // sdc_handle_event() -- not simply leaving this disabled forever.
-        // Kept as a named, understood knob so the next round can pick
-        // this up directly.
+        // while still mid-transaction. Round 9 confirmed this by removing
+        // the interrupt entirely (DISABLE_SDC_IRQ=1) -- crash gone, but
+        // with nothing prompting the MCU, a selection became a safe
+        // no-op instead of a working reload.
+        //
+        // #31 round 10: rtl/pcehero_nano_top.v's own new sdc_core_rw_irq
+        // (search that name there) is a GENUINE, separate signal from
+        // sdc_core_rw_want above, delayed ~6ms behind it -- removed the
+        // reentrancy window round 9 found (the MCU's own sdc_image_open()
+        // call cannot still be running ~6ms later). Confirmed on real
+        // hardware this DID stop the original crash-on-select symptom,
+        // but round 11 found a DIFFERENT real fault behind it (see
+        // sdc_irq_flag's own declaration above) -- a permanent hang, not
+        // a crash, so "the crash is gone" was true but incomplete.
+        //
+        // #31 round 12: this now feeds sdc_irq_flag (a real, one-shot,
+        // hid.v-shaped edge notification -- see its own declaration
+        // above for the full reasoning) instead of the bare level
+        // directly. The STATUS response itself is unaffected (still
+        // driven from sdc_core_rw_want, unchanged, see sdc_mcu_read.v) --
+        // passive data the MCU only reads when it happens to poll, never
+        // something that pushes into its own call stack, so it never
+        // needed either the delay or the edge-shaping the interrupt
+        // needed.
         .int_out_n(spi_intn),
-        .int_in( { 4'b0000, (DISABLE_SDC_IRQ ? 1'b0 : sdc_core_rw_want), 1'b0, hid_int, 1'b0 }),
+        .int_in( { 4'b0000, (DISABLE_SDC_IRQ ? 1'b0 : sdc_irq_flag), 1'b0, hid_int, 1'b0 }),
         .int_ack( int_ack ),
 
         .buttons( {1'b0, 1'b0} ),

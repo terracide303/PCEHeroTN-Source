@@ -1015,6 +1015,74 @@ always @(posedge clk_pixel) begin
     sdc_core_rw_local_busy_sync2 <= sdc_core_rw_local_busy_sync1;
 end
 
+// #31 round 10: the real fix for round 9's own "safe MCU trigger" follow-
+// up task -- the SDC interrupt (int_in bit 3) must NOT fire the instant
+// core_rw_want asserts. That instant is also the instant the companion
+// firmware's own sdc_image_open() is still mid-way through sending the
+// SAME INSERTED command that made core_rw_want assert in the first place
+// -- round 8's real, hardware-confirmed crash. The STATUS response's own
+// request bit (fed from the UNDELAYED sdc_core_rw_want_sync2 above) does
+// not need this -- it is passive data the MCU only reads when it happens
+// to poll, never something that pushes into the MCU's own call stack.
+// Only the INTERRUPT (the thing that proactively wakes the MCU) needs the
+// delay. clk_sys domain, matching where core_rw_want itself originates
+// (rtl/rom_sdc_loader.v) -- resynced into clk_pixel the same simple level
+// way immediately below, not a new pattern. 18-bit counter, ~6.07ms at
+// 43.2MHz -- the SAME generous, multi-millisecond convention this file's
+// own sdc_soft_reset (round 7) already established for "how long is
+// enough to trust a real MCU/CPU operation has settled", not a fresh
+// guess. Far longer than a single SPI command transmission could
+// plausibly take, and imperceptible against the real, multi-second
+// round trip a full SD-card sector read+CORE_RW handshake already costs
+// the user regardless.
+reg [17:0] sdc_core_rw_irq_delay_cnt = 18'd0;
+reg        sdc_core_rw_irq_w = 1'b0;
+always @(posedge clk_sys) begin
+    if (!sdc_core_rw_want_w) begin
+        sdc_core_rw_irq_delay_cnt <= 18'd0;
+        sdc_core_rw_irq_w         <= 1'b0;
+    end else if (&sdc_core_rw_irq_delay_cnt) begin
+        sdc_core_rw_irq_w <= 1'b1;
+    end else begin
+        sdc_core_rw_irq_delay_cnt <= sdc_core_rw_irq_delay_cnt + 1'b1;
+    end
+end
+
+reg sdc_core_rw_irq_sync1 = 1'b0, sdc_core_rw_irq_sync2 = 1'b0;
+always @(posedge clk_pixel) begin
+    sdc_core_rw_irq_sync1 <= sdc_core_rw_irq_w;
+    sdc_core_rw_irq_sync2 <= sdc_core_rw_irq_sync1;
+end
+
+// #31 round 10: real hardware report -- the OSD crashes on selecting a
+// game and never comes back, even ~7s later, well past both the ~6ms
+// interrupt delay and the firmware's own 1s CORE_RW busy-poll timeout
+// (src/sdc.c's SDC_CORE_RW_TIMEOUT_MS) -- a permanent fault, not a
+// transient hang the firmware recovers from on its own. Four sticky bits,
+// clk_sys domain (matching where all four source signals already live),
+// answering exactly how far the real handshake got before whatever
+// crashes it: did the sequencer even start (inserted_pulse decoded), did
+// the (now genuinely delayed) interrupt ever actually reach the point of
+// asserting, did a CORE_RW reply ever come back from the MCU (inferred
+// from core_rw_want's own falling edge -- that transition only happens
+// inside rom_sdc_loader.v's own S_RW_REQ on core_rw_reply_pulse, the
+// exact event this needs, without adding a new port to expose the
+// internal signal directly), and did load_done ever fire regardless
+// (the whole transfer completing structurally even though
+// ISOLATE_SD_FROM_ROM_BUS means no byte can actually reach SDRAM).
+reg sdc_core_rw_want_ever_seen  = 1'b0;
+reg sdc_core_rw_irq_ever_seen   = 1'b0;
+reg sdc_core_rw_reply_ever_seen = 1'b0;
+reg sdc_load_done_ever_seen     = 1'b0;
+reg sdc_core_rw_want_d = 1'b0;
+always @(posedge clk_sys) begin
+    sdc_core_rw_want_d <= sdc_core_rw_want_w;
+    if (sdc_core_rw_want_w)                            sdc_core_rw_want_ever_seen  <= 1'b1;
+    if (sdc_core_rw_irq_w)                             sdc_core_rw_irq_ever_seen   <= 1'b1;
+    if (sdc_core_rw_want_d && !sdc_core_rw_want_w)      sdc_core_rw_reply_ever_seen <= 1'b1;
+    if (sdc_load_done)                                  sdc_load_done_ever_seen     <= 1'b1;
+end
+
 wire        companion_sdc_core_rw_reply_toggle;
 wire [31:0] companion_sdc_core_rw_reply_psector;
 
@@ -1079,7 +1147,8 @@ fpga_companion fpga_companion_inst (
     .sdc_core_rw_lsector   (sdc_core_rw_lsector_sync2),
     .sdc_core_rw_reply_toggle (companion_sdc_core_rw_reply_toggle),
     .sdc_core_rw_reply_psector(companion_sdc_core_rw_reply_psector),
-    .sdc_core_rw_local_busy(sdc_core_rw_local_busy_sync2)
+    .sdc_core_rw_local_busy(sdc_core_rw_local_busy_sync2),
+    .sdc_core_rw_irq       (sdc_core_rw_irq_sync2)
 );
 
 // #31: the SD-card engine -- real hardware showed the actual bug this
@@ -1115,7 +1184,14 @@ wire [1:0]  sdc_card_type;
 rom_sdc_loader #(
     .SDRAM_BASE (23'h000000),
     .SD_CLK_DIV (3'd2),
-    .SD_SIMULATE(0)   // real hardware -- MUST be 0, see this parameter's own comment
+    .SD_SIMULATE(0),   // real hardware -- MUST be 0, see this parameter's own comment
+    // #31 round 11 DIAGNOSTIC answered: capping at 4 sectors made no
+    // difference (still hung on the very first one), ruling out "too
+    // many repeated interrupts" as the cause -- see rom_sdc_loader.v's
+    // own parameter comment. Back to 0 (real behaviour, uncapped) now
+    // that the question is answered; the parameter itself is kept for
+    // whoever picks up the real fix next.
+    .DIAGNOSTIC_MAX_SECTORS(16'd0)
 ) rom_sdc_loader_inst (
     .clk    (clk_sys),
     .rstn   (sys_rst_n),
@@ -3903,9 +3979,20 @@ end
 //   ar_or[4:0]         DEAD -- o_ar has zero drivers (round 6 correction).
 //                      Kept in the bus only so its bit position doesn't
 //                      shift every other field's meaning; do not trust it.
+//   irq_vbl_s / vdc_written / vce_written / cpuwr_pend_seen
+//                      ALL confirmed dead (o_irq_vbl/o_vdc_wr/o_vce_wr/
+//                      o_cpuwr_pend all unconnected -- checked directly
+//                      against the real pce_top port list, same
+//                      correction class as slot_cpu_seen/ie_any_s round 6
+//                      already repurposed). REPURPOSED, round 10:
+//                      sdc_core_rw_want_ever_seen / _irq_ever_seen /
+//                      _reply_ever_seen / sdc_load_done_ever_seen -- the
+//                      real hardware trace for Dennis's own "OSD crashes,
+//                      never comes back" report, see those regs' own
+//                      declaration comment for the full reasoning.
 wire [19:0] dbg_vdcprobe_d = { ar_or, bank_or, any_wr_real_seen, core_ran,
-                                irq_vbl_s, vdc_written, vce_written,
-                                cpuwr_pend_seen, ar2_seen, ar_nonzero_seen,
+                                sdc_core_rw_want_ever_seen, sdc_core_rw_irq_ever_seen, sdc_core_rw_reply_ever_seen,
+                                sdc_load_done_ever_seen, ar2_seen, ar_nonzero_seen,
                                 ram_sel_seen, any_wr_seen };
 reg [19:0] dbg_vdcprobe_sync1 = 0, dbg_vdcprobe_sync2 = 0;
 always @(posedge clk_ram) begin

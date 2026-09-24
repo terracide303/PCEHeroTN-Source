@@ -87,7 +87,25 @@ module rom_sdc_loader #(
     // CMD16 wait counts by roughly 10x/100x. **MUST be 0 for real hardware**
     // -- only a testbench should ever set this to 1, or the real card won't
     // get the wait time SD spec's own power-up sequence needs.
-    parameter        SD_SIMULATE = 0
+    parameter        SD_SIMULATE = 0,
+
+    // #31 round 11 DIAGNOSTIC: real hardware report -- the OSD crashes
+    // after a real ~256KB (512-sector) file transfer completes
+    // end-to-end (round 10's own trace: load_done DID fire, every sector
+    // individually interrupt-serviced and replied to correctly -- the
+    // protocol itself works). The real remaining question is whether
+    // firing ~512 real interrupts back-to-back in a few seconds is itself
+    // what the companion firmware can't survive (a resource leak, an
+    // unserviced watchdog, a counter overflow -- something that only
+    // shows up under repetition), as opposed to a per-request logic bug.
+    // 0 = real behaviour (every real sector, unchanged). Any other value
+    // caps sectors_total_r at that many sectors regardless of the real
+    // file's own size -- a short burst of interrupts instead of ~512, to
+    // separate "crashes no matter what" from "crashes only under real
+    // repetition". Diagnostic only, not a real feature -- a real fix
+    // needs the actual transfer to complete, not to always be capped
+    // short.
+    parameter [15:0] DIAGNOSTIC_MAX_SECTORS = 16'd0
 ) (
     input  wire        clk,        // clk_sys -- SD read + SDRAM write domain
     input  wire        rstn,
@@ -512,8 +530,14 @@ always @(posedge clk) begin
             S_INIT: if (!rd_busy) state <= S_IDLE;
 
             S_IDLE: if (req_pending) begin
-                // ceil(file_size / 512)
-                sectors_total_r  <= (req_file_size[31:9]) + (|req_file_size[8:0]);
+                // ceil(file_size / 512), capped by DIAGNOSTIC_MAX_SECTORS
+                // when that parameter is non-zero -- see its own comment
+                // at the module's port list for why.
+                if (DIAGNOSTIC_MAX_SECTORS != 16'd0 &&
+                    DIAGNOSTIC_MAX_SECTORS < ((req_file_size[31:9]) + (|req_file_size[8:0])))
+                    sectors_total_r <= DIAGNOSTIC_MAX_SECTORS;
+                else
+                    sectors_total_r <= (req_file_size[31:9]) + (|req_file_size[8:0]);
                 sector_idx       <= 16'd0;
                 sector_base_addr <= SDRAM_BASE;
                 state            <= S_RW_REQ;
