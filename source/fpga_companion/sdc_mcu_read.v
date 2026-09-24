@@ -14,16 +14,23 @@
     it) -- CMD 1/3's exact byte protocol below is that file's own code,
     read directly, not re-derived from spec.
 
-    CMD 1, STATUS: sdc_read_sector() sends this and reads back exactly ONE
-    byte before ending the transaction (checked sdc.c directly -- it never
-    reads bytes 1-6 sd_card.v's own real code also returns there). That one
-    byte's bit 0x02 tells the MCU "the core is mid-read, wait" in the full
-    reference (which arbitrates 8 core drives against the MCU). This
-    project has exactly one core client and no CORE_RW/interrupt path (#30's
-    own real design choice, not this file's to relitigate) -- so this
-    always answers "not busy" (0x00), matching sd_card.v's own
-    `direct_enable ? 0 : ...` case, which is what a contiguous, DIRECT-mode
-    image (the only kind #30 supports) collapses to anyway.
+    CMD 1, STATUS: sdc_read_sector() (the file-browser path) sends this and
+    reads back exactly ONE byte before ending its own transaction (checked
+    sdc.c directly). That single-byte read is still all browsing ever
+    needs. #31 round 8 ADDS a second, real STATUS consumer this file now
+    also has to answer correctly: src/sdc.c's own sdc_handle_event() (the
+    CORE_RW path, see below) reads SIX bytes every time it polls -- byte 0
+    the same card_ready/type byte as always, bytes 1-5 a real per-drive
+    request bitmask + logical sector. #30's own original design choice
+    ("exactly one core client and no CORE_RW/interrupt path, so DIRECT-only
+    is enough") turned out not to hold on real hardware with a real,
+    possibly-fragmented SD card -- see rtl/rom_sdc_loader.v's own core
+    sequencer header for the real hardware report that found it.
+
+    CMD 2, CORE_RW: the MCU's reply to a STATUS-reported request -- see
+    core_rw_want/core_rw_lsector/core_rw_reply_toggle's own port comments
+    below for the real protocol (fetched and read directly from src/sdc.c,
+    not guessed).
 
     CMD 3, MCU_READ: sector number in (4 bytes, MSB first), then the host
     polls with dummy bytes until it sees 0x00 (not 0x01/busy), then reads
@@ -79,10 +86,53 @@ module sdc_mcu_read (
     // (set once, held), a plain 2-flop resync is enough, no edge-detect
     // needed the way the toggle signals above need.
     input        card_ready,
-    input  [1:0] card_type
+    input  [1:0] card_type,
+
+    // #31 round 8: CORE_RW -- the general, works-regardless-of-fragmentation
+    // sector-request protocol #30 deliberately left out (this file's own
+    // earlier header explains why that was fine until now; it no longer
+    // is -- Dennis, real-world SD cards will not always hold a game file
+    // contiguously, and DIRECT-only silently does nothing when they don't).
+    // Real protocol, fetched and read directly from FPGA-Companion's own
+    // src/sdc.c (sdc_handle_event(), not guessed): STATUS's response grows
+    // from 1 byte to 6 when the core has a pending request -- byte 1 is a
+    // per-drive request BITMASK (this project has exactly one drive, so
+    // just {7'b0, core_rw_want}), bytes 2-5 are the LOGICAL sector number,
+    // MSB first. The MCU replies with a NEW command, CMD_CORE_RW (cmd 2,
+    // MCU-to-core direction this time -- decoded below, sdc.v's own INSERTED/
+    // DIRECT decode is core-to-MCU only and cannot carry this), 4 bytes of
+    // the REAL PHYSICAL sector (already resolved against the file's own,
+    // possibly-fragmented, cluster chain -- the whole reason this exists),
+    // then the SAME transaction keeps polling with dummy bytes, reading a
+    // busy bit (LSB) back, until the core's own local SD read of that
+    // physical sector actually completes.
+    //
+    // want/lsector: already synchronised into this clock domain by the
+    // caller (rtl/rom_sdc_loader.v), same "quasi-static level, plain
+    // 2-flop resync" reasoning as card_ready above -- want is asserted for
+    // the whole round trip, lsector held steady underneath it.
+    input        core_rw_want,
+    input  [31:0] core_rw_lsector,
+
+    // reply_toggle: this module's own output, clk_pixel domain, toggles
+    // the cycle the 4th physical-sector byte lands -- caller resyncs and
+    // edge-detects it the same way rom_sdc_loader.v already does for
+    // direct_strobe/inserted_strobe above.
+    output reg        core_rw_reply_toggle,
+    output reg [31:0] core_rw_reply_psector,
+
+    // local_busy: already synchronised into this clock domain by the
+    // caller, same reasoning as card_ready/core_rw_want -- reflects
+    // whether rom_sdc_loader.v's own local SD read of the resolved
+    // physical sector is still in flight. Drives the busy-poll bit CMD 2's
+    // own real protocol keeps reading after the 5-byte header, in the SAME
+    // open SPI transaction (see this file's own top header for MCU_READ's
+    // near-identical shape -- this reuses it, not a new pattern).
+    input        core_rw_local_busy
 );
 
 localparam [7:0] CMD_STATUS   = 8'd1;
+localparam [7:0] CMD_CORE_RW  = 8'd2;
 localparam [7:0] CMD_MCU_READ = 8'd3;
 
 reg [7:0] command;
@@ -113,6 +163,10 @@ reg mcu_read_ready_toggle_d;
 reg data_ready;
 reg mcu_streaming;   // 1 once the "ready" byte (0x00) has been sent once
 
+// #31 round 8: CMD 2/CORE_RW's own incoming physical-sector bytes, same
+// shape as pending_sector above (MCU_READ's own logical-sector bytes).
+reg [31:0] pending_psector;
+
 always @(posedge clk) begin
     mcu_read_ready_toggle_d <= mcu_read_ready_toggle;
 
@@ -123,7 +177,8 @@ always @(posedge clk) begin
         buf_addr       <= 9'd0;
         mcu_streaming  <= 1'b0;
         data_ready     <= 1'b0;
-        mcu_read_req_toggle <= 1'b0;
+        mcu_read_req_toggle  <= 1'b0;
+        core_rw_reply_toggle <= 1'b0;
     end else begin
         if (mcu_read_ready_toggle != mcu_read_ready_toggle_d)
             data_ready <= 1'b1;
@@ -135,17 +190,52 @@ always @(posedge clk) begin
         end else begin
             if (byte_cnt != 4'd15) byte_cnt <= byte_cnt + 4'd1;
 
-            // ---- CMD 1: STATUS -- one byte. Bit 1 (busy) always clear,
-            // see this file's own top comment for why that's correct here
-            // (no CORE_RW, no per-sector negotiation to be busy about).
-            // Bits [7:4] carry "card ready", per the real, hardware-found
-            // requirement this file's own port comment explains -- NOT a
-            // bare 0x00, that was the actual bug (see #31's own ticket
-            // note): sdc_init() waits for exactly status&0xF0==0x80 and
-            // never proceeds without it.
+            // ---- CMD 1: STATUS. Byte 0 unchanged (card_ready/card_type,
+            // see the comment this replaces -- #31 round 8 turned out to
+            // need CORE_RW after all, so this grows from one byte to six.
+            // Bytes 1-5 are the real protocol src/sdc.c's own
+            // sdc_handle_event() expects: byte 1 a per-drive request
+            // bitmask (one drive here), bytes 2-5 the logical sector
+            // number MSB first -- see core_rw_want/core_rw_lsector's own
+            // port comments above for the full story.
             if (command == CMD_STATUS) begin
-                if (byte_cnt == 4'd0)
-                    data_out <= { card_ready, 3'b000, card_type, 2'b00 };
+                case (byte_cnt)
+                    4'd0: data_out <= { card_ready, 3'b000, card_type, 2'b00 };
+                    4'd1: data_out <= { 7'b0, core_rw_want };
+                    4'd2: data_out <= core_rw_lsector[31:24];
+                    4'd3: data_out <= core_rw_lsector[23:16];
+                    4'd4: data_out <= core_rw_lsector[15:8];
+                    4'd5: data_out <= core_rw_lsector[7:0];
+                    default: ;
+                endcase
+            end
+
+            // ---- CMD 2: CORE_RW -- the MCU's reply to a STATUS-reported
+            // request, MCU-to-core direction (the mirror image of MCU_READ
+            // below, which is core-to-MCU). 4 bytes of the real physical
+            // sector, MSB first, THEN the transaction stays open -- every
+            // poll after that reads a live busy bit (LSB) back, matching
+            // MCU_READ's own already-proven "keep polling until 0x00"
+            // shape below, reused rather than reinvented. The actual local
+            // SD read is triggered by core_rw_reply_toggle's edge, in the
+            // clk_sys domain (rtl/rom_sdc_loader.v) -- this module only
+            // ever reports on it via core_rw_local_busy, already
+            // resynchronised by the caller.
+            if (command == CMD_CORE_RW) begin
+                case (byte_cnt)
+                    4'd0: pending_psector[31:24] <= data_in;
+                    4'd1: pending_psector[23:16] <= data_in;
+                    4'd2: pending_psector[15:8]  <= data_in;
+                    4'd3: begin
+                        pending_psector[7:0]  <= data_in;
+                        core_rw_reply_psector <= { pending_psector[31:8], data_in };
+                        core_rw_reply_toggle  <= ~core_rw_reply_toggle;
+                    end
+                    default: ;
+                endcase
+
+                if (byte_cnt <= 4'd3) data_out <= 8'hff;
+                else                  data_out <= { 7'b0, core_rw_local_busy };
             end
 
             // ---- CMD 3: MCU_READ ----

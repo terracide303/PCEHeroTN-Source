@@ -962,6 +962,33 @@ always @(posedge clk_pixel) begin
     sdc_card_type_sync2  <= sdc_card_type_sync1;
 end
 
+// #31 round 8: CORE_RW's own clk_sys -> clk_pixel crossings -- want/
+// lsector/local_busy are all quasi-static levels under rom_sdc_loader_inst's
+// own S_RW_REQ/S_REQ hold (want stays asserted for the whole round trip,
+// not a single-cycle pulse), same plain 2-flop resync as card_ready/
+// card_type above, not a new pattern. The other direction (reply_toggle/
+// reply_psector, fpga_companion_inst -> rom_sdc_loader_inst) needs no
+// resync register here at all -- rom_sdc_loader.v already does its own
+// toggle resync + edge-detect internally, the exact same way it already
+// does for direct_strobe/inserted_strobe.
+wire        sdc_core_rw_want_w;
+wire [31:0] sdc_core_rw_lsector_w;
+wire        sdc_core_rw_local_busy_w;
+reg         sdc_core_rw_want_sync1 = 1'b0, sdc_core_rw_want_sync2 = 1'b0;
+reg  [31:0] sdc_core_rw_lsector_sync1 = 32'd0, sdc_core_rw_lsector_sync2 = 32'd0;
+reg         sdc_core_rw_local_busy_sync1 = 1'b0, sdc_core_rw_local_busy_sync2 = 1'b0;
+always @(posedge clk_pixel) begin
+    sdc_core_rw_want_sync1       <= sdc_core_rw_want_w;
+    sdc_core_rw_want_sync2       <= sdc_core_rw_want_sync1;
+    sdc_core_rw_lsector_sync1    <= sdc_core_rw_lsector_w;
+    sdc_core_rw_lsector_sync2    <= sdc_core_rw_lsector_sync1;
+    sdc_core_rw_local_busy_sync1 <= sdc_core_rw_local_busy_w;
+    sdc_core_rw_local_busy_sync2 <= sdc_core_rw_local_busy_sync1;
+end
+
+wire        companion_sdc_core_rw_reply_toggle;
+wire [31:0] companion_sdc_core_rw_reply_psector;
+
 fpga_companion fpga_companion_inst (
     .clk   (clk_pixel),
     .reset (~pll_locked),
@@ -1017,7 +1044,13 @@ fpga_companion fpga_companion_inst (
     .sdc_mcu_buf_dout         (companion_sdc_mcu_buf_dout),
 
     .sdc_card_ready (sdc_card_ready_sync2),
-    .sdc_card_type  (sdc_card_type_sync2)
+    .sdc_card_type  (sdc_card_type_sync2),
+
+    .sdc_core_rw_want      (sdc_core_rw_want_sync2),
+    .sdc_core_rw_lsector   (sdc_core_rw_lsector_sync2),
+    .sdc_core_rw_reply_toggle (companion_sdc_core_rw_reply_toggle),
+    .sdc_core_rw_reply_psector(companion_sdc_core_rw_reply_psector),
+    .sdc_core_rw_local_busy(sdc_core_rw_local_busy_sync2)
 );
 
 // #31: the SD-card engine -- real hardware showed the actual bug this
@@ -1095,7 +1128,13 @@ rom_sdc_loader #(
     .sector_idx_out (sdc_sector_idx),
     .sd_card_stat   (sdc_card_stat),
     .sd_card_type   (sdc_card_type),
-    .sd_card_ready  (sdc_card_ready_w)
+    .sd_card_ready  (sdc_card_ready_w),
+
+    .core_rw_want          (sdc_core_rw_want_w),
+    .core_rw_lsector       (sdc_core_rw_lsector_w),
+    .core_rw_reply_toggle  (companion_sdc_core_rw_reply_toggle),
+    .core_rw_reply_psector (companion_sdc_core_rw_reply_psector),
+    .core_rw_local_busy    (sdc_core_rw_local_busy_w)
 );
 
 // #103: USE_INTERNAL_RAM follows the WRAM_SDRAM / WRAM_BRAM knobs -- either

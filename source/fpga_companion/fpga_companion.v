@@ -80,7 +80,20 @@ module fpga_companion (
     // #31: real hardware finding -- see sdc_mcu_read.v's own port comment.
     // Already synchronised into this (clk_pixel) domain by the caller.
     input         sdc_card_ready,
-    input  [1:0]  sdc_card_type
+    input  [1:0]  sdc_card_type,
+
+    // #31 round 8: CORE_RW, the general (fragmentation-safe) sector
+    // request protocol -- see sdc_mcu_read.v's own port comments for the
+    // full story. want/lsector/local_busy already synchronised into this
+    // (clk_pixel) domain by the caller, same as card_ready above;
+    // reply_toggle/reply_psector are this module's own output, crossed
+    // back into clk_sys by the caller the same way sdc_mcu_read_ready_toggle
+    // already is.
+    input         sdc_core_rw_want,
+    input  [31:0] sdc_core_rw_lsector,
+    output        sdc_core_rw_reply_toggle,
+    output [31:0] sdc_core_rw_reply_psector,
+    input         sdc_core_rw_local_busy
 );
 
 wire mcu_hid_strobe;
@@ -190,7 +203,13 @@ sdc_mcu_read sdc_mcu_read_inst (
         .buf_dout             (sdc_mcu_buf_dout),
 
         .card_ready(sdc_card_ready),
-        .card_type (sdc_card_type)
+        .card_type (sdc_card_type),
+
+        .core_rw_want      (sdc_core_rw_want),
+        .core_rw_lsector   (sdc_core_rw_lsector),
+        .core_rw_reply_toggle (sdc_core_rw_reply_toggle),
+        .core_rw_reply_psector(sdc_core_rw_reply_psector),
+        .core_rw_local_busy(sdc_core_rw_local_busy)
         );
 
 wire [7:0] int_ack;
@@ -232,8 +251,17 @@ sysctrl sysctrl (
         .data_out(sys_data_out),
 
         
+        // #31 round 8: bit 3 (irq 3 = SDC, src/sysctrl.c's own
+        // sys_handle_interrupts() dispatch table -- fetched and read
+        // directly) was hard-tied 0 -- the MCU's main loop only ever calls
+        // sdc_handle_event() (the function that answers a CORE_RW request)
+        // when this bit is set on a sys_irq_ctrl() poll. Without it, the
+        // MCU never even looks at the STATUS response CORE_RW's request
+        // bit lives in, regardless of how correctly that response is
+        // driven -- a real, separate requirement from the STATUS/CORE_RW
+        // byte protocol itself.
         .int_out_n(spi_intn),
-        .int_in( { 4'b0000, 1'b0, 1'b0, hid_int, 1'b0 }),
+        .int_in( { 4'b0000, sdc_core_rw_want, 1'b0, hid_int, 1'b0 }),
         .int_ack( int_ack ),
 
         .buttons( {1'b0, 1'b0} ),

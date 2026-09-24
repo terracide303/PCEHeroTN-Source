@@ -159,7 +159,22 @@ module rom_sdc_loader #(
     // once": once E_INIT is left, the state machine has no path back to
     // it except a real reset -- naturally sticky already, no extra
     // register needed.
-    output wire         sd_card_ready
+    output wire         sd_card_ready,
+
+    // #31 round 8: CORE_RW, the general sector-request protocol -- see
+    // source/fpga_companion/sdc_mcu_read.v's own port comments for the
+    // full real-protocol story (fetched and read directly from
+    // FPGA-Companion's own src/sdc.c, not guessed). This module is the
+    // REQUESTER here: want/lsector go OUT (clk_sys domain, crossed into
+    // clk_pixel by the caller with a plain level resync, same simple
+    // pattern sd_card_ready already crosses the other direction), the
+    // reply comes back as a toggle this module resyncs and edge-detects
+    // itself (same pattern as direct_pulse/inserted_pulse above).
+    output reg          core_rw_want,
+    output reg [31:0]   core_rw_lsector,
+    input  wire         core_rw_reply_toggle,
+    input  wire [31:0]  core_rw_reply_psector,
+    output wire         core_rw_local_busy
 );
 
 // ---------------------------------------------------------------------
@@ -186,11 +201,26 @@ end
 reg [2:0] direct_sync   = 3'b000;
 reg [2:0] inserted_sync = 3'b000;
 reg [2:0] mcu_read_req_sync = 3'b000;
+// #31 round 8: core_rw_reply_toggle is already a real clk_pixel-domain
+// toggle (source/fpga_companion/sdc_mcu_read.v), same shape as
+// direct_toggle_mcu/inserted_toggle_mcu above -- same 2-flop-resync-then-
+// edge-detect treatment, not a new pattern.
+reg [2:0] core_rw_reply_sync = 3'b000;
 always @(posedge clk) begin
     direct_sync        <= {direct_sync[1:0],        direct_toggle_mcu};
     inserted_sync       <= {inserted_sync[1:0],       inserted_toggle_mcu};
     mcu_read_req_sync   <= {mcu_read_req_sync[1:0],   mcu_read_req_toggle};
+    core_rw_reply_sync  <= {core_rw_reply_sync[1:0],  core_rw_reply_toggle};
 end
+wire core_rw_reply_pulse = core_rw_reply_sync[2] ^ core_rw_reply_sync[1];
+// #31 round 8: direct_pulse is decoded but genuinely unused below now --
+// the core sequencer triggers on inserted_pulse and resolves every sector
+// via CORE_RW, contiguous or not (see that sequencer's own header). Left
+// wired rather than removed: a real, cheap future optimization is using
+// DIRECT as a fast path when it DOES arrive (skip the CORE_RW round trip,
+// walk start_sector..start_sector+N-1 directly, exactly as this used to)
+// while keeping CORE_RW as the always-correct fallback -- not built
+// tonight, correctness over speed was the actual ask.
 wire direct_pulse       = direct_sync[2]       ^ direct_sync[1];
 wire inserted_pulse     = inserted_sync[2]     ^ inserted_sync[1];
 wire mcu_read_req_pulse = mcu_read_req_sync[2] ^ mcu_read_req_sync[1];
@@ -356,7 +386,23 @@ always @(posedge clk) begin
                 if (mcu_read_pending) begin
                     rsector      <= mcu_read_sector_r;
                     engine_state <= E_MCU_START;
-                end else if (core_req_pending) begin
+                // #31 round 8: `&& !core_req_done_r` is real, not
+                // defensive padding -- found by this round's own sim, not
+                // by inspection. core_req_pending is cleared by the core
+                // sequencer's OWN always block (below), one cycle after it
+                // sees this same core_req_done_r pulse -- so for that one
+                // cycle, core_req_pending can still read stale-true right
+                // when engine_state has just returned to E_IDLE. Without
+                // this guard, E_IDLE re-grants immediately using whatever
+                // core_req_sector still holds (the PREVIOUS request's
+                // physical sector, since the S_RW_REQ->S_REQ path that
+                // updates it for the NEXT request hasn't run yet) --
+                // harmless for the OLD DIRECT sequencer (which recomputed
+                // core_req_sector fresh on every S_REQ entry), but a real
+                // spurious-extra-grant / request-mixup hazard for CORE_RW,
+                // where core_req_sector is set once, from a different
+                // state, per logical sector.
+                end else if (core_req_pending && !core_req_done_r) begin
                     rsector      <= core_req_sector;
                     engine_state <= E_CORE_START;
                 end
@@ -394,44 +440,61 @@ end
 // ---------------------------------------------------------------------
 // Core sequencer -- waits for the card to come out of its power-on init
 // (rd_busy is high from STANDBY through the whole CMD0..CMD7 sequence,
-// sd_reader.sv's own rbusy = sdcmd_stat != IDLING), then waits for a
-// direct_pulse, then walks rsector = start_sector .. start_sector +
-// sectors_total-1, requesting one sector at a time from the arbiter above
+// sd_reader.sv's own rbusy = sdcmd_stat != IDLING), then waits for a real
+// (non-zero-size) file selection, then walks LOGICAL sector 0 ..
+// sectors_total-1, resolving each one to a REAL PHYSICAL sector via
+// CORE_RW (S_RW_REQ, below) before requesting it from the arbiter above
 // (which may service one or more MCU reads first each time).
+//
+// #31 round 8: this used to trigger on direct_pulse and walk
+// start_sector..start_sector+N-1 directly -- DIRECT only fires when the
+// companion's own firmware finds the file in ONE contiguous run on the SD
+// card (src/sdc.c's own sdc_image_open(), fetched and read directly:
+// `if(start_sector) sdc_image_enable_direct(...)`, start_sector only ever
+// set from a single-entry link table). A real, ordinary SD card with a
+// real game collection on it will not always lay files out contiguously,
+// and DIRECT silently never arriving means this sequencer silently never
+// starts -- confirmed as the real cause of a real hardware report (Dennis:
+// "i can select the game but there is no way to reset it so it runs the
+// game"), not a hypothetical. CORE_RW is the general mechanism the
+// companion already implements for exactly this case -- it resolves each
+// LOGICAL sector against the file's own (possibly fragmented) cluster
+// chain on the MCU side, every time, and hands back a real physical
+// sector this module reads exactly the same way DIRECT's sectors always
+// were. Triggering on inserted_pulse instead of direct_pulse means this
+// now works regardless of fragmentation -- the whole point.
 // ---------------------------------------------------------------------
 
-localparam S_INIT = 2'd0;   // waiting for the card's own power-on init
-localparam S_IDLE = 2'd1;   // ready, waiting for a request
-localparam S_REQ  = 2'd2;   // parked on the arbiter, waiting for its grant
-localparam S_NEXT = 2'd3;   // advance to the next sector or finish
+localparam S_INIT   = 3'd0;   // waiting for the card's own power-on init
+localparam S_IDLE   = 3'd1;   // ready, waiting for a request
+localparam S_RW_REQ = 3'd2;   // resolving the current logical sector via CORE_RW
+localparam S_REQ    = 3'd3;   // parked on the arbiter, waiting for its grant
+localparam S_NEXT   = 3'd4;   // advance to the next sector or finish
 
-reg [1:0]  state = S_INIT;
-reg [31:0] start_sector;
+reg [2:0]  state = S_INIT;
 reg [15:0] sectors_total_r;
 reg [15:0] sector_idx;
 reg [22:0] sector_base_addr;   // SDRAM_BASE + sector_idx*512, held for the
                                 // write-catcher below
 reg        load_done_r;
 
-// req_pending latches a direct_pulse REGARDLESS of state -- found by
-// simulation, not by inspection: the companion MCU can legitimately send
-// INSERTED/DIRECT (the OSD file pick) before the SD card's own power-on
-// init has finished, since the two are on unrelated timelines. Without
-// this latch, a direct_pulse arriving during S_INIT (a one-shot pulse) is
-// simply gone by the time S_IDLE is reached, and the load never starts --
-// this actually happened in this file's own first testbench run, not a
-// hypothetical.
+// req_pending latches an inserted_pulse (real size, not a de-select)
+// REGARDLESS of state -- found by simulation, not by inspection, back
+// when this looked at direct_pulse the same way: the companion MCU can
+// legitimately send INSERTED before the SD card's own power-on init has
+// finished, since the two are on unrelated timelines. Without this latch,
+// a pulse arriving during S_INIT (a one-shot pulse) is simply gone by the
+// time S_IDLE is reached, and the load never starts -- this actually
+// happened in this file's own first testbench run, not a hypothetical.
 reg        req_pending = 1'b0;
-reg [31:0] req_start_sector;
 reg [31:0] req_file_size;
 
 always @(posedge clk) begin
     if (!rstn) begin
         req_pending <= 1'b0;
-    end else if (direct_pulse) begin
-        req_pending      <= 1'b1;
-        req_start_sector <= mcu_direct_start_sector;
-        req_file_size    <= file_size;
+    end else if (inserted_pulse && (mcu_inserted_size != 32'd0)) begin
+        req_pending   <= 1'b1;
+        req_file_size <= mcu_inserted_size;
     end else if (state == S_IDLE && req_pending) begin
         req_pending <= 1'b0;   // consumed below, same cycle
     end
@@ -443,25 +506,36 @@ always @(posedge clk) begin
     if (!rstn) begin
         state            <= S_INIT;
         core_req_pending <= 1'b0;
+        core_rw_want     <= 1'b0;
     end else begin
         case (state)
             S_INIT: if (!rd_busy) state <= S_IDLE;
 
             S_IDLE: if (req_pending) begin
-                start_sector     <= req_start_sector;
-                // ceil(file_size / 512): file_size was latched on the
-                // INSERTED that precedes this DIRECT (src/sdc.c's own
-                // sdc_image_inserted() always runs before
-                // sdc_image_enable_direct() -- ticket #30's own note)
+                // ceil(file_size / 512)
                 sectors_total_r  <= (req_file_size[31:9]) + (|req_file_size[8:0]);
                 sector_idx       <= 16'd0;
                 sector_base_addr <= SDRAM_BASE;
-                state            <= S_REQ;
+                state            <= S_RW_REQ;
+            end
+
+            // #31 round 8: ask the MCU which REAL physical sector holds
+            // this file's logical sector `sector_idx` -- held (not
+            // pulsed) until the reply toggle's edge is seen, since the
+            // MCU may not service this for a while (it is polled from its
+            // own main loop, not driven by this module's own clock).
+            S_RW_REQ: begin
+                core_rw_want    <= 1'b1;
+                core_rw_lsector <= {16'd0, sector_idx};
+                if (core_rw_reply_pulse) begin
+                    core_req_sector <= core_rw_reply_psector;
+                    core_rw_want    <= 1'b0;
+                    state           <= S_REQ;
+                end
             end
 
             S_REQ: begin
                 if (!core_req_pending) begin
-                    core_req_sector  <= start_sector + {16'd0, sector_idx};
                     core_req_pending <= 1'b1;
                 end else if (core_req_done_r) begin
                     core_req_pending <= 1'b0;
@@ -476,7 +550,7 @@ always @(posedge clk) begin
                 end else begin
                     sector_idx       <= sector_idx + 16'd1;
                     sector_base_addr <= sector_base_addr + 23'd512;
-                    state            <= S_REQ;
+                    state            <= S_RW_REQ;
                 end
             end
 
@@ -490,6 +564,18 @@ assign load_done       = load_done_r;
 assign sectors_total   = sectors_total_r;
 assign sector_idx_out   = sector_idx;
 assign sd_card_ready   = (engine_state != E_INIT);
+
+// #31 round 8: covers the WHOLE round trip for the current sector -- from
+// asking for its physical location (S_RW_REQ) through actually finishing
+// the local SD read of it (S_REQ, until core_req_done_r). Deliberately
+// wider than just "the local read is running": the MCU's own real
+// protocol (src/sdc.c's sdc_handle_event()) starts polling this busy bit
+// in the SAME open SPI transaction as the command that carries the
+// physical sector, before this module's own cross-domain reply has even
+// had time to resolve -- reporting busy from the moment the request is
+// made, not from when the reply arrives, is what keeps an early poll from
+// ever reading a stale "not busy" left over from a previous request.
+assign core_rw_local_busy = (state == S_RW_REQ) || (state == S_REQ);
 
 // ---------------------------------------------------------------------
 // SDRAM write-catcher -- turns each outen/outaddr/outbyte pulse from

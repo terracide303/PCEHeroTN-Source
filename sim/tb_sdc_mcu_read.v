@@ -57,7 +57,15 @@ module tb_sdc_mcu_read;
         .buf_dout             (mcu_buf_dout),
 
         .card_ready(card_ready_sync2),
-        .card_type (card_type_sync2)
+        .card_type (card_type_sync2),
+
+        // #31 round 8: CORE_RW -- not this testbench's job (see
+        // sim/tb_rom_sdc_loader_corerw.v), tied inert
+        .core_rw_want         (1'b0),
+        .core_rw_lsector      (32'd0),
+        .core_rw_reply_toggle (),
+        .core_rw_reply_psector(),
+        .core_rw_local_busy   (1'b0)
     );
 
     // ---- SD physical bus ----

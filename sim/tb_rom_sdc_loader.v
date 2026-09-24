@@ -109,8 +109,33 @@ module tb_rom_sdc_loader;
         .sectors_total  (sectors_total),
         .sector_idx_out (sector_idx_out),
         .sd_card_stat   (sd_card_stat),
-        .sd_card_type   (sd_card_type)
+        .sd_card_type   (sd_card_type),
+
+        .core_rw_want          (core_rw_want),
+        .core_rw_lsector       (core_rw_lsector),
+        .core_rw_reply_toggle  (core_rw_reply_toggle),
+        .core_rw_reply_psector (core_rw_reply_psector),
+        .core_rw_local_busy    ()
     );
+
+    // #31 round 8: the core sequencer now triggers on INSERTED alone and
+    // resolves every sector via CORE_RW -- DIRECT (still sent by this
+    // testbench's own stimulus below, unchanged) no longer starts
+    // anything by itself. A real MCU-side responder is required or this
+    // load never begins (see rtl/rom_sdc_loader.v's own sequencer header).
+    // Identity mapping (physical = logical + 100) matches this file's own
+    // well-behaved, CONTIGUOUS fixture -- the fragmented-file case is
+    // sim/tb_rom_sdc_loader_corerw.v's own, separate job.
+    wire        core_rw_want;
+    wire [31:0] core_rw_lsector;
+    reg         core_rw_reply_toggle  = 1'b0;
+    reg  [31:0] core_rw_reply_psector = 32'd0;
+    always @(posedge core_rw_want) begin
+        repeat (200) @(posedge clk);
+        core_rw_reply_psector = core_rw_lsector + 32'd100;
+        @(posedge clk);
+        core_rw_reply_toggle = ~core_rw_reply_toggle;
+    end
 
     sdModel #(
         .ramdisk  ("sim/vendor/testdata/ramdisk_test.hex"),
