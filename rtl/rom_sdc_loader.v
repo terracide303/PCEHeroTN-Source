@@ -518,6 +518,45 @@ always @(posedge clk) begin
     end
 end
 
+// #31 round 17: DIRECT as the fast path when the file IS contiguous --
+// this project's own original, proven-working round 6/7 trigger,
+// restored as an optimization now that CORE_RW's own reply is a real,
+// still-open mystery (rounds 10-16: interrupt fires, sequencer starts,
+// no reply ever comes back, on real hardware, root cause not yet found).
+// CORE_RW stays the always-correct fallback below for when DIRECT never
+// arrives (a genuinely fragmented file).
+//
+// Latched the same way req_pending/file_size latch inserted_pulse above,
+// because direct_pulse can arrive several MCU-poll cycles AFTER
+// inserted_pulse for the SAME selection: src/sdc.c's own sdc_image_open()
+// (fetched and read directly) sends INSERTED first, then only calls
+// sdc_image_enable_direct() afterward, once it has finished walking the
+// file's own link table and found it contiguous. By the time that second,
+// later command arrives, this sequencer may already be sitting in
+// S_RW_REQ having just asked for CORE_RW resolution -- direct_valid is
+// checked EVERY cycle in S_RW_REQ below, not just on entry, so a
+// late-arriving DIRECT still pre-empts an already-in-flight CORE_RW ask
+// that (per rounds 10-16) would never get a reply anyway.
+reg        direct_valid = 1'b0;
+reg [31:0] direct_start_sector;
+always @(posedge clk) begin
+    if (!rstn) begin
+        direct_valid <= 1'b0;
+    end else begin
+        // written in this order deliberately: if direct_pulse and
+        // inserted_pulse ever land in the same cycle (not expected from
+        // real firmware timing, but not relied upon either), the SET
+        // below is the later non-blocking assignment and wins -- a
+        // genuinely contiguous file's own DIRECT is never lost to a
+        // same-cycle race with its own preceding INSERTED.
+        if (inserted_pulse) direct_valid <= 1'b0;   // new selection -- any prior DIRECT is stale
+        if (direct_pulse && (mcu_direct_start_sector != 32'd0)) begin
+            direct_start_sector <= mcu_direct_start_sector;
+            direct_valid        <= 1'b1;
+        end
+    end
+end
+
 always @(posedge clk) begin
     load_done_r <= 1'b0;
 
@@ -548,13 +587,31 @@ always @(posedge clk) begin
             // pulsed) until the reply toggle's edge is seen, since the
             // MCU may not service this for a while (it is polled from its
             // own main loop, not driven by this module's own clock).
+            //
+            // #31 round 17: direct_valid (checked FIRST, every cycle this
+            // state is active, not just on entry) skips this round trip
+            // entirely -- the physical sector is already known, a plain
+            // linear offset from direct_start_sector, exactly how this
+            // sequencer computed it before round 8. Also self-corrects a
+            // CORE_RW ask already in flight: if core_rw_want was asserted
+            // on an earlier cycle in this same state and direct_valid
+            // only becomes true afterward (DIRECT arriving later than
+            // INSERTED, see direct_valid's own declaration above), the
+            // else branch below already dropped out of by this same
+            // cycle's if -- core_rw_want is deasserted here regardless.
             S_RW_REQ: begin
-                core_rw_want    <= 1'b1;
-                core_rw_lsector <= {16'd0, sector_idx};
-                if (core_rw_reply_pulse) begin
-                    core_req_sector <= core_rw_reply_psector;
+                if (direct_valid) begin
                     core_rw_want    <= 1'b0;
+                    core_req_sector <= direct_start_sector + {16'd0, sector_idx};
                     state           <= S_REQ;
+                end else begin
+                    core_rw_want    <= 1'b1;
+                    core_rw_lsector <= {16'd0, sector_idx};
+                    if (core_rw_reply_pulse) begin
+                        core_req_sector <= core_rw_reply_psector;
+                        core_rw_want    <= 1'b0;
+                        state           <= S_REQ;
+                    end
                 end
             end
 
