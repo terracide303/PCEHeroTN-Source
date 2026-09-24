@@ -251,7 +251,9 @@ hid hid_inst (
 // hatch back to round 9's own confirmed-safe state (interrupt fully
 // tied 0) if round 10's delayed trigger ever needs to be ruled out on
 // real hardware; 0 is the real, intended state now.
-localparam DISABLE_SDC_IRQ = 1;
+// #31 round 15: re-enabled (0) to test round 15's own real fix -- see
+// sdc_irq_flag's own declaration below.
+localparam DISABLE_SDC_IRQ = 0;
 
 // #31 round 12, real hardware root cause -- round 10/11's own diagnostic
 // trace (rtl/pcehero_nano_top.v's own sticky bits, corrected read) showed
@@ -271,25 +273,55 @@ localparam DISABLE_SDC_IRQ = 1;
 // for the SAME still-outstanding request repeatedly, sending overlapping
 // SPI_SDC_CORE_RW commands on the one physical bus before the first is
 // even done -- a real, concrete hang mechanism, not hypothetical.
-// sdc_irq_flag below replicates hid.v's own exact shape: set once on
-// core_rw_irq's rising edge, cleared only when core_rw_reply_toggle
-// actually changes (the real "this request was serviced" event, this
-// module's own equivalent of hid.v's CMD-4 read) -- never a bare level.
+// #31 round 15, real hardware root cause found -- diffed against a real,
+// working reference (C64Nano's own source/misc/sd_card.v, its own CORE_RW
+// interrupt: "iack clears interrupt", fetched and read directly, not
+// guessed) and against hid_iack/hid.v above, the only other real
+// interrupt in THIS codebase. Both clear their own irq bit IMMEDIATELY on
+// the firmware's own int_ack, decoupled from whether the actual operation
+// has finished -- hid.v's irq_enable (a SEPARATE gate, re-armed only once
+// the MCU does its own real CMD-4 read) is what actually prevents a
+// premature re-trigger, not the ack timing. Round 12's own version below
+// got this backwards: it held sdc_irq_flag (and so int_out_n, the
+// physical shared IRQ line, RP2040-side GPIO_IRQ_LEVEL_LOW per
+// mcu_hw_rp2040.c) asserted for the ENTIRE CORE_RW round trip, only
+// clearing on core_rw_reply_toggle -- i.e. only once our OWN local SD
+// read finishes, which is many MCU poll cycles after the interrupt first
+// fired. Since the RP2040's main loop re-arms its GPIO IRQ (mcu_hw_irq_ack())
+// right before blocking again, a STILL-LOW shared line at that point
+// re-triggers immediately -- the MCU re-enters sdc_handle_event() for the
+// SAME still-in-flight request and can send a second, overlapping
+// SPI_SDC_CORE_RW while the first is still being serviced, exactly the
+// hazard round 12's own comment (below) already worried about, just
+// reached through a different path (GPIO level re-arm, not repeated
+// polling). Real fix: a genuine sdc_iack (int_ack[3], mirroring
+// hid_iack's own int_ack[1] below) clears sdc_irq_flag the instant
+// firmware acks it -- safe to do immediately, same as hid.v, because
+// sdc_irq_flag can only be SET again on a fresh rising edge of
+// sdc_core_rw_irq, which cannot happen until core_rw_want itself drops
+// and re-asserts for a genuinely new request (rom_sdc_loader.v's own
+// sequencer, unchanged this round) -- there is no separate "irq_enable"
+// gate needed here the way hid.v has one, the edge-detect on set already
+// provides it.
+//
+// Round 12's own original comment, kept for the still-true half (the
+// EDGE-triggered SET side, unchanged this round): set once on
+// core_rw_irq's rising edge (the real "this request was serviced" event,
+// this module's own equivalent of hid.v's CMD-4 read) -- never a bare
+// level.
 reg sdc_irq_flag              = 1'b0;
 reg sdc_core_rw_irq_d         = 1'b0;
-reg sdc_core_rw_reply_toggle_d = 1'b0;
+wire sdc_iack = int_ack[3];
 always @(posedge clk) begin
     if (reset) begin
         sdc_irq_flag               <= 1'b0;
         sdc_core_rw_irq_d          <= 1'b0;
-        sdc_core_rw_reply_toggle_d <= 1'b0;
     end else begin
         sdc_core_rw_irq_d          <= sdc_core_rw_irq;
-        sdc_core_rw_reply_toggle_d <= sdc_core_rw_reply_toggle;
 
         if (sdc_core_rw_irq && !sdc_core_rw_irq_d)
             sdc_irq_flag <= 1'b1;
-        else if (sdc_core_rw_reply_toggle != sdc_core_rw_reply_toggle_d)
+        else if (sdc_iack)
             sdc_irq_flag <= 1'b0;
     end
 end
