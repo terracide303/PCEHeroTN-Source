@@ -78,8 +78,6 @@ module tb_sdc_reload;
         .ram_req(ldr_ram_req), .ram_write(ldr_ram_write),
         .ram_dout(ram_dout), .ram_dout_w(ram_dout_w), .ram_dout_w2(ram_dout_w2),
         .ram_busy(ram_busy),
-        .sdc_want_write(sdc_want_write), .sdc_write_addr(sdc_write_addr),
-        .sdc_write_din(sdc_write_din), .sdc_write_ack(sdc_write_ack),
         .rom_a(rom_a), .rom_rd(rom_rd), .rom_clken(rom_clken),
         .cache_invalidate(cache_invalidate),
         .rom_do(rom_do), .rom_rdy(rom_rdy_ldr), .rom_hit(rom_hit),
@@ -95,9 +93,10 @@ module tb_sdc_reload;
     wire        sd_sclk, sd_cmd_net;
     wire [3:0]  sd_dat_bus;
 
-    // #31 round 21: plain want/ack into rom_loader.v above -- no more
-    // external top-level arbiter to mirror here (see rtl/rom_loader.v's
-    // own S_SDCWRITE/S_SDCWRITE2 and rtl/pcehero_nano_top.v's own comment).
+    // #31 round 22: plain want/ack into sdc_write_bridge_inst below, which
+    // drives this bench's OWN dedicated sdcw_* port into `engine`
+    // (pce_sdram_bank2) -- mirrors rtl/pcehero_nano_top.v exactly (search
+    // "sdc_write_bridge" there), not rom_loader.v.
     wire        sdc_want_write;
     wire [22:0] sdc_write_addr;
     wire [7:0]  sdc_write_din;
@@ -165,11 +164,38 @@ module tb_sdc_reload;
         .sdClk(sd_sclk), .cmd(sd_cmd_net), .dat(sd_dat_bus)
     );
 
-    // #31 round 21: the arbiter used to live here (MIRRORED EXACTLY from
-    // rtl/pcehero_nano_top.v) -- removed along with the top-level one it
-    // mirrored. rom_loader.v now arbitrates internally (search
-    // "sdc_want_write" in rtl/rom_loader.v), so ldr_ram_addr/din/req/write
-    // above are already its own direct, already-arbitrated output.
+    // #31 round 22: the SD write-catcher's own dedicated path -- mirrors
+    // rtl/pcehero_nano_top.v exactly (sdc_write_bridge_inst + a THIRD
+    // pce_sdram_bank2_client instance, feeding `engine`'s own sdcw_* port
+    // below), not an arbiter inside rom_loader.v or an external mux.
+    wire [22:0] sdcw_ram_addr;
+    wire [7:0]  sdcw_ram_din;
+    wire        sdcw_ram_req, sdcw_ram_busy;
+    wire [18:0] sdcw_b2_addr;
+    wire [31:0] sdcw_b2_din;
+    wire [3:0]  sdcw_b2_dqm;
+    wire        sdcw_b2_req, sdcw_b2_ack;
+
+    sdc_write_bridge sdc_write_bridge_inst (
+        .clk(clk_sys), .rstn(rstn),
+        .sdc_want_write(sdc_want_write), .sdc_write_addr(sdc_write_addr),
+        .sdc_write_din(sdc_write_din), .sdc_write_ack(sdc_write_ack),
+        .ram_addr(sdcw_ram_addr), .ram_din(sdcw_ram_din),
+        .ram_req(sdcw_ram_req), .ram_busy(sdcw_ram_busy)
+    );
+
+    pce_sdram_bank2_client #(.ENABLE_CACHE(0), .WIDE_LINE(0)) sdcw_client (
+        .clk(clk_sys), .rstn(rstn),
+        .ram_din16(16'd0), .ram_wword(1'b0),
+        .ram_din(sdcw_ram_din), .ram_req(sdcw_ram_req), .ram_write(1'b1),
+        .ram_addr(sdcw_ram_addr),
+        .ram_dout(), .ram_dout_w(), .ram_dout_w2(),
+        .ram_busy(sdcw_ram_busy),
+        .b2_addr(sdcw_b2_addr), .b2_din(sdcw_b2_din),
+        .b2_dout(32'd0), .b2_dout2(32'd0),
+        .b2_dqm(sdcw_b2_dqm), .b2_req(sdcw_b2_req), .b2_we(),
+        .b2_ack(sdcw_b2_ack)
+    );
 
     reg [17:0] sdc_soft_reset_cnt    = 18'd0;
     reg        sdc_soft_reset_active = 1'b0;
@@ -218,6 +244,8 @@ module tb_sdc_reload;
         .rom_addr(b2_addr), .rom_din(b2_din), .rom_dout(b2_dout),
         .rom_dout2(b2_dout2),
         .rom_dqm(b2_dqm), .rom_req(b2_req), .rom_we(b2_we), .rom_ack(b2_ack),
+        .sdcw_addr(sdcw_b2_addr), .sdcw_din(sdcw_b2_din), .sdcw_dqm(sdcw_b2_dqm),
+        .sdcw_req(sdcw_b2_req), .sdcw_ack(sdcw_b2_ack),
         .wram_addr(wram_addr_idle), .wram_din(wram_din_idle), .wram_dout(),
         .wram_dqm(wram_dqm_idle), .wram_req(1'b0), .wram_we(1'b0), .wram_ack(),
         .sd_data(sdram_dq), .sd_addr(sdram_addr), .sd_dqm(sdram_dqm),

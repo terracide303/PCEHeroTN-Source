@@ -154,15 +154,21 @@ module rom_sdc_loader #(
     input  wire [8:0]   mcu_buf_addr,   // pass-through to sdc_mcu_buffer's port A
     output wire [7:0]   mcu_buf_dout,   // (mcu_clk domain throughout, no CDC needed here)
 
-    // #31 round 21: a plain want/ack request into rom_loader.v's own
-    // ram_addr/ram_din/ram_req/ram_write registers, replacing the direct
-    // memory_ctrl-shaped port this module used to drive itself (round 7)
-    // through an external top-level arbiter mux -- that mux measured a
-    // real ~5 MHz clk_sys Fmax cost (round 20) sitting between two
-    // already-existing flops. rom_loader.v now does the arbitration
-    // internally (its own S_SDCWRITE/S_SDCWRITE2), so this module only
-    // needs to ask and wait, same as it already waits on the SD engine's
-    // own rd_busy elsewhere in this file.
+    // #31 round 22: a plain want/ack request, consumed by
+    // pcehero_nano_top.v's own sdc_write_bridge_inst, which converts it to
+    // the req/busy contract feeding this write-catcher's OWN dedicated port
+    // into pce_sdram_bank2.v (sdcw_*) -- arbitrated inside that engine's own
+    // per-bank request latch, not by any client-side RTL. This module's own
+    // interface is unchanged since round 21 (still just ask and wait, same
+    // as it already waits on the SD engine's own rd_busy elsewhere in this
+    // file) -- only what sits on the OTHER end of sdc_write_ack changed.
+    // History: round 7 drove a memory_ctrl-shaped port through an external
+    // top-level arbiter mux (~5 MHz clk_sys Fmax cost, round 20); round 21
+    // moved that arbitration inside rom_loader.v's own registers instead
+    // (better timing, but it corrupted real hardware -- round 21's own
+    // regression, docs/RESUME_HERE.md); round 22 removed the client-side mux
+    // entirely, per two independent working references (see
+    // pce_sdram_bank2.v's own sdcw_* port comment).
     output reg          sdc_want_write,
     output reg  [22:0]  sdc_write_addr,
     output reg  [7:0]   sdc_write_din,

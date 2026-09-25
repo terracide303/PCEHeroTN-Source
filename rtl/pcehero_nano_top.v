@@ -674,34 +674,31 @@ wire        wram_rdy_eff    = WRAM_BRAM ? wram_bram_rdy : wram_rdy;
 assign      wram_ext_di     = WRAM_BRAM ? wram_bram_dout : wram_sdram_ext_di;
 
 wire        rom_rdy_ldr;
-// #31 round 21: rom_loader.v's own arbitrated output. Round 7's external
-// mux here (ISOLATE_SD_FROM_ROM_BUS/sdc_owns_bus, both removed this round)
-// sat between two already-existing flops -- rom_loader.v's own ram_addr/
-// ram_din/ram_req/ram_write registers and the downstream consumer's input
-// registers (pce_sdram_bank2_client at SDRAM_BANK2=1, pce_sdram_ctrl
-// directly otherwise) -- and cost real clk_sys Fmax even though it read
-// like "just a mux": round 20 measured -4.985 MHz (46.858 -> 41.873 MHz,
-// below the 43.200 MHz floor) the one time it was actually built with SD
-// wired live (ISOLATE=0). Fixed by moving the SD-vs-CPU arbitration INSIDE
-// rom_loader.v's own case-statement-driven registers (see that file's own
-// S_SDCWRITE/S_SDCWRITE2 states) instead of appending a new external stage
-// after them -- the select becomes one more input to a mux network the
-// synthesizer already had to build for S_FETCH/S_PREFETCH/S_WRITE, not a
-// brand-new one in series. rom_sdc_loader.v's own write-catcher now asks
-// via a plain want/ack handshake (sdc_want_write/sdc_write_addr/
-// sdc_write_din/sdc_write_ack) instead of driving the shared bus wires
-// directly -- same "SD only grabs a byte-write slot when rom_loader.v is
-// otherwise idle" semantics as round 7's arbiter, just resolved inside
-// rom_loader.v rather than beside it. Real STA result of this change ->
-// RESUME_HERE.md round 21 entry.
+// rom_loader.v's own plain CPU-fetch/prefetch output -- NOT arbitrated with
+// SD writes at all, as of #31 round 22. History: round 7's external mux
+// (ISOLATE_SD_FROM_ROM_BUS/sdc_owns_bus) cost a real ~5 MHz clk_sys Fmax
+// (round 20) sitting between two already-existing flops; round 21 moved
+// that same arbitration INSIDE rom_loader.v's own case-statement-driven
+// registers instead (S_SDCWRITE/S_SDCWRITE2, since removed) -- better
+// timing margin, but it corrupted real hardware anyway (flash-boot itself
+// broke, not just the SD-reload path -- docs/RESUME_HERE.md's own round 21
+// entry). Round 22 diffed two real working cores (Torlus's FPGAPCE,
+// Alastair Robinson's sdram_amr.sv) and found the actual shape error: never
+// mux this signal group client-side AT ALL, no matter where the mux sits --
+// give the SD write-catcher its OWN dedicated port straight into
+// pce_sdram_bank2.v (sdcw_*, see that module's own port comment) and let
+// the SDRAM engine's own per-bank request latch arbitrate it in hardware,
+// the same shape #112 already uses for ROM vs WRAM. rom_loader.v is back to
+// knowing nothing about SD writes.
 wire [22:0] ldr_ram_addr;
 wire [7:0]  ldr_ram_din;
 wire        ldr_ram_req, ldr_ram_write;
 wire        ldr_ram_wword;
 wire [15:0] ldr_ram_din16;
 
-// rom_sdc_loader_inst's own want/ack handshake into rom_loader.v -- see
-// round 21's comment above and rom_loader.v's own S_SDCWRITE header.
+// rom_sdc_loader_inst's own want/ack handshake -- now consumed by
+// sdc_write_bridge_inst (this file's own sdcw_ram_addr comment, further
+// down), not rom_loader_inst.
 wire        sdc_want_write;
 wire [22:0] sdc_write_addr;
 wire [7:0]  sdc_write_din;
@@ -746,6 +743,24 @@ wire [18:0] wram_b2_addr;
 wire [31:0] wram_b2_din, wram_b2_dout32;
 wire [3:0]  wram_b2_dqm;
 wire        wram_b2_req, wram_b2_we, wram_b2_ack;
+
+// #31 round 22: the SD write-catcher's own dedicated path -- sdc_write_bridge
+// (below) converts rom_sdc_loader_inst's want/ack contract into the plain
+// req/busy contract every other client of pce_sdram_bank2_client already
+// speaks; a THIRD pce_sdram_bank2_client instance (g_sdram_bank2, below)
+// adapts that onto pce_sdram_bank2.v's own dedicated sdcw_* port (bank 0's
+// second client -- see that module's own port-block comment). No mux
+// anywhere in this chain; the client is uncontended start to finish, same
+// shape rom_b2_*/wram_b2_* already are for their own clients.
+wire [22:0] sdcw_ram_addr;
+wire [7:0]  sdcw_ram_din;
+wire        sdcw_ram_req;
+wire        sdcw_ram_busy;
+
+wire [18:0] sdcw_b2_addr;
+wire [31:0] sdcw_b2_din;
+wire [3:0]  sdcw_b2_dqm;
+wire        sdcw_b2_req, sdcw_b2_ack;
 
 wire        bank2_ready;
 wire [10:0] bank2_sd_addr;
@@ -1129,6 +1144,25 @@ wire [15:0] sdc_sectors_total, sdc_sector_idx;
 wire [3:0]  sdc_card_stat;
 wire [1:0]  sdc_card_type;
 
+// #31 round 22: the want/ack <-> req/busy protocol bridge for the SD
+// write-catcher's own dedicated SDRAM port -- see this file's own
+// sdcw_ram_addr/sdcw_b2_addr comment above and rtl/sdc_write_bridge.v's
+// header. Unconditional (clk_sys glue, no SDRAM_BANK2 dependency of its
+// own); sdcw_ram_busy is driven from the generate block below and tied 0
+// at SDRAM_BANK2=0, where this dedicated port does not exist.
+sdc_write_bridge sdc_write_bridge_inst (
+    .clk           (clk_sys),
+    .rstn          (sys_rst_n),
+    .sdc_want_write(sdc_want_write),
+    .sdc_write_addr(sdc_write_addr),
+    .sdc_write_din (sdc_write_din),
+    .sdc_write_ack (sdc_write_ack),
+    .ram_addr      (sdcw_ram_addr),
+    .ram_din       (sdcw_ram_din),
+    .ram_req       (sdcw_ram_req),
+    .ram_busy      (sdcw_ram_busy)
+);
+
 rom_sdc_loader #(
     .SDRAM_BASE (23'h000000),
     .SD_CLK_DIV (3'd2),
@@ -1163,11 +1197,14 @@ rom_sdc_loader #(
     .mcu_buf_addr         (companion_sdc_mcu_buf_addr),
     .mcu_buf_dout         (companion_sdc_mcu_buf_dout),
 
-    // #31 round 21: real GAME LOADING wiring -- a plain want/ack handshake
-    // straight into rom_loader_inst (see that instance's own new ports
-    // above and rom_loader.v's own S_SDCWRITE header), replacing round 7's
-    // external arbiter mux (removed, see this file's own ldr_ram_addr
-    // comment further up).
+    // #31 round 22: real GAME LOADING wiring -- want/ack handshake into
+    // sdc_write_bridge_inst (below), which drives this module's own
+    // DEDICATED port into pce_sdram_bank2.v (sdcw_*), arbitrated inside that
+    // engine's own bank-0 request latch. Round 21's version (a plain
+    // want/ack handshake straight into rom_loader_inst, arbitrated by that
+    // module's own S_SDCWRITE states) regressed real hardware -- see
+    // docs/RESUME_HERE.md's own round 21/22 entries -- so this module no
+    // longer talks to rom_loader_inst at all.
     .sdc_want_write (sdc_want_write),
     .sdc_write_addr (sdc_write_addr),
     .sdc_write_din  (sdc_write_din),
@@ -1556,10 +1593,6 @@ rom_loader #(.WORD_WRITE(0)) loader (
     .ram_write  (ldr_ram_write),
     .ram_dout   (SDRAM_BANK2 ? rom_b2_dout : ram_dout),
     .ram_busy   (SDRAM_BANK2 ? rom_b2_busy : ram_busy),
-    .sdc_want_write (sdc_want_write),
-    .sdc_write_addr (sdc_write_addr),
-    .sdc_write_din  (sdc_write_din),
-    .sdc_write_ack  (sdc_write_ack),
     .cache_invalidate(sdc_load_done),
     .rom_a      (o_rom_a),
     .rom_rd     (o_rom_rd),
@@ -1807,6 +1840,36 @@ if (SDRAM_BANK2) begin : g_sdram_bank2
         .b2_ack     (wram_b2_ack)
     );
 
+    // #31 round 22: the SD write-catcher's own dedicated adapter -- write-only
+    // (ram_write tied 1), no cache (a mid-session reload is a one-shot
+    // sequential write, never re-read through this port), no wide line
+    // (WIDE_LINE=1 is a ROM-read-only burst feature). ram_dout/ram_dout_w/
+    // ram_dout_w2/b2_dout/b2_dout2 are all real ports on this shared module
+    // but meaningless for a write-only client -- left unconnected/tied 0,
+    // same as wram_client's own ram_dout_w above.
+    pce_sdram_bank2_client #(.ENABLE_CACHE(0), .WIDE_LINE(0)) sdcw_client (
+        .clk        (clk_sys),
+        .rstn       (rst_cnt[17]),
+        .ram_din16  (16'd0),
+        .ram_wword  (1'b0),
+        .ram_din    (sdcw_ram_din),
+        .ram_req    (sdcw_ram_req),
+        .ram_write  (1'b1),
+        .ram_addr   (sdcw_ram_addr),
+        .ram_dout   (),
+        .ram_dout_w (),
+        .ram_dout_w2(),
+        .ram_busy   (sdcw_ram_busy),
+        .b2_addr    (sdcw_b2_addr),
+        .b2_din     (sdcw_b2_din),
+        .b2_dout    (32'd0),
+        .b2_dout2   (32'd0),
+        .b2_dqm     (sdcw_b2_dqm),
+        .b2_req     (sdcw_b2_req),
+        .b2_we      (),
+        .b2_ack     (sdcw_b2_ack)
+    );
+
     pce_sdram_bank2 #(
         .RAM_CLOCK_SPEED(86_400_000)   // #130 (2026-09-22): back to the 86.4 MHz golden rate --
                                         // #14's 129.6 MHz raise reverted in the same commit
@@ -1833,6 +1896,12 @@ if (SDRAM_BANK2) begin : g_sdram_bank2
         .rom_addr (rom_b2_addr), .rom_din (rom_b2_din), .rom_dout (rom_b2_dout32),
         .rom_dout2(rom_b2_dout32_2),  // #wideline
         .rom_dqm  (rom_b2_dqm),  .rom_req (rom_b2_req), .rom_we  (rom_b2_we), .rom_ack(rom_b2_ack),
+
+        // #31 round 22: bank 0's second client, arbitrated inside this
+        // engine's own request latch (see this module's own sdcw_* port
+        // comment) -- not a top-level mux.
+        .sdcw_addr(sdcw_b2_addr), .sdcw_din(sdcw_b2_din), .sdcw_dqm(sdcw_b2_dqm),
+        .sdcw_req (sdcw_b2_req),  .sdcw_ack(sdcw_b2_ack),
 
         .wram_addr(wram_b2_addr), .wram_din(wram_b2_din), .wram_dout(wram_b2_dout32),
         .wram_dqm (wram_b2_dqm),  .wram_req(wram_b2_req), .wram_we (wram_b2_we), .wram_ack(wram_b2_ack),
@@ -1879,6 +1948,11 @@ end else begin : g_no_sdram_bank2
     assign rom_b2_busy   = 1'b0;
     assign wram_b2_dout  = 8'h00;
     assign wram_b2_busy  = 1'b0;
+    // #31 round 22: the dedicated SD-write port only exists at
+    // SDRAM_BANK2=1 -- tied 0 here means sdc_write_bridge_inst never sees
+    // ram_busy and sdc_write_ack never fires, same "this path doesn't exist
+    // at BANK2=0" contract rom_b2_busy/wram_b2_busy already document above.
+    assign sdcw_ram_busy = 1'b0;
 end
 endgenerate
 

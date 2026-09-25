@@ -17,6 +17,7 @@ iverilog -g2012 -o sim/tb_sdc_reload.vvp \
     sim/tb_sdc_reload.v \
     rtl/rom_loader.v \
     rtl/rom_sdc_loader.v \
+    rtl/sdc_write_bridge.v \
     rtl/sdc_mcu_buffer.v \
     rtl/pce_sdram_bank2_client.v \
     rtl/pce_sdram_bank2.v \

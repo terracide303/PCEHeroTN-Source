@@ -91,6 +91,8 @@ add_file source/fpga_companion/osd_u8g2.v  ;# F12 OSD overlay, vendored unmodifi
                                             ;# upstream), GPLv3 -- see the file's own header
 add_file rtl/pce_reset_seq.v   ;# #112: core-release sequencing, pulled out for reuse/test
 add_file rtl/rom_loader.v
+add_file rtl/sdc_write_bridge.v   ;# #31 round 22: SD write-catcher's want/ack -> req/busy bridge,
+                                   ;# feeds its own dedicated pce_sdram_bank2.v port (sdcw_*)
 add_file rtl/wram_sdram.v   ;# 103: CPU work RAM -> SDRAM client (inert at WRAM_SDRAM=0)
 add_file rtl/flash_reader.v
 add_file rtl/pce_scandoubler.v   ;# #106: console-timed video -> bare DVI encoder

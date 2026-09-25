@@ -114,6 +114,25 @@ module pce_sdram_bank2 #(
     input  wire        rom_we,
     output reg          rom_ack,
 
+    // ---- SD write-catcher client -- bank 0, SHARED with the ROM client ---
+    // #31 round 22: dedicated port, not a client-side mux. Two real working
+    // references (Torlus's FPGAPCE sdram_controller.vhd and Alastair
+    // Robinson's sdram_amr.sv, both cited in rom_loader.v's own header)
+    // agree: give every client its own port into a proper multi-port
+    // arbiter, arbitrated INSIDE the controller -- never mux client-side.
+    // This is that shape, extended to a 3-way priority on bank 0's own
+    // per-bank request latch (rom_addr client read > this write client >
+    // refresh, same "a real CPU fetch always wins" contract round 21's
+    // rom_loader.v-internal version already established, now enforced in
+    // hardware instead of software). Always a write (the SD reload's whole
+    // point is overwriting the SAME SDRAM region rom_addr reads from) --
+    // no `we` input, no dout: see the request-latch code below.
+    input  wire [18:0] sdcw_addr,
+    input  wire [31:0] sdcw_din,
+    input  wire [3:0]  sdcw_dqm,
+    input  wire        sdcw_req,
+    output reg          sdcw_ack,
+
     // ---- work-RAM client -- bank 1, exclusively ------------------------
     input  wire [18:0] wram_addr,
     input  wire [31:0] wram_din,
@@ -244,7 +263,15 @@ assign sd_we  = sd_cmd[0];
 // PORT_ROM/PORT_WRAM (not a flag on top of them) purely so the ack/dout logic
 // below can ignore it with a plain `default:` case arm, matching how
 // sdram_amr.sv keeps its own PORT_REFRESH separate from the real clients.
-localparam [1:0] PORT_NONE = 2'd0, PORT_ROM = 2'd1, PORT_WRAM = 2'd2, PORT_REFRESH = 2'd3;
+// PORT_ROMW (#31 round 22) is bank 0's SECOND client (the SD write-catcher,
+// sdcw_*) -- needs its own tag, distinct from PORT_ROM, so the ack logic
+// below can route the toggle back to the right one of rom_ack/sdcw_ack. 3
+// bits now (5 values), not 2 -- dbg_ras1_port/dbg_cas1_port/dbg_latch2_port
+// stay 2 bits wide (unchanged jcapture bus format, #130) and simply cannot
+// represent PORT_ROMW distinctly from PORT_NONE; see their own assigns
+// below. Not a functional signal, debug-only.
+localparam [2:0] PORT_NONE = 3'd0, PORT_ROM = 3'd1, PORT_WRAM = 3'd2,
+                 PORT_REFRESH = 3'd3, PORT_ROMW = 3'd4;
 
 // ---------------------------------------------------------------------
 // Power-on init -- same shape as sdram_amr.sv's reset countdown: precharge
@@ -269,7 +296,7 @@ wire      bankready1 = bankbusy1[4];
 // port_state -- edge-detects a NEW request exactly the way sdram_amr.sv does:
 // a client "has a fresh request" precisely when its req input differs from
 // the value we last serviced.
-reg rom_port_state, wram_port_state;
+reg rom_port_state, wram_port_state, romw_port_state;
 
 // ---------------------------------------------------------------------
 // Per-bank refresh, gated on a window after that bank's OWN client's last
@@ -277,7 +304,7 @@ reg rom_port_state, wram_port_state;
 // with no video sync to hook.
 localparam [3:0] REFRESH_ALLOW_CYCLES = 4'hf;
 
-reg [3:0] romsync_ctr;   reg rom_req_d;   reg allowrefresh_rom;
+reg [3:0] romsync_ctr;   reg rom_req_d, romw_req_d;   reg allowrefresh_rom;
 reg [3:0] wramsync_ctr;  reg wram_req_d;  reg allowrefresh_wram;
 
 always @(posedge clk or negedge reset_n) begin
@@ -285,14 +312,21 @@ always @(posedge clk or negedge reset_n) begin
         allowrefresh_rom  <= 1'b0;
         allowrefresh_wram <= 1'b0;
         rom_req_d  <= 1'b0;
+        romw_req_d <= 1'b0;
         wram_req_d <= 1'b0;
         romsync_ctr  <= 4'd0;
         wramsync_ctr <= 4'd0;
     end else begin
-        rom_req_d <= rom_req;
+        rom_req_d  <= rom_req;
+        romw_req_d <= sdcw_req;
         if (|romsync_ctr) romsync_ctr <= romsync_ctr - 4'd1;
         else allowrefresh_rom <= 1'b0;
-        if (rom_req_d != rom_req) begin
+        // #31 round 22: bank 0 now has TWO clients -- either one's request
+        // toggling counts as "recent bank 0 activity" for the refresh-allow
+        // window (spec S3's rom/aram pattern). sdcw_req is idle (constant)
+        // whenever the SD path isn't writing, so this is a no-op then --
+        // identical behaviour to before this round for pure-CPU-read traffic.
+        if ((rom_req_d != rom_req) || (romw_req_d != sdcw_req)) begin
             allowrefresh_rom <= 1'b1;
             romsync_ctr      <= REFRESH_ALLOW_CYCLES;
         end
@@ -341,20 +375,46 @@ refresh_schedule #(.ROWBITS(RAS_WIDTH), .RAM_CLOCK_SPEED(RAM_CLOCK_SPEED)) refre
 reg                 bank_req0,  bank_req1;
 reg                 bank_we0,   bank_we1;
 reg                 bank_rfsh0, bank_rfsh1;
+// #31 round 22: bank 0's second client tag -- 0 = rom_addr (CPU read), 1 =
+// sdcw_addr (SD write). Only meaningful when !bank_rfsh0. Latched alongside
+// bank_row0/etc below so the RAS-pick stage (which reads all of these
+// together, one cycle later) knows which client to tag ras1_port/eventually
+// ack for THIS transaction.
+reg                 bank_owner0;
 reg [CAS_WIDTH-1:0] bank_col0,  bank_col1;
 reg [RAS_WIDTH-1:0] bank_row0,  bank_row1;
 reg [31:0]          bank_wdata0, bank_wdata1;
 reg [3:0]           bank_dqm0,  bank_dqm1;
 
+// #31 round 22: 3-way priority, was 2-way (client-or-refresh). A real CPU
+// fetch/prefetch dispatch always wins (unchanged from before this round);
+// the SD write-catcher is now a hardware-arbitrated second priority instead
+// of living inside rom_loader.v's own state machine (round 21, reverted --
+// see docs/RESUME_HERE.md's own round 22 entry for why). Recomputed every
+// cycle from current req/port_state exactly like the original 2-way form:
+// if bankready0 is false this cycle, next cycle re-evaluates the SAME
+// winning branch (its req^port_state hasn't changed, since port_state only
+// updates once the RAS stage actually picks it up) -- no flapping between
+// rom and sdcw mid-transaction.
 always @(posedge clk) begin
     if (!force_refresh_rom && (rom_req ^ rom_port_state)) begin
         bank_req0   <= 1'b1;
         bank_rfsh0  <= 1'b0;
+        bank_owner0 <= 1'b0;
         bank_we0    <= rom_we;
         bank_col0   <= rom_addr[CAS_WIDTH-1:0];
         bank_row0   <= rom_addr[18:CAS_WIDTH];
         bank_wdata0 <= rom_din;
         bank_dqm0   <= rom_dqm;
+    end else if (!force_refresh_rom && (sdcw_req ^ romw_port_state)) begin
+        bank_req0   <= 1'b1;
+        bank_rfsh0  <= 1'b0;
+        bank_owner0 <= 1'b1;
+        bank_we0    <= 1'b1;               // sdcw is always a write
+        bank_col0   <= sdcw_addr[CAS_WIDTH-1:0];
+        bank_row0   <= sdcw_addr[18:CAS_WIDTH];
+        bank_wdata0 <= sdcw_din;
+        bank_dqm0   <= sdcw_dqm;
     end else begin
         bank_req0   <= need_refresh_rom;
         bank_rfsh0  <= 1'b1;
@@ -394,21 +454,24 @@ always @(posedge clk) writeblocked <= |readcycles;
 // Pipeline stage registers -- RAS -> CAS -> MASK -> LATCH, one cycle each,
 // same shape as sdram_amr.sv S2, trimmed to 2 banks and CL2 only (no CL3
 // branch -- this chip never runs CL3).
-reg [1:0]           ras1_port, ras2_port;
+// #31 round 22: PORT_* widened 2->3 bits (5 values now, see the localparam
+// comment) -- every stage of this pipeline just carries whatever width the
+// tag is, so widening it here is the only change these regs need.
+reg [2:0]           ras1_port, ras2_port;
 reg [1:0]           ras_ba;
 reg [CAS_WIDTH-1:0] ras_col;
 reg                 ras_wr;
 reg [31:0]          ras_wdata;
 reg [3:0]           ras_dqm;
 
-reg [1:0]            cas1_port, cas2_port;
+reg [2:0]            cas1_port, cas2_port;
 reg [1:0]            cas_ba, cas2_ba;
 reg [RAS_WIDTH-1:0]  cas_addr;   // becomes sd_addr the FOLLOWING cycle
 reg                  cas_wr;
 reg [31:0]           cas_wdata;
 reg [3:0]            cas_dqm;
 
-reg [1:0] mask2_port;
+reg [2:0] mask2_port;
 reg       mask_wr;
 
 // #130 round 3 debug tap: a short shift-register history of mask_wr,
@@ -416,14 +479,14 @@ reg       mask_wr;
 // dbg_write_recent port comment above.
 reg [3:0] write_recent_sr;
 
-reg [1:0] latch1_port, latch2_port;
+reg [2:0] latch1_port, latch2_port;
 
 // #wideline: latch3 is ONE clk_ram cycle behind latch2 -- exactly where the
 // burst's SECOND word (rom_addr+1's 4 bytes) sits on sd_data. The existing
 // latch1->latch2 timing (and the ack toggle that anticipates it) is
 // UNTOUCHED by this; latch3 only ever reads latch2_port, it never feeds
 // back into anything the first beat's own pipeline depends on.
-reg [1:0] latch3_port;
+reg [2:0] latch3_port;
 
 // ---------------------------------------------------------------------
 // #130 debug shadow pipeline -- row+col address, carried alongside the
@@ -432,9 +495,10 @@ reg [1:0] latch3_port;
 // cycle latch2_port/sd_data_q are. Purely additive: no fan-out into any
 // functional signal (sd_cmd/sd_addr/ack/dout are all untouched), so this
 // cannot change this module's timing-critical behaviour, only observe it.
-// ba is deliberately NOT carried -- bank0 is always PORT_ROM and bank1 is
-// always PORT_WRAM in this design (see the PORT_* localparams above), so
-// latch2_port alone already disambiguates which bank latch2_addr names.
+// ba is deliberately NOT carried -- bank0 is always PORT_ROM or PORT_ROMW
+// (#31 round 22 added the latter, same bank) and bank1 is always PORT_WRAM
+// in this design (see the PORT_* localparams above), so latch2_port alone
+// still disambiguates which bank latch2_addr names.
 reg [RAS_WIDTH-1:0] ras_row;
 reg [18:0] cas1_addr, cas2_addr, mask_addr, latch1_addr, latch2_addr;
 
@@ -522,7 +586,15 @@ always @(posedge clk, negedge reset_n) begin
 
                 if (bank_req0 && bankready0 && !(writeblocked && bank_we0)) begin
                     readcycles[0]  <= ~bank_we0;
-                    if (!bank_rfsh0) rom_port_state <= rom_req;
+                    // #31 round 22: route the port_state update to whichever
+                    // client this transaction actually belongs to -- getting
+                    // this wrong would either starve one client's edge-detect
+                    // (it never sees its own req serviced) or falsely clear
+                    // the other's.
+                    if (!bank_rfsh0) begin
+                        if (bank_owner0) romw_port_state <= sdcw_req;
+                        else             rom_port_state  <= rom_req;
+                    end
                     bankbusy0 <= BANK_DELAY[4:0];
                     ras_ba    <= 2'b00;
                     ras_col   <= bank_col0;
@@ -530,7 +602,8 @@ always @(posedge clk, negedge reset_n) begin
                     ras_wr    <= bank_we0;
                     ras_wdata <= bank_wdata0;
                     ras_dqm   <= bank_dqm0;
-                    ras1_port <= bank_rfsh0 ? PORT_REFRESH : PORT_ROM;
+                    ras1_port <= bank_rfsh0 ? PORT_REFRESH :
+                                 (bank_owner0 ? PORT_ROMW : PORT_ROM);
                     sd_cmd    <= CMD_ACTIVE;
                     sd_addr   <= bank_row0;
                     sd_ba     <= 2'b00;
@@ -640,6 +713,7 @@ always @(posedge clk, negedge reset_n) begin
     if (!reset_n) begin
         rom_ack     <= 1'b0;
         wram_ack    <= 1'b0;
+        sdcw_ack    <= 1'b0;
         latch2_port <= PORT_NONE;
         latch3_port <= PORT_NONE;
         rom_dout_r  <= 32'd0;
@@ -650,6 +724,12 @@ always @(posedge clk, negedge reset_n) begin
             case (ras2_port)
                 PORT_ROM:  rom_ack  <= rom_req;
                 PORT_WRAM: wram_ack <= wram_req;
+                // #31 round 22: sdcw is always a write (bank_we0 forced 1 in
+                // the request-latch block above), so this early "write acks
+                // as soon as the command issues" branch is the one that
+                // actually fires for it -- same reasoning as PORT_ROM/WRAM's
+                // own write case.
+                PORT_ROMW: sdcw_ack <= sdcw_req;
                 default: ;
             endcase
         end
@@ -661,6 +741,11 @@ always @(posedge clk, negedge reset_n) begin
         case (latch1_port)
             PORT_ROM:  rom_ack  <= rom_req;
             PORT_WRAM: wram_ack <= wram_req;
+            // #31 round 22: mirrors the ras_wr-gated branch above, same
+            // idiom PORT_ROM/WRAM already use for a write whose port tag is
+            // still visible when it reaches latch1_port -- harmless re-
+            // assertion of the same ack value, not a second real ack.
+            PORT_ROMW: sdcw_ack <= sdcw_req;
             default: ;
         endcase
 
@@ -682,8 +767,13 @@ end
 // GAO round 20 debug taps (#112 gate 1, 2026-09-15) -- see the port block
 // above and docs/captures/r20_plan.md.
 assign dbg_sd_cmd    = sd_cmd;
-assign dbg_ras1_port = ras1_port;
-assign dbg_cas1_port = cas1_port;
+// #31 round 22: these taps stay 2 bits wide (unchanged jcapture bus format,
+// #130) even though the internal port tag is now 3 bits -- PORT_ROMW (3'd4)
+// truncates to 2'b00, aliasing PORT_NONE in this debug view only. Not a
+// functional signal; the #130 investigation these bits were built for is
+// already resolved and never needed to see this new value.
+assign dbg_ras1_port = ras1_port[1:0];
+assign dbg_cas1_port = cas1_port[1:0];
 assign dbg_bankbusy0 = bankbusy0;
 assign dbg_bankbusy1 = bankbusy1;
 assign dbg_need_refresh_rom   = need_refresh_rom;
@@ -702,7 +792,7 @@ assign dbg_bank_rfsh1 = bank_rfsh1;
 
 // #130 debug taps -- see the port block and reg-decl comments above.
 assign dbg_sd_data_q   = sd_data_q;
-assign dbg_latch2_port = latch2_port;
+assign dbg_latch2_port = latch2_port[1:0];  // #31 round 22: see dbg_ras1_port comment
 assign dbg_latch2_addr = latch2_addr;
 assign dbg_write_recent = write_recent_sr;
 

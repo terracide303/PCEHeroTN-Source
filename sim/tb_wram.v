@@ -121,9 +121,8 @@ module tb_wram;
         .ram_addr(ldr_addr), .ram_din(ldr_din), .ram_din16(ldr_din16),
         .ram_wword(ldr_wword), .ram_req(ldr_req), .ram_write(ldr_write),
         .ram_dout(ram_dout), .ram_dout_w(ram_dout_w), .ram_busy(ram_busy),
-        // #31 round 21: rom_loader.v's own SD-write port, not this bench's
-        // job -- tied inert (no SD in this testbench at all)
-        .sdc_want_write(1'b0), .sdc_write_addr(23'd0), .sdc_write_din(8'd0), .sdc_write_ack(),
+        // #31 round 22: rom_loader.v no longer has an SD-write port at all --
+        // see rtl/sdc_write_bridge.v.
         .rom_a(rom_a), .rom_rd(rom_rd), .rom_clken(rom_clken), .cache_invalidate(1'b0),
         .rom_do(rom_do), .rom_rdy(rom_rdy_ldr), .rom_hit(rom_hit),
         .loading(loading), .rom_ok(rom_ok), .sdram_ok(sdram_ok)
