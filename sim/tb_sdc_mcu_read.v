@@ -150,24 +150,34 @@ module tb_sdc_mcu_read;
     integer i;
     reg [7:0] got [0:511];
 
-    // one SPI byte, mcu_clk domain -- same shape as sim/tb_sdc.v's own
-    // send_byte task.
-    // negedge-based, matching sim/tb_sdc.v's own proven convention -- NOT
-    // posedge, which raced the DUT's own posedge-triggered sampling
-    // (found by simulation: byte_cnt-indexed fields like the sector
-    // number came out wrong/stale while simpler single-byte responses
-    // like STATUS happened to still look right)
+    // one SPI byte, mcu_clk domain -- negedge-based, matching sim/tb_sdc.v's
+    // own proven convention -- NOT posedge, which raced the DUT's own
+    // posedge-triggered sampling.
+    //
+    // #31 round 19: this task used to sample `resp` immediately AFTER the
+    // SAME call's own strobe (zero-lag) -- convenient, but not what real
+    // hardware does. sim/tb_sdc_spi_ground_truth.v drives the ACTUAL
+    // bit-level mcu_spi.v engine (no hand-modeled timing at all) and
+    // proved a genuine one-PHYSICAL-SPI-BYTE lag: mcu_spi.v is full-duplex,
+    // so the byte the MCU reads back during transfer N is whatever
+    // sdc_mcu_read.v computed while processing transfer N-1, never
+    // transfer N's own input. sdc_mcu_read.v was fixed to this real timing
+    // (see its own header comment on the CMD_STATUS start branch) -- this
+    // task now matches it: `resp` for a call reflects the PRIOR call's
+    // processing, sampled before this call's own strobe goes out, exactly
+    // mirroring real full-duplex SPI (you read MISO while you clock out
+    // this byte's own MOSI).
     task send_byte;
         input is_start;
         input [7:0] b;
         output [7:0] resp;
         begin
             @(negedge mcu_clk);
+            resp = data_out;        // what's already on the line from the PRIOR call
             data_in       = b;
             data_in_start = is_start;
             data_in_strobe = 1'b1;
             @(negedge mcu_clk);
-            resp = data_out;
             data_in_strobe = 1'b0;
             data_in_start  = 1'b0;
         end

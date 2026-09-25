@@ -187,25 +187,53 @@ always @(posedge clk) begin
         if (data_in_start) begin
             command  <= data_in;
             byte_cnt <= 4'd0;
+
+            // #31 round 19: real bit-level ground truth (sim/tb_sdc_spi_
+            // ground_truth.v, driving the ACTUAL mcu_spi.v engine, no
+            // hand-modeled timing) proved a genuine one-PHYSICAL-SPI-BYTE
+            // output lag: mcu_spi.v is full-duplex and shifts each
+            // response out WHILE the next command byte is still being
+            // clocked in, so a response this module computes while
+            // processing byte N is only ever seen by the MCU during byte
+            // N+1's transfer, never byte N's own. The OLD code only wrote
+            // data_out from the non-start branch below, so CMD_STATUS's
+            // card_ready/card_type byte was always one transfer late --
+            // invisible for sdc_init()'s own repeated 2-byte poll (a
+            // STATIC value read one poll stale is indistinguishable from
+            // fresh, confirmed by the same ground-truth test), but a real,
+            // reproducible bug for round 8's extended 6-byte CORE_RW poll:
+            // it shifted the whole reply one byte, landing this status
+            // byte on the transfer sdc_handle_event()'s own `request`
+            // read expects the bitmask on (ground truth: request came
+            // back 0x84 -- exactly this status byte -- not the bitmask),
+            // and dropping the sector's own last byte entirely. Fix: emit
+            // the status byte HERE, on the command/start transfer itself,
+            // so it's ready one transfer earlier -- exactly matching when
+            // sdc_handle_event() actually samples it (the byte right after
+            // the command byte, which it calls "dummy" and discards only
+            // because on real hardware this reply was always one stale
+            // poll behind, not because the byte truly carries nothing).
+            if (data_in == CMD_STATUS)
+                data_out <= { card_ready, 3'b000, card_type, 2'b00 };
         end else begin
             if (byte_cnt != 4'd15) byte_cnt <= byte_cnt + 4'd1;
 
-            // ---- CMD 1: STATUS. Byte 0 unchanged (card_ready/card_type,
-            // see the comment this replaces -- #31 round 8 turned out to
-            // need CORE_RW after all, so this grows from one byte to six.
-            // Bytes 1-5 are the real protocol src/sdc.c's own
-            // sdc_handle_event() expects: byte 1 a per-drive request
-            // bitmask (one drive here), bytes 2-5 the logical sector
-            // number MSB first -- see core_rw_want/core_rw_lsector's own
-            // port comments above for the full story.
+            // ---- CMD 1: STATUS. The card_ready/card_type byte now comes
+            // from the start branch above (round 19 fix) -- byte_cnt here
+            // only carries the real per-drive request bitmask (one drive)
+            // and the logical sector number MSB first, one position
+            // earlier than before (byte_cnt 0-4, not 1-5), matching the
+            // SAME one-transfer lag verified in sim/tb_sdc_spi_ground_
+            // truth.v: whatever this case computes while processing
+            // byte_cnt==N is what shows up on the transfer AFTER this one,
+            // same as the status byte above.
             if (command == CMD_STATUS) begin
                 case (byte_cnt)
-                    4'd0: data_out <= { card_ready, 3'b000, card_type, 2'b00 };
-                    4'd1: data_out <= { 7'b0, core_rw_want };
-                    4'd2: data_out <= core_rw_lsector[31:24];
-                    4'd3: data_out <= core_rw_lsector[23:16];
-                    4'd4: data_out <= core_rw_lsector[15:8];
-                    4'd5: data_out <= core_rw_lsector[7:0];
+                    4'd0: data_out <= { 7'b0, core_rw_want };
+                    4'd1: data_out <= core_rw_lsector[31:24];
+                    4'd2: data_out <= core_rw_lsector[23:16];
+                    4'd3: data_out <= core_rw_lsector[15:8];
+                    4'd4: data_out <= core_rw_lsector[7:0];
                     default: ;
                 endcase
             end

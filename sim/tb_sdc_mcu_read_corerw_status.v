@@ -78,19 +78,24 @@ module tb_sdc_mcu_read_corerw_status;
 
     integer errors = 0;
 
-    // same negedge-based send_byte convention as sim/tb_sdc_mcu_read.v,
-    // already proven correct against real hardware for this exact module
+    // same negedge-based send_byte convention as sim/tb_sdc_mcu_read.v --
+    // #31 round 19: fixed to the real one-transfer output lag ground truth
+    // proved (sim/tb_sdc_spi_ground_truth.v, the actual bit-level mcu_spi.v
+    // engine, no hand-modeled timing) and sdc_mcu_read.v was fixed to match
+    // (see its own header comment). `resp` for a call now reflects the
+    // PRIOR call's processing, sampled before this call's own strobe goes
+    // out -- real full-duplex SPI timing, not zero-lag.
     task send_byte;
         input is_start;
         input [7:0] b;
         output [7:0] resp;
         begin
             @(negedge clk);
+            resp = data_out;        // what's already on the line from the PRIOR call
             data_in        = b;
             data_in_start  = is_start;
             data_in_strobe = 1'b1;
             @(negedge clk);
-            resp = data_out;
             data_in_strobe = 1'b0;
             data_in_start  = 1'b0;
         end
@@ -99,6 +104,7 @@ module tb_sdc_mcu_read_corerw_status;
     reg [7:0] resp;
     reg [7:0] request;
     reg [31:0] rsector;
+    integer poll_i;
 
     initial begin
         repeat (4) @(posedge clk);
@@ -172,20 +178,47 @@ module tb_sdc_mcu_read_corerw_status;
         end else
             $display("  pass reply_psector: %08h", core_rw_reply_psector);
 
-        // first busy poll: local read still in flight -- must read busy (bit0=1)
+        // #31 round 19: CMD_CORE_RW's own busy-bit output was NOT touched
+        // by the STATUS fix above (sdc_mcu_read.v's header explains why
+        // only CMD_STATUS needed it) -- it still has the SAME real
+        // one-transfer output lag sim/tb_sdc_spi_ground_truth.v proved,
+        // now correctly exposed by this task's fixed convention instead of
+        // hidden by the old zero-lag one. This is functionally fine on
+        // real hardware for the exact reason sdc_init()'s own STATUS poll
+        // is: firmware polls busy in a genuine `while(...&1)` loop, not a
+        // single check, so a one-poll-stale read self-corrects for free.
+        // This test now polls the same way instead of asserting a single
+        // read is already current.
+
+        // flush the 0xff placeholder left over from the 4 sector-address
+        // sends' own output (byte_cnt<=3 case) -- one-transfer lag, real,
+        // unrelated to core_rw_local_busy itself.
         send_byte(1'b0, 8'h00, resp);
+
+        // now the real busy bit -- local read still in flight, must read 1
+        // within a couple of polls (the lag, not a hang)
+        poll_i = 0;
+        while (resp[0] !== 1'b1 && poll_i < 4) begin
+            send_byte(1'b0, 8'h00, resp);
+            poll_i = poll_i + 1;
+        end
         if (resp[0] !== 1'b1) begin
             errors = errors + 1;
-            $display("  FAIL busy poll (still busy): got %02h want bit0=1", resp);
+            $display("  FAIL busy poll (still busy): got %02h want bit0=1 after %0d polls", resp, poll_i);
         end else
-            $display("  pass busy poll (still busy): %02h", resp);
+            $display("  pass busy poll (still busy): %02h after %0d poll%0s", resp, poll_i, (poll_i == 1) ? "" : "s");
 
-        // local read completes -- next poll must report not-busy
+        // local read completes -- poll (same real loop shape) until the
+        // lag clears and busy reads 0
         core_rw_local_busy = 1'b0;
-        send_byte(1'b0, 8'h00, resp);
+        poll_i = 0;
+        while (resp[0] !== 1'b0 && poll_i < 4) begin
+            send_byte(1'b0, 8'h00, resp);
+            poll_i = poll_i + 1;
+        end
         if (resp[0] !== 1'b0) begin
             errors = errors + 1;
-            $display("  FAIL busy poll (done): got %02h want bit0=0", resp);
+            $display("  FAIL busy poll (done): got %02h want bit0=0 after %0d polls", resp, poll_i);
         end else
             $display("  pass busy poll (done): %02h", resp);
 
