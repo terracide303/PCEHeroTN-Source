@@ -525,6 +525,7 @@ always @(posedge clk, negedge reset_n) begin
         sd_dqm          <= 4'hF;
         rom_port_state  <= 1'b0;
         wram_port_state <= 1'b0;
+        romw_port_state <= 1'b0;
         bankbusy0       <= 5'h1F;
         bankbusy1       <= 5'h1F;
         init            <= 1'b1;
