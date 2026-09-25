@@ -50,10 +50,17 @@
 //
 // SDRAM PORT SHAPE
 // -----------------
-// Deliberately mirrors rom_loader.v's own ram_addr[22:0]/ram_din[7:0]/
-// ram_req/ram_write/ram_busy req-then-busy-then-drop handshake (S_WRITE /
-// S_WRDONE there) byte for byte, so #31 can swap the two loaders on the
-// same shared port without inventing a second convention. SDRAM_BASE
+// #31 round 21: this module no longer drives a memory_ctrl-shaped port of
+// its own. It used to (mirroring rom_loader.v's own ram_addr[22:0]/
+// ram_din[7:0]/ram_req/ram_write/ram_busy req-then-busy-then-drop
+// handshake byte for byte), arbitrated onto the shared SDRAM port by an
+// external top-level mux in pcehero_nano_top.v (round 7) -- that mux cost
+// a real ~5 MHz of clk_sys Fmax margin the one time it was actually built
+// live (round 20), sitting between two already-existing flops. Now this
+// module just asks (sdc_want_write/sdc_write_addr/sdc_write_din) and waits
+// for rom_loader.v's own sdc_write_ack -- rom_loader.v does the arbitration
+// internally, as one more case in the same register set it already drives
+// for S_FETCH/S_PREFETCH/S_WRITE, not a new external stage. SDRAM_BASE
 // defaults to 0 (bank 0), matching rom_loader.v's own default and the
 // address map note in that file's header.
 //
@@ -147,13 +154,19 @@ module rom_sdc_loader #(
     input  wire [8:0]   mcu_buf_addr,   // pass-through to sdc_mcu_buffer's port A
     output wire [7:0]   mcu_buf_dout,   // (mcu_clk domain throughout, no CDC needed here)
 
-    // memory_ctrl-shaped CPU/SDRAM write port -- same shape as
-    // rom_loader.v's own, so #31 can share the one physical port
-    output reg  [22:0] ram_addr,
-    output reg  [7:0]  ram_din,
-    output reg         ram_req,
-    output reg         ram_write,
-    input  wire        ram_busy,
+    // #31 round 21: a plain want/ack request into rom_loader.v's own
+    // ram_addr/ram_din/ram_req/ram_write registers, replacing the direct
+    // memory_ctrl-shaped port this module used to drive itself (round 7)
+    // through an external top-level arbiter mux -- that mux measured a
+    // real ~5 MHz clk_sys Fmax cost (round 20) sitting between two
+    // already-existing flops. rom_loader.v now does the arbitration
+    // internally (its own S_SDCWRITE/S_SDCWRITE2), so this module only
+    // needs to ask and wait, same as it already waits on the SD engine's
+    // own rd_busy elsewhere in this file.
+    output reg          sdc_want_write,
+    output reg  [22:0]  sdc_write_addr,
+    output reg  [7:0]   sdc_write_din,
+    input  wire         sdc_write_ack,
 
     // diagnostics -- cheap to expose, useful for jcapture2 self-verification
     // later (#30's own CLOSES text) without adding a second probe module
@@ -671,43 +684,32 @@ assign core_rw_local_busy = (state == S_RW_REQ) || (state == S_REQ);
 // between bytes without a FIFO.
 // ---------------------------------------------------------------------
 
-localparam W_IDLE = 2'd0;   // waiting for the next outen pulse
-localparam W_REQ  = 2'd1;   // req+write asserted, waiting for ram_busy to rise
-localparam W_WAIT = 2'd2;   // req dropped, waiting for ram_busy to fall
+localparam W_IDLE = 1'd0;   // waiting for the next outen pulse
+localparam W_REQ  = 1'd1;   // want asserted, waiting for rom_loader.v's ack
 
-reg [1:0]  w_state = W_IDLE;
-reg [22:0] hold_addr;
-reg [7:0]  hold_din;
+reg        w_state = W_IDLE;
 
 wire core_owns_engine = (engine_state == E_CORE_START) || (engine_state == E_CORE_WAIT);
 
 always @(posedge clk) begin
     if (!rstn) begin
-        w_state   <= W_IDLE;
-        ram_req   <= 1'b0;
-        ram_write <= 1'b0;
+        w_state        <= W_IDLE;
+        sdc_want_write <= 1'b0;
     end else begin
         case (w_state)
             W_IDLE: if (outen && core_owns_engine) begin
                 // outen is a single-cycle pulse -- latch address/data now,
-                // the req+busy handshake below spans many more cycles than
+                // the want/ack handshake below spans many more cycles than
                 // outen stays high for
-                hold_addr <= sector_base_addr + {14'd0, outaddr};
-                hold_din  <= outbyte;
-                w_state   <= W_REQ;
+                sdc_write_addr <= sector_base_addr + {14'd0, outaddr};
+                sdc_write_din  <= outbyte;
+                sdc_want_write <= 1'b1;
+                w_state        <= W_REQ;
             end
 
-            W_REQ: begin
-                ram_addr  <= hold_addr;
-                ram_din   <= hold_din;
-                ram_write <= 1'b1;
-                ram_req   <= 1'b1;
-                if (ram_busy) w_state <= W_WAIT;
-            end
-
-            W_WAIT: begin
-                ram_req <= 1'b0;
-                if (!ram_busy) w_state <= W_IDLE;
+            W_REQ: if (sdc_write_ack) begin
+                sdc_want_write <= 1'b0;
+                w_state        <= W_IDLE;
             end
 
             default: w_state <= W_IDLE;

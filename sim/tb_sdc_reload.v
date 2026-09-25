@@ -8,10 +8,12 @@
 //
 // Exercises, together for the first time, the three pieces
 // rtl/pcehero_nano_top.v now wires (mirrored here EXACTLY, not re-derived --
-// search that file for "sdc_owns_bus" / "sdc_soft_reset" / "cache_invalidate"
+// search that file for "sdc_want_write" / "sdc_soft_reset" / "cache_invalidate"
 // to cross-check):
 //   1. the ROM-channel arbiter between rom_loader.v and rom_sdc_loader_inst
-//      (mutual exclusion over the shared pce_sdram_bank2_client port)
+//      (#31 round 21: internal to rom_loader.v itself now, a want/ack
+//      handshake rather than an external mux over the shared
+//      pce_sdram_bank2_client port)
 //   2. rom_loader.v's new cache_invalidate input (clears line_valid/pf_valid
 //      so the old ROM's cached bytes are never served after the reload)
 //   3. the sdc_soft_reset stretch (this bench holds its own rom_a/rom_rd
@@ -47,11 +49,13 @@ module tb_sdc_reload;
     always @(posedge clk_sys)
         cke_cnt <= (cke_cnt == CLKEN_DIV-1) ? 4'd0 : cke_cnt + 4'd1;
 
-    // ---- rom_loader.v (flash-boot path, UNCHANGED RTL) ----
+    // ---- rom_loader.v (flash-boot path; #31 round 21 gave it the new
+    // sdc_want_write/sdc_write_addr/sdc_write_din/sdc_write_ack ports that
+    // absorb the SD arbiter internally -- see that file's own header) ----
     wire        mspi_sclk, mspi_cs, mspi_mosi, mspi_miso;
-    wire [22:0] ldr_raw_ram_addr;
-    wire [7:0]  ldr_raw_ram_din;
-    wire        ldr_raw_ram_req, ldr_raw_ram_write;
+    wire [22:0] ldr_ram_addr;
+    wire [7:0]  ldr_ram_din;
+    wire        ldr_ram_req, ldr_ram_write;
     wire [15:0] ldr_din16;
     wire        ldr_wword;
     wire [7:0]  ram_dout;
@@ -69,11 +73,13 @@ module tb_sdc_reload;
         .clk(clk_sys), .rstn(rstn), .mem_ready(mem_ready),
         .mspi_sclk(mspi_sclk), .mspi_cs(mspi_cs),
         .mspi_mosi(mspi_mosi), .mspi_miso(mspi_miso),
-        .ram_addr(ldr_raw_ram_addr), .ram_din(ldr_raw_ram_din),
+        .ram_addr(ldr_ram_addr), .ram_din(ldr_ram_din),
         .ram_din16(ldr_din16), .ram_wword(ldr_wword),
-        .ram_req(ldr_raw_ram_req), .ram_write(ldr_raw_ram_write),
+        .ram_req(ldr_ram_req), .ram_write(ldr_ram_write),
         .ram_dout(ram_dout), .ram_dout_w(ram_dout_w), .ram_dout_w2(ram_dout_w2),
         .ram_busy(ram_busy),
+        .sdc_want_write(sdc_want_write), .sdc_write_addr(sdc_write_addr),
+        .sdc_write_din(sdc_write_din), .sdc_write_ack(sdc_write_ack),
         .rom_a(rom_a), .rom_rd(rom_rd), .rom_clken(rom_clken),
         .cache_invalidate(cache_invalidate),
         .rom_do(rom_do), .rom_rdy(rom_rdy_ldr), .rom_hit(rom_hit),
@@ -89,10 +95,13 @@ module tb_sdc_reload;
     wire        sd_sclk, sd_cmd_net;
     wire [3:0]  sd_dat_bus;
 
-    wire [22:0] sdc_ram_addr;
-    wire [7:0]  sdc_ram_din;
-    wire        sdc_ram_req, sdc_ram_write;
-    wire        sdc_ram_busy;
+    // #31 round 21: plain want/ack into rom_loader.v above -- no more
+    // external top-level arbiter to mirror here (see rtl/rom_loader.v's
+    // own S_SDCWRITE/S_SDCWRITE2 and rtl/pcehero_nano_top.v's own comment).
+    wire        sdc_want_write;
+    wire [22:0] sdc_write_addr;
+    wire [7:0]  sdc_write_din;
+    wire        sdc_write_ack;
 
     wire        sdc_loading, sdc_load_done;
     wire [15:0] sdc_sectors_total, sdc_sector_idx;
@@ -117,9 +126,8 @@ module tb_sdc_reload;
         // tb_rom_sdc_loader.v's own reasoning)
         .mcu_read_req_toggle(1'b0), .mcu_read_sector(32'd0),
         .mcu_read_ready_toggle(), .mcu_buf_addr(9'd0), .mcu_buf_dout(),
-        .ram_addr(sdc_ram_addr), .ram_din(sdc_ram_din),
-        .ram_req(sdc_ram_req), .ram_write(sdc_ram_write),
-        .ram_busy(sdc_ram_busy),
+        .sdc_want_write(sdc_want_write), .sdc_write_addr(sdc_write_addr),
+        .sdc_write_din(sdc_write_din), .sdc_write_ack(sdc_write_ack),
         .loading(sdc_loading), .load_done(sdc_load_done),
         .sectors_total(sdc_sectors_total), .sector_idx_out(sdc_sector_idx),
         .sd_card_stat(sdc_card_stat), .sd_card_type(sdc_card_type),
@@ -157,23 +165,11 @@ module tb_sdc_reload;
         .sdClk(sd_sclk), .cmd(sd_cmd_net), .dat(sd_dat_bus)
     );
 
-    // ---- the arbiter + soft reset, MIRRORED EXACTLY from
-    // rtl/pcehero_nano_top.v -- see that file for the full reasoning, not
-    // repeated here beyond a pointer, so the two copies cannot drift
-    // silently out of sync without a diff showing it.
-    reg sdc_owns_bus = 1'b0;
-    always @(posedge clk_sys) begin
-        if (!ldr_raw_ram_req && !sdc_ram_req)
-            sdc_owns_bus <= 1'b0;
-        else if (!ldr_raw_ram_req && !sdc_owns_bus)
-            sdc_owns_bus <= sdc_ram_req;
-    end
-
-    wire [22:0] ldr_ram_addr  = sdc_owns_bus ? sdc_ram_addr  : ldr_raw_ram_addr;
-    wire [7:0]  ldr_ram_din   = sdc_owns_bus ? sdc_ram_din   : ldr_raw_ram_din;
-    wire        ldr_ram_req   = sdc_owns_bus ? sdc_ram_req   : ldr_raw_ram_req;
-    wire        ldr_ram_write = sdc_owns_bus ? sdc_ram_write : ldr_raw_ram_write;
-    assign      sdc_ram_busy  = sdc_owns_bus ? ram_busy : 1'b0;
+    // #31 round 21: the arbiter used to live here (MIRRORED EXACTLY from
+    // rtl/pcehero_nano_top.v) -- removed along with the top-level one it
+    // mirrored. rom_loader.v now arbitrates internally (search
+    // "sdc_want_write" in rtl/rom_loader.v), so ldr_ram_addr/din/req/write
+    // above are already its own direct, already-arbitrated output.
 
     reg [17:0] sdc_soft_reset_cnt    = 18'd0;
     reg        sdc_soft_reset_active = 1'b0;

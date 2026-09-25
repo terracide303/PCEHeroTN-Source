@@ -45,22 +45,25 @@ module tb_rom_sdc_loader_corerw;
     wire        sd_cmd_net;
     wire [3:0]  sd_dat_bus;
 
-    // ---- SDRAM write port, real memory_ctrl mimicked with an edge-
-    // triggered single-cycle-busy ack, same shape rom_loader.v's own
-    // S_WRITE/S_WRDONE expects ----
-    wire [22:0] ram_addr;
-    wire [7:0]  ram_din;
-    wire        ram_req, ram_write;
-    reg         ram_busy_r = 0;
-    reg         ram_req_d  = 0;
+    // ---- SD-write want/ack port, rom_loader.v mimicked with a one-cycle-
+    // to-capture-then-ack responder (#31 round 21 -- see rtl/rom_loader.v's
+    // own S_SDCWRITE/S_SDCWRITE2) ----
+    wire [22:0] sdc_write_addr;
+    wire [7:0]  sdc_write_din;
+    wire        sdc_want_write;
+    reg         sdc_want_write_d = 0;
+    reg         sdc_write_ack_r  = 0;
     reg [7:0]   captured_mem [0:2047];
     integer     writes_seen = 0;
 
+    // edge-detect want (held, not pulsed, until acked) -- same idiom this
+    // file used for ram_req/ram_req_d before #31 round 21's port rename,
+    // so a held want captures exactly once, not once per cycle it's high.
     always @(posedge clk) begin
-        ram_req_d <= ram_req;
-        ram_busy_r <= ram_req && !ram_req_d;
-        if (ram_req && !ram_req_d && ram_write) begin
-            captured_mem[ram_addr] <= ram_din;
+        sdc_want_write_d <= sdc_want_write;
+        sdc_write_ack_r  <= sdc_want_write && !sdc_want_write_d;
+        if (sdc_want_write && !sdc_want_write_d) begin
+            captured_mem[sdc_write_addr] <= sdc_write_din;
             writes_seen <= writes_seen + 1;
         end
     end
@@ -105,11 +108,10 @@ module tb_rom_sdc_loader_corerw;
         .mcu_buf_addr          (9'd0),
         .mcu_buf_dout          (),
 
-        .ram_addr (ram_addr),
-        .ram_din  (ram_din),
-        .ram_req  (ram_req),
-        .ram_write(ram_write),
-        .ram_busy (ram_busy_r),
+        .sdc_want_write (sdc_want_write),
+        .sdc_write_addr (sdc_write_addr),
+        .sdc_write_din  (sdc_write_din),
+        .sdc_write_ack  (sdc_write_ack_r),
 
         .loading        (loading),
         .load_done      (load_done),

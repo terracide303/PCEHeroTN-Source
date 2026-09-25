@@ -266,6 +266,9 @@ module tb_cdc;
         .ram_addr(ram_addr_raw), .ram_din(ram_din_raw), .ram_req(ram_req_raw),
         .ram_write(ram_write_raw),
         .ram_dout(rl_do), .ram_dout_w(rl_dw), .ram_busy(rl_busy),
+        // #31 round 21: rom_loader.v's own SD-write port, not this bench's
+        // job -- tied inert (no SD in this testbench at all)
+        .sdc_want_write(1'b0), .sdc_write_addr(23'd0), .sdc_write_din(8'd0), .sdc_write_ack(),
         .rom_a(rom_a), .rom_rd(rom_rd), .rom_clken(rom_clken), .cache_invalidate(1'b0),
         .rom_do(rom_do), .rom_rdy(rom_rdy), .rom_hit(rom_hit),
         .loading(loading), .rom_ok(rom_ok), .sdram_ok(sdram_ok)

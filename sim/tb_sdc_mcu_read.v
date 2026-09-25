@@ -107,11 +107,10 @@ module tb_sdc_mcu_read;
         .mcu_buf_addr         (mcu_buf_addr),
         .mcu_buf_dout         (mcu_buf_dout),
 
-        .ram_addr (),
-        .ram_din  (),
-        .ram_req  (),
-        .ram_write(),
-        .ram_busy (1'b0),
+        .sdc_want_write (),
+        .sdc_write_addr (),
+        .sdc_write_din  (),
+        .sdc_write_ack  (1'b0),
 
         .loading        (loading),
         .load_done      (load_done),

@@ -88,6 +88,19 @@ module rom_loader #(
     input  wire [31:0] ram_dout_w2,
     input  wire        ram_busy,
 
+    // #31 round 21: the SD write-catcher's own request into this module's
+    // shared ram_addr/ram_din/ram_req/ram_write registers, replacing an
+    // external top-level mux (pcehero_nano_top.v's round 7 arbiter) that
+    // measured a real ~5 MHz clk_sys Fmax cost (round 20) sitting between
+    // two already-existing flops. See S_SDCWRITE/S_SDCWRITE2 below. Held,
+    // not pulsed -- this module acks whenever it gets around to it, same
+    // "wait indefinitely for a grant" contract the old external arbiter
+    // documented.
+    input  wire        sdc_want_write,
+    input  wire [22:0] sdc_write_addr,
+    input  wire [7:0]  sdc_write_din,
+    output reg         sdc_write_ack,
+
     // the core's ROM interface
     input  wire [21:0] rom_a,
     input  wire        rom_rd,
@@ -175,6 +188,8 @@ localparam S_FETCHED = 3'd6;
 localparam S_VERIFY  = 3'd7;   // read address 0 back out of SDRAM
 localparam S_PREFETCH  = 4'd8; // background fetch of line_tag+1, CPU NOT stalled
 localparam S_PREFETCHED = 4'd9;
+localparam S_SDCWRITE   = 4'd10; // #31 round 21: writing one SD-catcher byte
+localparam S_SDCWRITE2  = 4'd11;
 
 reg [3:0] state;
 
@@ -329,7 +344,14 @@ always @(posedge clk or negedge rstn) begin
         rom_ok    <= 1'b0;
         sdram_ok  <= 1'b0;
         verified  <= 1'b0;
+        sdc_write_ack <= 1'b0;
     end else begin
+        // #31 round 21: default-cleared every cycle, pulsed for exactly one
+        // cycle in S_SDCWRITE2 -- same "clear at top, set in the state that
+        // means it" idiom rom_sdc_loader.v's own arbiter uses for rstart/
+        // core_req_done_r.
+        sdc_write_ack <= 1'b0;
+
         case (state)
 
         S_START: begin
@@ -496,6 +518,38 @@ always @(posedge clk or negedge rstn) begin
                 ram_req     <= 1'b1;
                 prefetching <= 1'b1;
                 state       <= S_PREFETCH;
+            end else if (sdc_want_write) begin
+                // #31 round 21: absorbed the top-level SD/ROM arbiter into
+                // this module's own case-statement-driven ram_addr/ram_din/
+                // ram_req/ram_write registers instead of an external mux
+                // appended after them -- the select becomes one more input
+                // to a mux network the synthesizer already builds for
+                // S_FETCH/S_PREFETCH/S_WRITE, not a brand-new stage in
+                // series (round 20's measured cost of the old external
+                // mux: clk_sys Fmax 46.858 -> 41.873 MHz, -4.985 MHz).
+                // Lowest priority here, same as the old arbiter's own
+                // contract: a real CPU fetch/prefetch dispatch this same
+                // cycle always wins, and the SD side is content to wait
+                // (sdc_want_write just stays asserted) since it only ever
+                // needs a slot roughly once per dozens of clk_sys cycles
+                // (rom_sdc_loader.v's own header: one SD-electrical byte
+                // per SD_CLK_DIV-scaled bit clock).
+                ram_addr  <= sdc_write_addr;
+                ram_din   <= sdc_write_din;
+                ram_write <= 1'b1;
+                ram_req   <= 1'b1;
+                state     <= S_SDCWRITE;
+            end
+        end
+
+        S_SDCWRITE: if (ram_busy) state <= S_SDCWRITE2;
+
+        S_SDCWRITE2: begin
+            ram_req   <= 1'b0;
+            ram_write <= 1'b0;
+            if (!ram_busy) begin
+                sdc_write_ack <= 1'b1;
+                state         <= S_RUN;
             end
         end
 
