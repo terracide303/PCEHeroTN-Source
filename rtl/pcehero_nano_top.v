@@ -737,6 +737,22 @@ wire        sdc_ram_req, sdc_ram_write;
 // to rom_loader.v's own critical path when SD is idle -- not simply
 // leaving this bypassed forever. Kept as a named, understood knob (not
 // silently reverted) so the next round can pick this up directly.
+//
+// #31 round 20 tried flipping this to 0 live (Dennis's own call, cheapest
+// way to check whether the SD path now delivers correct bytes after round
+// 19's fix) -- NOT flashed, reverted here after the build-gate timing
+// check itself failed: clk_sys dropped from 46.858 MHz actual Fmax
+// (isolated, +3.66 MHz margin over the 43.200 MHz floor) to 41.873 MHz
+// (not isolated, -1.327 MHz -- below the floor, a real deficit, not a
+// margin squeeze), Setup Violated Endpoints 51->53. This is the SAME
+// mux round 9 found corrupts real hardware even with clean STA -- this
+// round's build didn't even get clean STA, so a hardware trial would not
+// have isolated "does the SD data land correctly" from "does the CPU's
+// own clock now genuinely violate timing," and was skipped rather than
+// spend a flash on an uninterpretable result. Numbers -> RESUME_HERE.md
+// round 20 entry. Confirms round 9's own deferred fix (a lower-cost
+// arbiter that doesn't cost a logic level when SD is idle) is a real
+// prerequisite before this flag can safely go to 0, not just a formality.
 localparam ISOLATE_SD_FROM_ROM_BUS = 1;
 
 reg sdc_owns_bus = 1'b0;
