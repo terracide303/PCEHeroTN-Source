@@ -253,6 +253,18 @@ module tb_sdc_reload_bonk;
     initial $readmemh("sim/game.hex", golden_flash);
     initial $readmemh("sim/vendor/testdata/bonk.hex", golden_sd);
 
+    // Progress heartbeat for the SD-transfer phase itself, real wall-clock
+    // visibility for a long run.
+    reg [15:0] dbg_sector_idx_prev = 16'hFFFF;
+    always @(posedge clk_sys) begin
+        if (sdc_sector_idx !== dbg_sector_idx_prev) begin
+            dbg_sector_idx_prev <= sdc_sector_idx;
+            if (sdc_sector_idx[5:0] == 6'd0)
+                $display("  heartbeat (sd-transfer) sector=%0d/%0d t=%0t",
+                          sdc_sector_idx, sdc_sectors_total, $time);
+        end
+    end
+
     integer errors = 0;
 
     task read_and_check;
@@ -276,6 +288,11 @@ module tb_sdc_reload_bonk;
                         $display("  MISMATCH (%0s) addr %05h got %02h want %02h",
                                   label, addr, got, want);
                 end
+                // Progress heartbeat, real wall-clock visibility for a long
+                // run -- correlate against the log file's own mtime rather
+                // than waiting blind for the final RESULT line.
+                if (addr[13:0] == 14'd0 && addr != 0)
+                    $display("  heartbeat (%0s) addr=%0d/%0d t=%0t", label, addr, n, $time);
             end
             rom_rd <= 1'b0;
             $display("RESULT %0s mismatches=%0d (of %0d bytes)", label, bad, n);
