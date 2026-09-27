@@ -791,24 +791,34 @@ wire        ctrl_mem_ready;
 // #32: the PC Engine joypad protocol (rtl/joypad.v, diffed against two
 // working originals -- see its own header). o_joy_out is `pce`'s own
 // JOY_OUT[1:0] below; only bit 0 (SEL) is consumed, same as both references.
-// pad_run is s2_pressed (see the S2 port comment above for why S1 is
-// permanently out of this). D-pad/I/II now come from the real companion pad
+// pad_run also includes s2_pressed (see the S2 port comment above for why
+// S1 is permanently out of this). D-pad/I/II now come from the real companion pad
 // (FPGA-Companion, vendored unmodified in source/fpga_companion/ from
 // MSXnano-MiSTle/CoreSwitch's own already-working copy -- not written from
 // scratch). Its `joystick0[7:0]` byte's low 6 bits are a settled, multiply-
 // confirmed convention (MSXHeroTN's own real, working top.v: bit0=Right,
 // 1=Left, 2=Down, 3=Up, 4=Fire1, 5=Fire2) -- ported directly, not guessed.
-// pad_select stays tied off: the companion's SEPARATE "8 extra digital
-// gamepad buttons" byte (`joystick0_console`) is exactly where Select/Start
-// would live on a real console pad, but its bit order is UNDOCUMENTED
-// everywhere checked -- this project's own vendored copies (never wired to
-// a real button anywhere in the Hero/MiSTle family) and the actual upstream
-// MiSTle-Dev/FPGA-Companion SPI.md doc itself, which names the byte but
-// doesn't specify its bit layout. Following tonight's own rule (real
-// examples over invented ones): not guessing it. The honest next rung is an
-// empirical one -- capture `joystick0_console` live (jcapture2, no TV
-// needed) while a real pad's Select/Start is held, once the companion link
-// is confirmed up.
+// pad_select/pad_run, 2026-09-27: joystick0_console's bit layout is no
+// longer undocumented -- read the actual upstream firmware source (rung 1,
+// not a capture guess), MiSTle-Dev/FPGA-Companion src/hid.c,
+// parse_with_sdl_mapping(): btn_extra bit0=leftshoulder(L), bit1=
+// rightshoulder(R), bit2=back(Select), bit3=start(Run) -- the SDL
+// GameControllerDB convention this whole firmware is built on. Wired
+// directly: pad_select <= joystick0_console[2], pad_run <= s2_pressed |
+// joystick0_console[3] (s2 kept as an OR, not replaced -- it's the one
+// already-proven-working Run source this ticket has real hardware evidence
+// for, per the design-call rule of not dropping a working path while adding
+// an unproven one).
+//
+// D-pad still open: hid.c's own fallback (`joystick_parse`, used when the
+// connected pad's VID/PID has no entry in usb_controller_maps.h) supports
+// hat-switch, per-axis, AND raw-button dpad sources, so the fact that
+// Dennis's real controller drives Fire but not the D-pad is NOT explained
+// by anything readable in this repo -- it depends on which of those three
+// paths that specific controller's HID report actually lands in, upstream
+// of any FPGA-side RTL. Next real rung: jcapture2 on joystick0[3:0] (not
+// [5:4], to isolate exactly this) while Dennis holds each D-pad direction,
+// not a blind RTL change.
 wire [3:0] joypad_joy_in;
 // #32, 2026-09-23: Dennis's real DB9 stick, not the ported reference,
 // is the ground truth here -- "right stick is going down and down is going
@@ -865,8 +875,8 @@ joypad joypad_inst (
     .pad_right   (joystick0[0] | ~db9[1]),
     .pad_i       (joystick0[4] | ~db9[0]),
     .pad_ii      (joystick0[5] | ~db9[5]),
-    .pad_select  (1'b0),
-    .pad_run     (s2_pressed),
+    .pad_select  (joystick0_console[2]),
+    .pad_run     (s2_pressed | joystick0_console[3]),
     .joy_in      (joypad_joy_in)
 );
 
@@ -1063,8 +1073,9 @@ fpga_companion fpga_companion_inst (
                                                 // reverted, see joypad_inst's
                                                 // own comment below
     .joystick0         (joystick0),
-    .joystick0_console (joystick0_console),    // #32: captured, not decoded --
-                                                // see the joypad_inst comment
+    .joystick0_console (joystick0_console),    // #32: bits 2/3 now decoded
+                                                // (Select/Run) -- see the
+                                                // joypad_inst comment
     .joystick1         (joystick1),            // #32: not consumed yet --
                                                 // single-pad only this round
     .ws2812_color      (),                     // this build's WS2812 stays a
