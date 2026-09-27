@@ -810,15 +810,38 @@ wire        ctrl_mem_ready;
 // for, per the design-call rule of not dropping a working path while adding
 // an unproven one).
 //
-// D-pad still open: hid.c's own fallback (`joystick_parse`, used when the
-// connected pad's VID/PID has no entry in usb_controller_maps.h) supports
-// hat-switch, per-axis, AND raw-button dpad sources, so the fact that
-// Dennis's real controller drives Fire but not the D-pad is NOT explained
-// by anything readable in this repo -- it depends on which of those three
-// paths that specific controller's HID report actually lands in, upstream
-// of any FPGA-side RTL. Next real rung: jcapture2 on joystick0[3:0] (not
-// [5:4], to isolate exactly this) while Dennis holds each D-pad direction,
-// not a blind RTL change.
+// D-pad RESOLVED, 2026-09-27 -- real upstream bug, not ours: Dennis found
+// a community report
+// where the same symptom is reported -- gamepad detected,
+// action buttons work, directions dead -- and names a real fix in hid.c
+// (an axis-parse overwrite bug) plus a second fix making the SDL
+// database's own dpad mappings actually get used. The tagged v1.4.27/
+// v1.4.29 releases either predate the fix or (per Dennis's own build-vs-
+// release call) weren't confirmed to carry it cleanly; a fresh build from
+// upstream `main` on the Mac is what actually fixed it on real hardware.
+//
+// Real-hardware correction, same session, THIS controller only: Left and
+// Down came back swapped (Dennis: press Left, character moves down, and
+// the reverse) even with the fixed firmware -- likely this specific pad's
+// own SDL GameControllerDB map entry, not a general joystick0 convention
+// break (MSXHeroTN's own bit0=Right/1=Left/2=Down/3=Up reference is still
+// what OTHER, correctly-mapped pads should report). Swapped which
+// joystick0 bit feeds pad_left/pad_down below to match what THIS pad
+// actually sends -- same standing rule this file already applies to the
+// DB9 stick's own Right/Down swap a few lines up ("when a written source
+// and Dennis disagree, the written source is the suspect"), not a change
+// to the documented convention itself. If a second, differently-mapped
+// controller is ever tested and comes out correct here, that would mean
+// THIS swap is the one that's pad-specific and should move to wherever a
+// per-pad quirk table would live, not stay a blanket default.
+//
+// Run/Select STILL open even on the fixed firmware -- joystick0_console[3]/
+// [2] (Start/Select) have not been confirmed set by this controller at all,
+// a separate map gap from the dpad one the upstream report documents. Next
+// real rung: jcapture2 on joystick0_console[7:0] while Dennis holds
+// Start/Select, now that the companion link and dpad path are both proven
+// alive -- not a blind RTL change, and not the same bug as the dpad fix
+// above.
 wire [3:0] joypad_joy_in;
 // #32, 2026-09-23: Dennis's real DB9 stick, not the ported reference,
 // is the ground truth here -- "right stick is going down and down is going
@@ -870,8 +893,8 @@ wire [3:0] joypad_joy_in;
 joypad joypad_inst (
     .joy_out_sel (o_joy_out[0]),
     .pad_up      (joystick0[3] | ~db9[2]),
-    .pad_down    (joystick0[2] | ~db9[3]),
-    .pad_left    (joystick0[1] | ~db9[4]),
+    .pad_down    (joystick0[1] | ~db9[3]),
+    .pad_left    (joystick0[2] | ~db9[4]),
     .pad_right   (joystick0[0] | ~db9[1]),
     .pad_i       (joystick0[4] | ~db9[0]),
     .pad_ii      (joystick0[5] | ~db9[5]),
