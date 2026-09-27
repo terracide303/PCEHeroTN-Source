@@ -820,28 +820,29 @@ wire        ctrl_mem_ready;
 // release call) weren't confirmed to carry it cleanly; a fresh build from
 // upstream `main` on the Mac is what actually fixed it on real hardware.
 //
-// Real-hardware correction, same session, THIS controller only: Left and
-// Down came back swapped (Dennis: press Left, character moves down, and
-// the reverse) even with the fixed firmware -- likely this specific pad's
-// own SDL GameControllerDB map entry, not a general joystick0 convention
-// break (MSXHeroTN's own bit0=Right/1=Left/2=Down/3=Up reference is still
-// what OTHER, correctly-mapped pads should report). Swapped which
-// joystick0 bit feeds pad_left/pad_down below to match what THIS pad
-// actually sends -- same standing rule this file already applies to the
-// DB9 stick's own Right/Down swap a few lines up ("when a written source
-// and Dennis disagree, the written source is the suspect"), not a change
-// to the documented convention itself. If a second, differently-mapped
-// controller is ever tested and comes out correct here, that would mean
-// THIS swap is the one that's pad-specific and should move to wherever a
-// per-pad quirk table would live, not stay a blanket default.
+// Real-hardware correction, THIS controller only, settled by direct
+// jcapture2 capture (tools/jcapture/round32_pad.tcl) after two RTL guesses
+// chased from Dennis's own verbal descriptions produced mutually-
+// inconsistent reports across two sessions -- watching the actual bits
+// while he held each direction in a fixed order removed the ambiguity.
+// Real finding: this pad's D-pad nibble is rotated by ONE bit position,
+// not a simple two-way swap -- Up->bit2, Down->bit1, Left->bit0, and
+// Right->bit3 by elimination (not directly caught in the capture window,
+// inferred as the one remaining bit; re-confirm if Right ever misbehaves).
+// Likely this specific pad's own SDL GameControllerDB map entry (an
+// indexing/off-by-one, the same class of bug an upstream report
+// describes), not a general joystick0 convention break -- MSXHeroTN's own
+// bit0=Right/1=Left/2=Down/3=Up reference is still what OTHER, correctly-
+// mapped pads should report. If a second, differently-mapped controller
+// ever comes out correct against the ORIGINAL convention, that confirms
+// this rotation is pad-specific and belongs in a per-pad quirk table, not
+// as a blanket default.
 //
-// Run/Select STILL open even on the fixed firmware -- joystick0_console[3]/
-// [2] (Start/Select) have not been confirmed set by this controller at all,
-// a separate map gap from the dpad one the upstream report documents. Next
-// real rung: jcapture2 on joystick0_console[7:0] while Dennis holds
-// Start/Select, now that the companion link and dpad path are both proven
-// alive -- not a blind RTL change, and not the same bug as the dpad fix
-// above.
+// Run/Select: the SAME capture caught joystick0_console[2]/[3] firing
+// cleanly on Select/Run, exactly matching this file's own existing wiring
+// below -- no RTL change needed. The earlier "doesn't work" report was
+// against the pre-fix firmware (v1.4.27); worth Dennis re-trying both in
+// actual gameplay now that a working build is flashed.
 wire [3:0] joypad_joy_in;
 // #32, 2026-09-23: Dennis's real DB9 stick, not the ported reference,
 // is the ground truth here -- "right stick is going down and down is going
@@ -892,10 +893,10 @@ wire [3:0] joypad_joy_in;
 // separate jobs, not something to improvise mid-diagnosis).
 joypad joypad_inst (
     .joy_out_sel (o_joy_out[0]),
-    .pad_up      (joystick0[3] | ~db9[2]),
+    .pad_up      (joystick0[2] | ~db9[2]),
     .pad_down    (joystick0[1] | ~db9[3]),
-    .pad_left    (joystick0[2] | ~db9[4]),
-    .pad_right   (joystick0[0] | ~db9[1]),
+    .pad_left    (joystick0[0] | ~db9[4]),
+    .pad_right   (joystick0[3] | ~db9[1]),
     .pad_i       (joystick0[4] | ~db9[0]),
     .pad_ii      (joystick0[5] | ~db9[5]),
     .pad_select  (joystick0_console[2]),
@@ -4147,6 +4148,17 @@ end
 // and any_wr_real_seen, see the comments at dbg_vdcprobe_d's own declaration
 // above. Bus width UNCHANGED (still 58 bits) -- a correction to what two
 // existing dead bits mean, not new instrumentation cost.
+// #32, 2026-09-27: temporary repurpose of this bus (tools/jcapture/
+// round32_pad.tcl) settled the D-pad question with zero interpretation
+// after two RTL guesses chased from Dennis's own verbal descriptions
+// produced mutually-inconsistent reports. Real finding: this controller's
+// D-pad nibble is rotated by one bit position (Up->bit2, Down->bit1,
+// Left->bit0, Right->bit3 by elimination) -- fixed in joypad_inst below.
+// joystick0_console[2]/[3] fired cleanly on Select/Run, exactly matching
+// this file's own existing wiring -- no RTL change needed there, the
+// earlier "doesn't work" report was against the pre-fix firmware.
+// Reverted back to the #31 flash-boot packing now that this round's real
+// question is answered, same discipline as every round before it.
 wire [57:0] jcapture_d = { dbg_fetches_sync2,           // [57:44] fetches[13:0], RAW -- read as a series across samples
                             video_vbl_toggle_seen_sync2, // [43]    REAL VBlank ever toggled
                             dbg_vdcprobe_sync2,           // [42:23] VDC/write probe, see above -- bits 18/17 now core_ran/any_wr_real_seen
