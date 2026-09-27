@@ -1225,6 +1225,41 @@ rom_sdc_loader #(
     .core_rw_local_busy    (sdc_core_rw_local_busy_w)
 );
 
+// #31 round 31: ROM_SZ was hardwired to 8'd4 (256K) for every SD-loaded
+// ROM regardless of its real size (round 30 -- Bonk's Adventure is a real
+// 384K ROM, mismapped by ~128K whenever it banks into its own upper
+// content). Dennis confirms the SD card holds real HuCards of several
+// sizes (256K/384K/512K/768K) -- round 30's bug is not Bonk-specific, it
+// hits every non-256K game the same way. Decode ROM_SZ from the SD
+// loader's own already-tracked `sdc_sectors_total` (set once per load
+// from the real file size, stable well before `sdc_load_done` fires --
+// rom_sdc_loader.v:595-598) instead of a guess. Exact 512-byte-sector
+// counts for pce_top_extram.vhd's own supported size classes: 128K=256,
+// 256K=512, 384K=768, 512K=1024, 768K=1536 sectors. Anything else (1MB+,
+// or a size this table doesn't special-case) falls to ROM_SZ=0, that
+// same file's own "1MB and others -> straight mapping" default -- correct
+// for any straightforwardly-addressed cart, not just exactly-1MB ones.
+// Latched on `sdc_load_done` (the same moment the post-load CPU soft-
+// reset above fires, so the CPU never runs even one cycle against the
+// new ROM's content under the OLD size decode) -- reset to 8'd4 at
+// power-on, matching `roms/game.pce`'s own real 256K size for the
+// flash-boot path, unchanged from before this round.
+function [7:0] rom_sz_from_sectors;
+    input [15:0] sectors;
+    case (sectors)
+        16'd256:  rom_sz_from_sectors = 8'h02; // 128K
+        16'd512:  rom_sz_from_sectors = 8'h04; // 256K
+        16'd768:  rom_sz_from_sectors = 8'h06; // 384K
+        16'd1024: rom_sz_from_sectors = 8'h08; // 512K
+        16'd1536: rom_sz_from_sectors = 8'h0C; // 768K
+        default:  rom_sz_from_sectors = 8'h00; // straight mapping
+    endcase
+endfunction
+
+reg [7:0] rom_sz_r = 8'd4;
+always @(posedge clk_sys)
+    if (sdc_load_done) rom_sz_r <= rom_sz_from_sectors(sdc_sectors_total);
+
 // #103: USE_INTERNAL_RAM follows the WRAM_SDRAM / WRAM_BRAM knobs -- either
 // external client needs pce_top's own four work-RAM blocks freed. 1 = the
 // four on-chip work-RAM blocks; 0 = freed, work RAM served externally.
@@ -1250,8 +1285,9 @@ pce_top #(.USE_INTERNAL_RAM((WRAM_SDRAM || WRAM_BRAM) ? 0 : 1)) pce (
     //
     // Mirroring still matters, just later: once the game reprograms its MPRs
     // it can address banks beyond the image, and rom_sz decides what those
-    // read back as.
-    .ROM_SZ           (8'd4),
+    // read back as. #31 round 31: was hardwired 8'd4 -- now decoded per-load
+    // from the SD loader's own real file size, see rom_sz_r above.
+    .ROM_SZ           (rom_sz_r),
     .ROM_POP          (1'd0),
     .ROM_CLKEN        (o_rom_clken),
     .BRM_A            (o_brm_a),
