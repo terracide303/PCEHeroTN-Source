@@ -52,8 +52,10 @@ IO_PORT "ws2812" IO_TYPE=LVCMOS33 DRIVE=4 PULL_MODE=DOWN;
 IO_LOC  "s1" 88;
 IO_PORT "s1" IO_TYPE=LVCMOS33 PULL_MODE=UP;
 
-// S2 user button -- pin 87, same electrical shape as S1 (active low,
-// internal pull-up). #32: the joypad's "Run" input (moved here from S1
+// S2 user button -- pin 87. MEASURED ACTIVE-HIGH (#32, 2026-09-28, jcapture:
+// released reads 0, held reads 1, despite PULL_MODE=UP -- the board's own
+// resistor wins). NOT active-low as this comment used to say; S1 is the same
+// button type and has not been re-measured. #32: the joypad's "Run" input (moved here from S1
 // after a real hang -- see rtl/pcehero_nano_top.v's own S1/S2 port
 // comments). A previous comment here reserved this pin "for a future
 // full-reload reset"; no reset has ever used it.

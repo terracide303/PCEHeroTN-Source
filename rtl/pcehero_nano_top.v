@@ -457,9 +457,14 @@ wire cold_reset = ~reset_n;
 // shape as s1 above (2^16 clk_sys ~1.4 ms), a proven pattern on this exact
 // pin family; s2_pressed is active-HIGH (1 = pressed), matching
 // rtl/joypad.v's pad_* convention.
-reg  [2:0] s2_sync = 3'b111;
+// #32, 2026-09-28: the S2 PIN is active-HIGH too, not active-low like the
+// .cst comment assumed. Measured on jcapture (round32d_cpu.tcl): released ->
+// s2_pressed=1 40/40, held -> 0 40/40. So Run read as permanently held, the
+// game never saw a new Run press from USB Start, and "S2 works" was S2's
+// RELEASE edge. Fixed here: pin level is the pressed level, idle 0.
+reg  [2:0] s2_sync = 3'b000;
 always @(posedge clk_sys) s2_sync <= {s2_sync[1:0], s2};
-reg         s2_db  = 1'b1;                // debounced level, 1 = released
+reg         s2_db  = 1'b0;                // debounced level, 1 = pressed
 reg  [15:0] s2_cnt = 16'd0;
 always @(posedge clk_sys) begin
     if (s2_sync[2] == s2_db) s2_cnt <= 16'd0;
@@ -468,7 +473,7 @@ always @(posedge clk_sys) begin
         if (&s2_cnt) s2_db <= s2_sync[2];
     end
 end
-wire s2_pressed = ~s2_db;
+wire s2_pressed = s2_db;
 
 // ---------------------------------------------------------------------------
 wire o_rom_rd;
