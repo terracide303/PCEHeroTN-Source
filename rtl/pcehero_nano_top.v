@@ -820,23 +820,46 @@ wire        ctrl_mem_ready;
 // release call) weren't confirmed to carry it cleanly; a fresh build from
 // upstream `main` on the Mac is what actually fixed it on real hardware.
 //
-// Real-hardware correction, THIS controller only, settled by direct
-// jcapture2 capture (tools/jcapture/round32_pad.tcl) after two RTL guesses
-// chased from Dennis's own verbal descriptions produced mutually-
-// inconsistent reports across two sessions -- watching the actual bits
-// while he held each direction in a fixed order removed the ambiguity.
-// Real finding: this pad's D-pad nibble is rotated by ONE bit position,
-// not a simple two-way swap -- Up->bit2, Down->bit1, Left->bit0, and
-// Right->bit3 by elimination (not directly caught in the capture window,
-// inferred as the one remaining bit; re-confirm if Right ever misbehaves).
-// Likely this specific pad's own SDL GameControllerDB map entry (an
-// indexing/off-by-one, the same class of bug an upstream report
-// describes), not a general joystick0 convention break -- MSXHeroTN's own
-// bit0=Right/1=Left/2=Down/3=Up reference is still what OTHER, correctly-
-// mapped pads should report. If a second, differently-mapped controller
-// ever comes out correct against the ORIGINAL convention, that confirms
-// this rotation is pad-specific and belongs in a per-pad quirk table, not
-// as a blanket default.
+// THE "ONE-BIT ROTATION" WAS AN ARTIFACT OF THE MEASUREMENT. Retracted
+// 2026-09-28. Two earlier wirings here -- 3bf5756's Left/Down swap and
+// 716db2a's rotation -- were both wrong, and both came from readings that
+// could not say WHICH button was down except by the clock.
+//
+// 716db2a's capture (tools/jcapture/round32_pad.tcl) correlated presses to
+// samples purely by elapsed time: 140 untriggered samples 250ms apart while
+// six buttons were pressed in an agreed order, ~3s held with ~2s gaps. It
+// never observed Right at all -- Right was assigned "by elimination". A
+// single press-interval of drift between operator and script produces
+// exactly a one-position rotation of the labels, which is what it reported.
+//
+// Settled instead by reading the pad's OWN USB HID reports on the Mac,
+// 2026-09-28, with the controller plugged into the host and no board in the
+// loop (capture kept at docs/captures/pad_usb_hid_2026-09-28.md). Axis
+// values are self-describing -- X=0x00 is left whatever the clock says --
+// so this needs no correlation between a human and a sample index, which is
+// precisely the weakness of the reading it replaces:
+//
+//   LEFT  -> X=0x00    RIGHT -> X=0xff    UP -> Y=0x00    DOWN -> Y=0xff
+//
+// Run through hid.c's own thresholds (AX_LOW 0x40 / AX_HIGH 0xC0) and its
+// DIR_* defines (RIGHT 0x01, LEFT 0x02, DOWN 0x04, UP 0x08, applied at
+// `joy |= dpad` with no remap after it), the firmware emits the ORIGINAL
+// convention for this pad: bit0=Right, bit1=Left, bit2=Down, bit3=Up --
+// the same one MSXHeroTN uses, and the same one hid.v copies through
+// unaltered (`joystick0 <= data_in`). The pad is ordinary: a clean 2-axis,
+// 10-button device whose map row (usb_controller_maps.h:634) decodes
+// correctly field by field. There is no pad-specific quirk and no per-pad
+// quirk table is needed.
+//
+// So the wiring below is the plain convention, and it is pad-INDEPENDENT:
+// while this file deviated from it, every correctly-mapped controller was
+// wrong, not just this one. That is the thing to check first if directions
+// are ever reported wrong again -- and check it by reading the device on the
+// host, which costs a minute and no build, BEFORE touching this file.
+//
+// (The upstream defect where hid.c never reads the map's *_mode fields is
+// real -- zero occurrences in the file -- but it is NOT a factor here: for
+// this row the hardcoded thresholds and the table agree exactly.)
 //
 // Run/Select: the SAME capture caught joystick0_console[2]/[3] firing
 // cleanly on Select/Run, exactly matching this file's own existing wiring
@@ -893,10 +916,10 @@ wire [3:0] joypad_joy_in;
 // separate jobs, not something to improvise mid-diagnosis).
 joypad joypad_inst (
     .joy_out_sel (o_joy_out[0]),
-    .pad_up      (joystick0[2] | ~db9[2]),
-    .pad_down    (joystick0[1] | ~db9[3]),
-    .pad_left    (joystick0[0] | ~db9[4]),
-    .pad_right   (joystick0[3] | ~db9[1]),
+    .pad_up      (joystick0[3] | ~db9[2]),
+    .pad_down    (joystick0[2] | ~db9[3]),
+    .pad_left    (joystick0[1] | ~db9[4]),
+    .pad_right   (joystick0[0] | ~db9[1]),
     .pad_i       (joystick0[4] | ~db9[0]),
     .pad_ii      (joystick0[5] | ~db9[5]),
     .pad_select  (joystick0_console[2]),
