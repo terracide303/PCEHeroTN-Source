@@ -53,7 +53,15 @@ module joypad (
 );
 
 wire [3:0] buttons_nibble = {pad_run, pad_select, pad_ii, pad_i};
-wire [3:0] dpad_nibble    = {pad_left, pad_right, pad_down, pad_up};
+// #32, 2026-09-28: D-pad order is Up=bit0, Right=bit1, Down=bit2, Left=bit3,
+// per the CD-ROM2 BIOS Manual's EX_JOYSNS byte (docs/datasheets/text: bit4
+// UP, 5 RIGHT, 6 DOWN, 7 LEFT -- the D-pad nibble read with SEL=1, shifted
+// up). Torlus's "P1_LEFT & P1_RIGHT & P1_DOWN & P1_UP" has Right and Down
+// the other way round, and this line had copied it. Symptom on BOTH input
+// devices, independently: the DB9 stick 2026-09-23 ("right is going down
+// and down is going right") and the USB pad on 4ac1df2 2026-09-28 ("Right
+// goes DOWN. Down goes right"), Up/Left correct on both.
+wire [3:0] dpad_nibble    = {pad_left, pad_down, pad_right, pad_up};
 
 assign joy_in = ~(joy_out_sel ? dpad_nibble : buttons_nibble);
 

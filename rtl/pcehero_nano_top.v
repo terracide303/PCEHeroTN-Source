@@ -875,6 +875,11 @@ wire [3:0] joypad_joy_in;
 // When a written source and Dennis disagree, the written source is the
 // suspect (docs/PLAN.md's own standing rule) -- db9[1]/db9[3] swapped below
 // to match what he's actually seeing, not the reference.
+// SUPERSEDED 2026-09-28: the swap was real but in the wrong layer --
+// rtl/joypad.v had Right/Down reversed vs the BIOS manual's EX_JOYSNS order
+// (copied from Torlus), and the USB pad showed the identical swap. Fixed
+// there; db9 restored to MSXnano-MiSTle's decode, so the DB9 stick's net
+// mapping is unchanged by this pair of edits.
 //
 // pad_i (Fire1/db9[0]) reported not working -- not yet re-diagnosed; ask
 // for a fresh read after this swap before changing it, since a rotational
@@ -917,9 +922,9 @@ wire [3:0] joypad_joy_in;
 joypad joypad_inst (
     .joy_out_sel (o_joy_out[0]),
     .pad_up      (joystick0[3] | ~db9[2]),
-    .pad_down    (joystick0[2] | ~db9[3]),
+    .pad_down    (joystick0[2] | ~db9[1]),
     .pad_left    (joystick0[1] | ~db9[4]),
-    .pad_right   (joystick0[0] | ~db9[1]),
+    .pad_right   (joystick0[0] | ~db9[3]),
     .pad_i       (joystick0[4] | ~db9[0]),
     .pad_ii      (joystick0[5] | ~db9[5]),
     .pad_select  (joystick0_console[2]),
