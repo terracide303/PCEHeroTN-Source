@@ -867,6 +867,7 @@ wire        ctrl_mem_ready;
 // against the pre-fix firmware (v1.4.27); worth Dennis re-trying both in
 // actual gameplay now that a working build is flashed.
 wire [3:0] joypad_joy_in;
+wire       pad_run_w;   // #32: named so jcapture reads the very net joypad gets
 // #32, 2026-09-23: Dennis's real DB9 stick, not the ported reference,
 // is the ground truth here -- "right stick is going down and down is going
 // right." MSXnano-MiSTle's own decode (Up=db9[2]/Down=db9[1]/Left=db9[4]/
@@ -928,7 +929,7 @@ joypad joypad_inst (
     .pad_i       (joystick0[4] | ~db9[0]),
     .pad_ii      (joystick0[5] | ~db9[5]),
     .pad_select  (joystick0_console[2]),
-    .pad_run     (s2_pressed | joystick0_console[3]),
+    .pad_run     (pad_run_w),
     .joy_in      (joypad_joy_in)
 );
 
@@ -958,6 +959,7 @@ joypad joypad_inst (
 wire [127:0] companion_keyboard;
 wire [7:0]   joystick0;
 wire [7:0]   joystick0_console;
+assign pad_run_w = s2_pressed | joystick0_console[3];
 wire [7:0]   joystick1;
 wire         companion_osd_strobe, companion_osd_start;
 wire [7:0]   companion_osd_data;
@@ -4193,6 +4195,19 @@ end
 // joystick0_console[3] ever arrive on silicon with Start held? Same field
 // order round32_pad.tcl already reads. 0 = the flash-boot bus below.
 localparam JCAP_PAD = 1;
+// #32 round 2 (same day): USB Start held reads console=0x08 40/40 at the
+// FPGA, yet the game ignores it while S2 (same pad_run OR) works. So the
+// bus now also carries what the CPU side sees: pad_run_w, s2_pressed,
+// JOY_OUT[1:0], the live JOY_IN nibble, and the JOY_IN nibble latched on the
+// last clk_sys cycle SEL was 0 (buttons phase: bit3 = Run, active low).
+reg [3:0] dbg_btn_nib = 4'hF;
+always @(posedge clk_sys) if (!o_joy_out[0]) dbg_btn_nib <= joypad_joy_in;
+wire [11:0] dbg_cpu_d = { dbg_btn_nib, joypad_joy_in, o_joy_out, s2_pressed, pad_run_w };
+reg [11:0] dbg_cpu_sync1 = 0, dbg_cpu_sync2 = 0;
+always @(posedge clk_ram) begin
+    dbg_cpu_sync1 <= dbg_cpu_d;
+    dbg_cpu_sync2 <= dbg_cpu_sync1;
+end
 reg [7:0] dbg_joy_sync1 = 0, dbg_joy_sync2 = 0;
 reg [7:0] dbg_con_sync1 = 0, dbg_con_sync2 = 0;
 always @(posedge clk_ram) begin
@@ -4203,7 +4218,8 @@ always @(posedge clk_ram) begin
 end
 
 wire [57:0] jcapture_d = JCAP_PAD ?
-                          { 41'd0,                        // [57:17] unused
+                          { 29'd0,                        // [57:29] unused
+                            dbg_cpu_sync2,                // [28:17] {btn_nib, joy_in, joy_out, s2, pad_run}
                             dbg_con_sync2,                // [16:9]  joystick0_console
                             dbg_joy_sync2,                // [8:1]   joystick0
                             pll_locked } :                // [0]
