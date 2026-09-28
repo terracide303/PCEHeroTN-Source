@@ -4187,7 +4187,27 @@ end
 // earlier "doesn't work" report was against the pre-fix firmware.
 // Reverted back to the #31 flash-boot packing now that this round's real
 // question is answered, same discipline as every round before it.
-wire [57:0] jcapture_d = { dbg_fetches_sync2,           // [57:44] fetches[13:0], RAW -- read as a series across samples
+// #32, 2026-09-28: JCAP_PAD=1 swaps the whole bus for the two pad bytes the
+// companion delivers, read by tools/jcapture/round32b_held.tcl with ONE named
+// button held for the whole window (Start / Select / nothing) -- does
+// joystick0_console[3] ever arrive on silicon with Start held? Same field
+// order round32_pad.tcl already reads. 0 = the flash-boot bus below.
+localparam JCAP_PAD = 1;
+reg [7:0] dbg_joy_sync1 = 0, dbg_joy_sync2 = 0;
+reg [7:0] dbg_con_sync1 = 0, dbg_con_sync2 = 0;
+always @(posedge clk_ram) begin
+    dbg_joy_sync1 <= joystick0;
+    dbg_joy_sync2 <= dbg_joy_sync1;
+    dbg_con_sync1 <= joystick0_console;
+    dbg_con_sync2 <= dbg_con_sync1;
+end
+
+wire [57:0] jcapture_d = JCAP_PAD ?
+                          { 41'd0,                        // [57:17] unused
+                            dbg_con_sync2,                // [16:9]  joystick0_console
+                            dbg_joy_sync2,                // [8:1]   joystick0
+                            pll_locked } :                // [0]
+                          { dbg_fetches_sync2,           // [57:44] fetches[13:0], RAW -- read as a series across samples
                             video_vbl_toggle_seen_sync2, // [43]    REAL VBlank ever toggled
                             dbg_vdcprobe_sync2,           // [42:23] VDC/write probe, see above -- bits 18/17 now core_ran/any_wr_real_seen
                             dbg_osd_diff_seen_sync2,      // [22]    OSD ever drew over the picture
