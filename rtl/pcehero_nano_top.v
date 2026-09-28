@@ -4199,7 +4199,7 @@ end
 // button held for the whole window (Start / Select / nothing) -- does
 // joystick0_console[3] ever arrive on silicon with Start held? Same field
 // order round32_pad.tcl already reads. 0 = the flash-boot bus below.
-localparam JCAP_PAD = 1;
+localparam JCAP_PAD = 0;   // #147: pad capture off -- back to the #31 flash-boot bus for the shipping build
 // #32 round 2 (same day): USB Start held reads console=0x08 40/40 at the
 // FPGA, yet the game ignores it while S2 (same pad_run OR) works. So the
 // bus now also carries what the CPU side sees: pad_run_w, s2_pressed,
