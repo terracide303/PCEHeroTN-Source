@@ -19,6 +19,10 @@
 // module's own header describes, not just a same-clock same-domain check.
 //
 // Build / run: sh sim/run_rom_sdc_loader.sh
+// #137: -DHDR runs the headered variant -- ramdisk_hdr_test.hex plants
+// 512 bytes of 0xEE (a copier header) then the same 1024-byte pattern, and
+// INSERTED says size=1536 (bit 9 set). Pass = the header never reaches
+// SDRAM, the pattern lands at 0, rom_sectors=2. sh sim/run_rom_sdc_loader.sh hdr
 `timescale 1ns/1ps
 
 module tb_rom_sdc_loader;
@@ -68,7 +72,17 @@ module tb_rom_sdc_loader;
     end
 
     wire        loading, load_done;
-    wire [15:0] sectors_total, sector_idx_out;
+    wire [15:0] sectors_total, sector_idx_out, rom_sectors;
+    wire        header_skipped;
+`ifdef HDR
+    localparam [31:0] FILE_SIZE = 32'd1536;
+    localparam        RAMDISK   = "sim/vendor/testdata/ramdisk_hdr_test.hex";
+    localparam        WANT_HDR  = 1'b1;
+`else
+    localparam [31:0] FILE_SIZE = 32'd1024;
+    localparam        RAMDISK   = "sim/vendor/testdata/ramdisk_test.hex";
+    localparam        WANT_HDR  = 1'b0;
+`endif
     wire [3:0]  sd_card_stat;
     wire [1:0]  sd_card_type;
 
@@ -111,6 +125,8 @@ module tb_rom_sdc_loader;
         .load_done      (load_done),
         .sectors_total  (sectors_total),
         .sector_idx_out (sector_idx_out),
+        .rom_sectors    (rom_sectors),
+        .header_skipped (header_skipped),
         .sd_card_stat   (sd_card_stat),
         .sd_card_type   (sd_card_type),
 
@@ -141,7 +157,7 @@ module tb_rom_sdc_loader;
     end
 
     sdModel #(
-        .ramdisk  ("sim/vendor/testdata/ramdisk_test.hex"),
+        .ramdisk  (RAMDISK),
         .log_file ("sim/rom_sdc_loader_sdmodel.log")   // sdModel.v $finish's at
                                                           // time 0 if this can't
                                                           // be opened -- must be
@@ -175,13 +191,13 @@ module tb_rom_sdc_loader;
 
         // INSERTED (size=1024, 2 full sectors) precedes DIRECT, matching
         // sdc.c's own real call order (#30's ticket note)
-        mcu_inserted_size = 32'd1024;
+        mcu_inserted_size = FILE_SIZE;
         send_mcu_pulse(1'b0);
 
         mcu_direct_start_sector = 32'd100;   // matches ramdisk_test.hex's @C800 = 100*512
         send_mcu_pulse(1'b1);
 
-        $display("  stimulus sent: INSERTED size=1024, DIRECT start_sector=100");
+        $display("  stimulus sent: INSERTED size=%0d, DIRECT start_sector=100", FILE_SIZE);
     end
 
     // watchdog -- generous: rung-1 estimate was ~60-100k clk cycles for a
@@ -205,6 +221,13 @@ module tb_rom_sdc_loader;
             $display("  FAIL: expected 1024 SDRAM writes, saw %0d", writes_seen);
         end else
             $display("  pass: 1024 SDRAM writes seen");
+
+        if (header_skipped !== WANT_HDR || rom_sectors !== 16'd2) begin
+            errors = errors + 1;
+            $display("  FAIL: header_skipped=%0d rom_sectors=%0d, want %0d / 2",
+                      header_skipped, rom_sectors, WANT_HDR);
+        end else
+            $display("  pass: header_skipped=%0d rom_sectors=%0d", header_skipped, rom_sectors);
 
         for (i = 0; i < 1024; i = i + 1) begin
             if (captured_mem[i] !== (i & 8'hff)) begin

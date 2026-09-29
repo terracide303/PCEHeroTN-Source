@@ -1211,6 +1211,7 @@ fpga_companion fpga_companion_inst (
 // this new path is never triggered (no OSD pick made).
 wire        sdc_loading, sdc_load_done;
 wire [15:0] sdc_sectors_total, sdc_sector_idx;
+wire [15:0] sdc_rom_sectors;   // #137: sectors_total minus a skipped copier header
 wire [3:0]  sdc_card_stat;
 wire [1:0]  sdc_card_type;
 
@@ -1284,6 +1285,8 @@ rom_sdc_loader #(
     .load_done      (sdc_load_done),
     .sectors_total  (sdc_sectors_total),
     .sector_idx_out (sdc_sector_idx),
+    .rom_sectors    (sdc_rom_sectors),
+    .header_skipped (),
     .sd_card_stat   (sdc_card_stat),
     .sd_card_type   (sdc_card_type),
     .sd_card_ready  (sdc_card_ready_w),
@@ -1328,7 +1331,11 @@ endfunction
 
 reg [7:0] rom_sz_r = 8'd4;
 always @(posedge clk_sys)
-    if (sdc_load_done) rom_sz_r <= rom_sz_from_sectors(sdc_sectors_total);
+    if (sdc_load_done) rom_sz_r <= rom_sz_from_sectors(sdc_rom_sectors);
+// #137: decoded from the header-less count -- a headered 512K file is 1025
+// sectors on the card and would otherwise fall to straight mapping. MiSTer
+// gets the same answer from ROM_SZ = romwr_a[23:12], where the +0x200 of a
+// header sits below bit 12.
 
 // #103: USE_INTERNAL_RAM follows the WRAM_SDRAM / WRAM_BRAM knobs -- either
 // external client needs pce_top's own four work-RAM blocks freed. 1 = the

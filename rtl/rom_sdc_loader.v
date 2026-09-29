@@ -180,6 +180,10 @@ module rom_sdc_loader #(
     output wire         load_done,      // one-cycle pulse: file fully written
     output wire [15:0]  sectors_total,
     output wire [15:0]  sector_idx_out,
+    // #137: sectors_total minus the skipped copier header (if any) -- the
+    // ROM image's own size, what ROM_SZ must be decoded from
+    output wire [15:0]  rom_sectors,
+    output wire         header_skipped,
     output wire  [3:0]  sd_card_stat,   // sd_reader.sv's own card_stat
     output wire  [1:0]  sd_card_type,   // 0=unknown,1=SDv1,2=SDv2,3=SDHCv2
 
@@ -514,6 +518,7 @@ reg [15:0] sector_idx;
 reg [22:0] sector_base_addr;   // SDRAM_BASE + sector_idx*512, held for the
                                 // write-catcher below
 reg        load_done_r;
+reg        hdr_r = 1'b0;         // #137: this load skipped a 512-byte header
 
 // req_pending latches an inserted_pulse (real size, not a de-select)
 // REGARDLESS of state -- found by simulation, not by inspection, back
@@ -596,7 +601,15 @@ always @(posedge clk) begin
                     sectors_total_r <= DIAGNOSTIC_MAX_SECTORS;
                 else
                     sectors_total_r <= (req_file_size[31:9]) + (|req_file_size[8:0]);
-                sector_idx       <= 16'd0;
+                // #137: a 512-byte copier header is detected exactly the
+                // way MiSTer's TurboGrafx16.sv does it -- file size bit 9
+                // set (it writes the whole file, then reads the ROM at
+                // +0x200 when romwr_a[9]). The header is exactly one SD
+                // sector, so here it is simply never read: start at
+                // sector 1, landing at SDRAM_BASE. Same result, and the
+                // SDRAM read path stays untouched.
+                hdr_r            <= req_file_size[9];
+                sector_idx       <= {15'd0, req_file_size[9]};
                 sector_base_addr <= SDRAM_BASE;
                 state            <= S_RW_REQ;
             end
@@ -663,6 +676,8 @@ assign loading        = (state != S_INIT) && (state != S_IDLE);
 assign load_done       = load_done_r;
 assign sectors_total   = sectors_total_r;
 assign sector_idx_out   = sector_idx;
+assign rom_sectors      = sectors_total_r - {15'd0, hdr_r};
+assign header_skipped   = hdr_r;
 assign sd_card_ready   = (engine_state != E_INIT);
 
 // #31 round 8: covers the WHOLE round trip for the current sector -- from
