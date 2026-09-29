@@ -449,7 +449,19 @@ always @(posedge clk_sys) begin
 end
 wire sdc_soft_reset = sdc_soft_reset_active;
 
-wire core_reset = ~reset_n | sdc_soft_reset;
+// #154: no built-in game. rom_loader skips the flash copy (NO_BUILTIN_ROM,
+// its SKIP_FLASH_COPY), so SDRAM holds nothing until the first OSD pick.
+// Hold the CPU in reset until that first sdc_load_done, like MiSTer holding
+// RESET through cart_download -- except MiSTer then runs whatever is in
+// SDRAM (boot.rom), and we have none, so we keep holding. Screen stays
+// black; F12 still works (the companion and SD loader are on sys_rst_n).
+localparam NO_BUILTIN_ROM = 1'b1;
+reg cart_loaded = 1'b0;
+always @(posedge clk_sys)   // same sync, init-valued shape as sdc_soft_reset_*
+    if (sdc_load_done) cart_loaded <= 1'b1;
+wire no_cart_hold = NO_BUILTIN_ROM & ~cart_loaded;
+
+wire core_reset = ~reset_n | sdc_soft_reset | no_cart_hold;
 wire cold_reset = ~reset_n;
 
 // ---------------------------------------------------------------------------
@@ -1698,7 +1710,7 @@ wire [3:0] bad_cnt;
 // pressure ("a missed EVEN byte leaves hold_lo stale and the word is written
 // anyway, with a wrong low half") -- restored below. Testing `hold` alone
 // against the well-characterised byte-mode baseline ($CC), one variable.
-rom_loader #(.WORD_WRITE(0)) loader (
+rom_loader #(.WORD_WRITE(0), .SKIP_FLASH_COPY(NO_BUILTIN_ROM)) loader (
     .clk        (clk_sys),
     .rstn       (rst_cnt[17]),
     .mem_ready  (mem_ready),

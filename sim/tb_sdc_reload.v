@@ -34,6 +34,15 @@
 
 module tb_sdc_reload;
     localparam SIZE = 8192;
+    // #154: SKIP=1 (sh sim/run_sdc_reload.sh noflash) = no built-in game.
+    // rom_loader never touches the flash, the CPU is held (no_cart_hold,
+    // mirrored from rtl/pcehero_nano_top.v) until the first load_done, and
+    // the only readback is the SD content.
+`ifdef NOFLASH
+    localparam SKIP = 1;
+`else
+    localparam SKIP = 0;
+`endif
 
     reg clk_sys = 0, clk_ram = 0, mcu_clk = 0, rstn = 0;
     always #11.574 clk_sys = ~clk_sys;   // 43.2 MHz, matches the real build
@@ -69,7 +78,7 @@ module tb_sdc_reload;
     reg  [21:0] rom_a  = 0;
     reg         rom_rd = 0;
 
-    rom_loader #(.ROM_BYTES(SIZE[23:0]), .WORD_WRITE(0)) loader (
+    rom_loader #(.ROM_BYTES(SIZE[23:0]), .WORD_WRITE(0), .SKIP_FLASH_COPY(SKIP)) loader (
         .clk(clk_sys), .rstn(rstn), .mem_ready(mem_ready),
         .mspi_sclk(mspi_sclk), .mspi_cs(mspi_cs),
         .mspi_mosi(mspi_mosi), .mspi_miso(mspi_miso),
@@ -209,6 +218,16 @@ module tb_sdc_reload;
         end
     end
     wire sdc_soft_reset = sdc_soft_reset_active;
+
+    // #154 mirror of rtl/pcehero_nano_top.v's no_cart_hold
+    reg cart_loaded = 1'b0;
+    always @(posedge clk_sys) if (sdc_load_done) cart_loaded <= 1'b1;
+    wire no_cart_hold = SKIP & ~cart_loaded;
+    wire cpu_held = loading | sdc_soft_reset | no_cart_hold;
+
+    // the flash must never be selected when SKIP=1
+    reg flash_touched = 1'b0;
+    always @(negedge mspi_cs) flash_touched = 1'b1;
     assign cache_invalidate = sdc_load_done;
 
     // ---- shared adapter + engine + real SDRAM model (SDRAM_BANK2
@@ -320,9 +339,20 @@ module tb_sdc_reload;
         end
         $display("PASS  flash-boot copy finished after %0d cycles", i);
 
+        if (SKIP) begin
+            // 2'. no game yet: the CPU must stay held, flash never read
+            repeat (100_000) @(posedge clk_sys);
+            if (!cpu_held) begin
+                $display("FAIL  CPU released with no cart loaded"); errors = errors + 1;
+            end else $display("PASS  CPU held in reset with no cart (100000 cycles after loading dropped)");
+            if (flash_touched) begin
+                $display("FAIL  flash chip-select asserted with SKIP_FLASH_COPY=1"); errors = errors + 1;
+            end else $display("PASS  flash never selected");
+        end else begin
         // 2. pre-reload readback -- must match the FLASH image, proving the
         // arbiter is fully transparent when SD has never been active
         read_and_check(1'b0, "pre-reload (flash)");
+        end
 
         // 3. OSD pick, mimicked exactly as sdc.v's own real output shape
         // (same order tb_rom_sdc_loader.v uses: INSERTED precedes DIRECT)
@@ -347,7 +377,18 @@ module tb_sdc_reload;
         // so it simply does not touch rom_a/rom_rd until sdc_soft_reset
         // deasserts, the same discipline the real hardware enforces via
         // core_reset.
+        // #154: two edges first -- load_done's rising edge is seen here
+        // before sdc_soft_reset_active/cart_loaded have registered it, so
+        // without this the loop fell straight through and never waited
+        // out the window at all.
+        repeat (2) @(posedge clk_sys);
+        if (!sdc_soft_reset) begin
+            $display("FAIL  sdc_soft_reset did not assert after load_done"); errors = errors + 1;
+        end
         while (sdc_soft_reset) @(posedge clk_sys);
+        if (cpu_held) begin
+            $display("FAIL  CPU still held after load_done + soft reset"); errors = errors + 1;
+        end else $display("PASS  CPU released after first load_done");
         $display("PASS  sdc_soft_reset window elapsed (%0d clk_sys cycles)", 18'h3ffff + 1);
 
         // 6. post-reload readback -- must now match the SD content, NOT the
@@ -358,6 +399,9 @@ module tb_sdc_reload;
         $display("  total errors : %0d", errors);
         $display("  %s", (errors == 0) ? "PASS -- flash boots, SD reload overwrites SDRAM, cache correctly invalidated, no stale bytes served" : "FAIL");
         $display("----------------------------------------------------------");
+        if (SKIP && flash_touched) begin
+            $display("FAIL  flash selected during run"); errors = errors + 1;
+        end
         if (errors != 0) $fatal(1, "tb_sdc_reload failed");
         $finish;
     end

@@ -49,7 +49,13 @@ module rom_loader #(
     // in the nano build (BUILD_NOTES "build 27's word-write fix") and was
     // dropped by 3ac5307 when this file was reverted to its lean form -- #75,
     // the deterministic `$0138 = $CC` byte, is the regression from that.
-    parameter        WORD_WRITE = 0
+    parameter        WORD_WRITE = 0,
+
+    // #154: 1 = never read the flash. Go straight to S_RUN once SDRAM is
+    // ready, so the only ROM the core ever sees is one the SD loader wrote.
+    // The top holds the CPU in reset until that first SD load_done. 0 keeps
+    // the flash copy (every existing bench and pcehero_rom_top.v).
+    parameter        SKIP_FLASH_COPY = 0
 ) (
     input  wire        clk,
     input  wire        rstn,
@@ -339,8 +345,13 @@ always @(posedge clk or negedge rstn) begin
             //
             // Gated on mem_ready so the copy cannot begin until SDRAM will
             // actually accept it.
-            if (mem_ready) fl_start <= 1'b1;
-            if (fl_busy) begin
+            if (SKIP_FLASH_COPY) begin
+                if (mem_ready) begin
+                    loading <= 1'b0;
+                    state   <= S_RUN;
+                end
+            end else if (mem_ready) fl_start <= 1'b1;
+            if (!SKIP_FLASH_COPY && fl_busy) begin
                 fl_start <= 1'b0;
                 state    <= S_COPY;
             end
