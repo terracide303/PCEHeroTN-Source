@@ -32,6 +32,7 @@ module fpga_companion (
     output [7:0] joystick0,
     output [7:0] joystick0_console,
     output [7:0] joystick1,
+    output [7:0] joystick1_console,   // #153
     output [23:0] ws2812_color,
 
     // OSD channel (SPI target 2) forwarded to the video path, where
@@ -243,7 +244,8 @@ hid hid_inst (
         .keyboard(keyboard),
         .joystick0(joystick0),
         .joystick0_console(joystick0_console),
-        .joystick1(joystick1)
+        .joystick1(joystick1),
+        .joystick1_console(joystick1_console)   // #153
          );
 
 // #31 round 10: round 9's own real follow-up task, done -- see the full

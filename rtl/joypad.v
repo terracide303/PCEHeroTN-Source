@@ -14,56 +14,74 @@
 //   build_nano.tcl -- JOY_OUT <= CPU_IO_DO(1 downto 0);
 //   K <= not CD_EN & "011" & JOY_IN)
 //
-// Both agree on the same shape, so this is a port of proven behaviour, not
-// new protocol design:
-//
 //   JOY_OUT[0] is SEL: 0 selects the four face/system buttons (Run, Select,
 //   II, I), 1 selects the D-pad (Left, Right, Down, Up).
-//   JOY_OUT[1] is CLR, for multitap sequencing -- unused here, same as both
-//   references, since this is a single non-multitap pad.
 //   The upper nibble the CPU actually reads is a fixed device-presence tag
 //   (no CD-ROM unit, TurboGrafx-16), not pad data -- rtl/pce_top_extram.vhd
 //   already drives that ("not CD_EN & "011""), so this module owns only the
 //   low nibble it's given the JOY_IN port for.
 //
+// #153 -- multitap (TurboTap), so a second pad reaches the game. Ported
+// from MiSTer TurboGrafx16_MiSTer/TurboGrafx16.sv (master, fetched
+// 2026-09-29), input_block ~l.915-980 and joy_data ~l.852-866:
+//
+//   if (joy_out[1]) begin joy_port <= 0; joy_latch <= 0; end
+//   else if (joy_out[0] && ~last_gp[0] && status[2]) joy_port <= joy_port + 1;
+//   joy_latch <= joy_data[{high_buttons, joy_out[0], 2'b00} +:4];
+//   joy_data = port 0..4 ? ~{..., buttons, dpad} : 16'h0FFF;
+//
+// i.e. CLR (JOY_OUT[1]) high resets the tap to port 0 and reads 0000;
+// each SEL rising edge with CLR low steps to the next port. Port 0 = P1,
+// port 1 = P2, ports 2..7 read all-released (MiSTer's default 16'h0FFF --
+// an empty tap socket, pulled up). The CLR->0000 read is also what a lone
+// real pad returns (its '157 is disabled by CLR), so it applies with or
+// without the tap. Left out of the port: 6-button high_buttons, turbo
+// joyrept, mouse/XE-1AP/pachinko/SNAC -- none has an input device here.
+// MULTITAP=0 keeps the port pinned at 0 (MiSTer with status[2]=0).
+//
 // Real PCE pad lines are open-collector, pulled up: a pressed button reads
-// as 0. Torlus's own P1_SELECT <= KEY(3) (the DE0-Nano's own active-low
-// button, fed straight into CPU_IO_DI with no inversion in between) confirms
-// the CPU expects that polarity directly, not inverted again somewhere else.
-// This module's pad_* inputs are active-HIGH ("pressed"=1) instead, so
-// whatever drives them (USB HID pad, onboard button, ...) stays ordinary
-// active-high logic -- the one inversion to the real wire protocol happens
-// here, once.
+// as 0. This module's pad inputs are active-HIGH ("pressed"=1), so the one
+// inversion to the real wire protocol happens here, once.
+//
+// pN = {run, select, ii, i, left, down, right, up}: the high nibble is what
+// SEL=0 returns, the low nibble what SEL=1 returns.
+// #32, 2026-09-28: D-pad order is Up=bit0, Right=bit1, Down=bit2, Left=bit3,
+// per the CD-ROM2 BIOS Manual's EX_JOYSNS byte (docs/datasheets/text: bit4
+// UP, 5 RIGHT, 6 DOWN, 7 LEFT). Torlus's "P1_LEFT & P1_RIGHT & P1_DOWN &
+// P1_UP" has Right and Down the other way round, and this file had copied
+// it (symptom on both the DB9 stick and the USB pad: "Right goes DOWN").
 //
 `default_nettype none
 
-module joypad (
-    input  wire       joy_out_sel,  // JOY_OUT[0] from pce_top_extram
+module joypad #(
+    parameter MULTITAP = 1
+) (
+    input  wire        clk,          // clk_sys, the domain JOY_OUT comes from
+    input  wire        joy_out_sel,  // JOY_OUT[0] from pce_top_extram
+    input  wire        joy_out_clr,  // JOY_OUT[1] from pce_top_extram
 
-    input  wire        pad_up,
-    input  wire        pad_down,
-    input  wire        pad_left,
-    input  wire        pad_right,
-    input  wire        pad_i,
-    input  wire        pad_ii,
-    input  wire        pad_select,
-    input  wire        pad_run,
+    input  wire [7:0]  p1,           // {run, select, ii, i, left, down, right, up}
+    input  wire [7:0]  p2,
 
-    output wire [3:0]  joy_in        // to pce_top_extram's JOY_IN
+    output reg  [3:0]  joy_in = 4'hF // to pce_top_extram's JOY_IN
 );
 
-wire [3:0] buttons_nibble = {pad_run, pad_select, pad_ii, pad_i};
-// #32, 2026-09-28: D-pad order is Up=bit0, Right=bit1, Down=bit2, Left=bit3,
-// per the CD-ROM2 BIOS Manual's EX_JOYSNS byte (docs/datasheets/text: bit4
-// UP, 5 RIGHT, 6 DOWN, 7 LEFT -- the D-pad nibble read with SEL=1, shifted
-// up). Torlus's "P1_LEFT & P1_RIGHT & P1_DOWN & P1_UP" has Right and Down
-// the other way round, and this line had copied it. Symptom on BOTH input
-// devices, independently: the DB9 stick 2026-09-23 ("right is going down
-// and down is going right") and the USB pad on 4ac1df2 2026-09-28 ("Right
-// goes DOWN. Down goes right"), Up/Left correct on both.
-wire [3:0] dpad_nibble    = {pad_left, pad_down, pad_right, pad_up};
+reg [2:0] joy_port = 3'd0;
+reg       last_sel = 1'b0;
 
-assign joy_in = ~(joy_out_sel ? dpad_nibble : buttons_nibble);
+wire [7:0] port_data = (joy_port == 3'd0) ? ~p1 :
+                       (joy_port == 3'd1) ? ~p2 : 8'hFF;
+
+always @(posedge clk) begin
+    last_sel <= joy_out_sel;
+    joy_in   <= joy_out_sel ? port_data[3:0] : port_data[7:4];
+
+    if (joy_out_clr) begin
+        joy_port <= 3'd0;
+        joy_in   <= 4'h0;
+    end else if (MULTITAP && joy_out_sel && !last_sel)
+        joy_port <= joy_port + 3'd1;
+end
 
 endmodule
 

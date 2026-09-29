@@ -795,7 +795,7 @@ wire        ctrl_mem_ready;
 
 // #32: the PC Engine joypad protocol (rtl/joypad.v, diffed against two
 // working originals -- see its own header). o_joy_out is `pce`'s own
-// JOY_OUT[1:0] below; only bit 0 (SEL) is consumed, same as both references.
+// JOY_OUT[1:0] below; both bits consumed since #153 (SEL + CLR, MiSTer multitap).
 // pad_run also includes s2_pressed (see the S2 port comment above for why
 // S1 is permanently out of this). D-pad/I/II now come from the real companion pad
 // (FPGA-Companion, vendored unmodified in source/fpga_companion/ from
@@ -925,16 +925,25 @@ wire       pad_run_w;   // #32: named so jcapture reads the very net joypad gets
 // this exact build should be treated as real risk, not routine, until
 // margin is recovered or the #121 risk itself is addressed (both bigger,
 // separate jobs, not something to improvise mid-diagnosis).
-joypad joypad_inst (
+//
+// #153, 2026-09-29: multitap (TurboTap) ported from MiSTer TurboGrafx16.sv
+// into rtl/joypad.v -- now clocked, consumes CLR (o_joy_out[1]) too. P1 =
+// the same inputs as before; P2 = the companion's second USB pad
+// (joystick1, same bit layout as joystick0) plus its Select/Run
+// (joystick1_console, newly decoded in hid.v the same way as device 0's).
+// p = {run, select, ii, i, left, down, right, up}.
+joypad #(.MULTITAP(1)) joypad_inst (
+    .clk         (clk_sys),
     .joy_out_sel (o_joy_out[0]),
-    .pad_up      (joystick0[3] | ~db9[2]),
-    .pad_down    (joystick0[2] | ~db9[1]),
-    .pad_left    (joystick0[1] | ~db9[4]),
-    .pad_right   (joystick0[0] | ~db9[3]),
-    .pad_i       (joystick0[4] | ~db9[0]),
-    .pad_ii      (joystick0[5] | ~db9[5]),
-    .pad_select  (joystick0_console[2]),
-    .pad_run     (pad_run_w),
+    .joy_out_clr (o_joy_out[1]),
+    .p1          ({pad_run_w,             joystick0_console[2],
+                   joystick0[5] | ~db9[5], joystick0[4] | ~db9[0],
+                   joystick0[1] | ~db9[4], joystick0[2] | ~db9[1],
+                   joystick0[0] | ~db9[3], joystick0[3] | ~db9[2]}),
+    .p2          ({joystick1_console[3],  joystick1_console[2],
+                   joystick1[5],          joystick1[4],
+                   joystick1[1],          joystick1[2],
+                   joystick1[0],          joystick1[3]}),
     .joy_in      (joypad_joy_in)
 );
 
@@ -966,6 +975,7 @@ wire [7:0]   joystick0;
 wire [7:0]   joystick0_console;
 assign pad_run_w = s2_pressed | joystick0_console[3];
 wire [7:0]   joystick1;
+wire [7:0]   joystick1_console;   // #153: P2 Select/Run
 wire         companion_osd_strobe, companion_osd_start;
 wire [7:0]   companion_osd_data;
 wire [1:0]   companion_system_reset;
@@ -1135,8 +1145,8 @@ fpga_companion fpga_companion_inst (
     .joystick0_console (joystick0_console),    // #32: bits 2/3 now decoded
                                                 // (Select/Run) -- see the
                                                 // joypad_inst comment
-    .joystick1         (joystick1),            // #32: not consumed yet --
-                                                // single-pad only this round
+    .joystick1         (joystick1),            // #153: P2 via joypad's multitap
+    .joystick1_console (joystick1_console),    // #153: P2 Select/Run
     .ws2812_color      (),                     // this build's WS2812 stays a
                                                 // defined low, see `ws2812` below
 

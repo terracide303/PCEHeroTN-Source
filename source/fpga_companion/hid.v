@@ -23,7 +23,8 @@ module hid (
   output reg [127:0] keyboard,
   output reg [7:0] joystick0,
   output reg [7:0] joystick0_console,
-  output reg [7:0] joystick1
+  output reg [7:0] joystick1,
+  output reg [7:0] joystick1_console   // #153: P2 Select/Run, same byte as device 0's
 );
 
 reg [1:0] mouse_btns;
@@ -109,6 +110,7 @@ always @(posedge clk) begin
                 end
                 if(state == 4'd4) begin
                     if(device == 8'd0) joystick0_console <= data_in;
+                    if(device == 8'd1) joystick1_console <= data_in;   // #153
                 end 
             end
 
