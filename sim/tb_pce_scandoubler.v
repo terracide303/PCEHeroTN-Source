@@ -56,7 +56,14 @@ module tb_pce_scandoubler;
     localparam integer ND2   = HACTW/4;           // 48
 
     reg clk_sys   = 0; always #10 clk_sys   = ~clk_sys;
-    reg clk_pixel = 0; always #15 clk_pixel = ~clk_pixel;
+    // #133 round 3: the two clocks come from different PLL outputs and need not
+    // start together. PIX_LATE_LINES holds clk_pixel still for that many source
+    // lines at power-up, so the reader misses the writer's first line starts
+    // (round 2 lost track of the writer's lane exactly this way on hardware).
+    parameter integer PIX_LATE_LINES = 0;
+    reg pix_run = (PIX_LATE_LINES == 0);
+    initial if (PIX_LATE_LINES != 0) #(PIX_LATE_LINES*LINE*20 + 7) pix_run = 1;
+    reg clk_pixel = 0; always #15 if (pix_run) clk_pixel = ~clk_pixel;
 
     // ---- synthetic PC Engine (clk_sys) ---------------------------
     integer h_cnt = 0, v_cnt = 0, nl = NL_A;

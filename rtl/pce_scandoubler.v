@@ -207,11 +207,21 @@ end
 wire line_start_p  = wsel_s ^ wsel_sd;    // a new source line began (synced)
 wire frame_start_p = fs_s   ^ fs_sd;      // a new source frame began (synced)
 
-// The writer's lane, as the reader sees it: a local copy that steps on the
-// synced line start, in lock-step with wr_lane (both start at 0, and a line is
-// thousands of clocks long, so no step is ever missed). No multi-bit CDC.
-reg  [1:0] rd_wlane = 2'd0;
-always @(posedge clk_pixel) if (line_start_p) rd_wlane <= rd_wlane + 2'd1;
+// The writer's lane, as the reader sees it: wr_lane itself, Gray-coded on
+// clk_sys (one bit changes per line) and 2-FF synced -- it changes in step with
+// wr_sel, so it is settled by the time line_start_p fires.
+//
+// NOT a local counter stepped by line_start_p (round 2, 73bea5b): that only
+// agrees with wr_lane if both clocks start on the same line. They come from
+// different PLL outputs; if clk_pixel starts 2 or 3 lines late the count is off
+// for good, the kernel reads the lane being written and lines two apart, and
+// Dennis saw exactly that ("far apart like a shadow and uneven from left and
+// right"). Reproduced in sim with PIX_LATE_LINES = 2/3: 480/480 taps wrong.
+reg  [1:0] wr_lane_g = 2'd0;
+always @(posedge clk_sys) wr_lane_g <= wr_lane ^ (wr_lane >> 1);
+reg  [1:0] wlg_m = 2'd0, wlg_s = 2'd0;
+always @(posedge clk_pixel) begin wlg_m <= wr_lane_g; wlg_s <= wlg_m; end
+wire [1:0] rd_wlane = {wlg_s[1], wlg_s[1] ^ wlg_s[0]};
 
 // Which lane is displayed. Plain doubling shows the newest finished line
 // (wlane-1), exactly as the old ping-pong did. CRT-Lite needs the line BELOW as
