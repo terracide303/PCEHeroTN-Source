@@ -1450,6 +1450,19 @@ always @(posedge clk_sys)
 always @(posedge clk_sys) overscan_vis_sync <= {overscan_vis_sync[0], companion_system_wide_screen};
 wire overscan_visible = overscan_vis_sync[1];
 
+// #161: Border colour, MiSTer's "P1OF,Border Color,Original,Black"
+// (TurboGrafx16.sv 827d45f l.112/375: BORDER_EN = ~status[15]). The OSD
+// list writes sysctrl's existing "C" value (sys_ctrl.v system_second_scc,
+// reset 0, unused by this core until now): 0 = Original, 1 = Black.
+// BORDER_EN=1 lets huc6260 draw the VDC border in the game's colour;
+// BORDER_EN=0 (RC1's hardwired value) forces it black (source/mist/
+// huc6260.vhd l.329, same as MiSTer's). Quasi-static level from
+// clk_pixel, 2-FF synced like overscan_vis_sync. companion_system_second_scc
+// is declared above (l.~1071), no forward use.
+(* async_reg = "true" *) reg [1:0] border_black_sync = 2'b00;
+always @(posedge clk_sys) border_black_sync <= {border_black_sync[0], companion_system_second_scc};
+wire border_en = ~border_black_sync[1];
+
 // #103: USE_INTERNAL_RAM follows the WRAM_SDRAM / WRAM_BRAM knobs -- either
 // external client needs pce_top's own four work-RAM blocks freed. 1 = the
 // four on-chip work-RAM blocks; 0 = freed, work RAM served externally.
@@ -1540,7 +1553,7 @@ pce_top #(.USE_INTERNAL_RAM((WRAM_SDRAM || WRAM_BRAM) ? 0 : 1)) pce (
     .SPR_EN           (1'b1),
     .GRID_EN          (2'd0),
     .CPU_PAUSE_EN     (1'd0),
-    .BORDER_EN        (1'd0),
+    .BORDER_EN        (border_en),          // #161
     .ReducedVBL       (overscan_visible),   // #160
     .VIDEO_DCC        (o_video_dcc),
     .VIDEO_R          (o_video_r),
