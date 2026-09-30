@@ -1369,7 +1369,7 @@ pce_top #(.USE_INTERNAL_RAM((WRAM_SDRAM || WRAM_BRAM) ? 0 : 1)) pce (
     .ROM_RD           (o_rom_rd),
     .ROM_RDY          (rom_rdy),   // low stalls the CPU while a byte is fetched
     .ROM_A            (o_rom_a),
-    .ROM_DO           (rom_do),
+    .ROM_DO           (rom_do_pce),   // #150: rom_flip applied, see rom_do's declaration
     // 0x04 selects 256 KB, and the core uses it to MIRROR the HuCard across
     // the CPU's 2 MB space -- see pce_top_extram.vhd's `rom_sz` decode. An
     // earlier comment here claimed this port was unused; that was wrong, the
@@ -1644,6 +1644,28 @@ wire        ram_busy;
 wire [7:0]  rom_do;
 wire        rom_hit;
 wire        loading, rom_ok, sdram_ok;
+
+// #150: bit-reversed US HuCard dumps (e.g. Cadash (U)) boot as-is. MiSTer's
+// TurboGrafx16.sv:776 reverses every byte on load behind a MANUAL OSD switch
+// ("ROM Data Swap", status[3]); here the same reversal is switched on
+// automatically. Detect: the reset vector's high byte (ROM offset 0x1FFF,
+// header already stripped by rom_sdc_loader) is < $E0 as stored but >= $E0
+// bit-reversed -- a real card boots from bank 0 at $E000-$FFFF, so a sane
+// vector's high byte is always >= $E0. 0x1FFF arrives after bank 0 is
+// already in SDRAM, so the reversal is applied on the CPU's ROM read path
+// (pce_top's ROM_DO), not the write path. Re-decided on every SD load; 0 at
+// power-up.
+function [7:0] bitrev8;
+    input [7:0] b;
+    bitrev8 = {b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7]};
+endfunction
+
+reg rom_flip = 1'b0;
+always @(posedge clk_sys)
+    if (sdc_want_write && sdc_write_addr == 23'h001FFF)
+        rom_flip <= (sdc_write_din < 8'hE0) && (bitrev8(sdc_write_din) >= 8'hE0);
+
+wire [7:0] rom_do_pce = rom_flip ? bitrev8(rom_do) : rom_do;
 // #103: rom_rdy_ldr, the ldr_ram_* / wc_ram_* nets, the p2-port mux, rom_rdy
 // and localparam WRAM_SDRAM are all declared up near the pce_top instance
 // (that instance's generic + EXT_RAM_DI need them, and Gowin forbids a
