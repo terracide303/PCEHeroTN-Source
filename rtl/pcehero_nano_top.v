@@ -476,10 +476,6 @@ wire sdc_soft_reset = sdc_soft_reset_active;
 // SDRAM (boot.rom), and we have none, so we keep holding. Screen stays
 // black; F12 still works (the companion and SD loader are on sys_rst_n).
 localparam NO_BUILTIN_ROM = 1'b1;
-reg cart_loaded = 1'b0;
-always @(posedge clk_sys)   // same sync, init-valued shape as sdc_soft_reset_*
-    if (sdc_load_done) cart_loaded <= 1'b1;
-wire no_cart_hold = NO_BUILTIN_ROM & ~cart_loaded;
 
 // #158: OSD Reset. The menu's Reset button runs the XML action R=1, 10 ms,
 // R=0 (pcehero_menu.xml; confirmed in the decompressed pcehero_menu.hex).
@@ -495,6 +491,23 @@ wire [1:0] companion_system_reset;   // driven by fpga_companion_inst
 (* async_reg = "true" *) reg [1:0] osd_reset_sync = 2'b00;
 always @(posedge clk_sys) osd_reset_sync <= {osd_reset_sync[0], companion_system_reset[0]};
 wire osd_reset = osd_reset_sync[1];
+
+// #174: OSD 'No game' then Reset unloads the game. 'No game' arrives as an
+// INSERTED with size 0 (rom_sdc_loader's ejected pulse); it only arms
+// cart_ejected, the running game is left alone. The next OSD Reset then
+// clears cart_loaded: the CPU is held and the idle bars come back. A new
+// load disarms it, so Reset without 'No game' still restarts the game.
+// The ROM bytes stay in SDRAM; nothing reads them while cart_loaded is 0.
+wire sdc_ejected;                    // driven by rom_sdc_loader_inst
+reg cart_ejected = 1'b0;
+always @(posedge clk_sys)
+    if (sdc_load_done)    cart_ejected <= 1'b0;
+    else if (sdc_ejected) cart_ejected <= 1'b1;
+reg cart_loaded = 1'b0;
+always @(posedge clk_sys)   // same sync, init-valued shape as sdc_soft_reset_*
+    if (sdc_load_done)                  cart_loaded <= 1'b1;
+    else if (osd_reset & cart_ejected)  cart_loaded <= 1'b0;
+wire no_cart_hold = NO_BUILTIN_ROM & ~cart_loaded;
 
 wire core_reset = ~reset_n | sdc_soft_reset | no_cart_hold | osd_reset;
 wire cold_reset = ~reset_n;
@@ -1369,6 +1382,7 @@ rom_sdc_loader #(
 
     .loading        (sdc_loading),
     .load_done      (sdc_load_done),
+    .ejected        (sdc_ejected),
     .sectors_total  (sdc_sectors_total),
     .sector_idx_out (sdc_sector_idx),
     .rom_sectors    (sdc_rom_sectors),
@@ -2252,7 +2266,7 @@ pce_scandoubler #(
 // SD load, the picture is 8 vertical colour bars instead of black. Replaces
 // sd_rgb BEFORE the OSD, so the F12 menu still draws on top. no_cart_hold is
 // clk_sys (cart_loaded, set on sdc_load_done) -> 2-FF sync into clk_pixel;
-// it is a quasi-static level (changes once per power-up). idle_hx counts
+// it is a quasi-static level (changes on a load or a #174 unload). idle_hx counts
 // active pixels on the line (sd_de, 720 wide -- pce_scandoubler H_ACT_W),
 // 90 per bar. 75% bars: white, yellow, cyan, green, magenta, red, blue, black.
 // No block RAM.

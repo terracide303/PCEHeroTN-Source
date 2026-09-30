@@ -178,6 +178,7 @@ module rom_sdc_loader #(
     // later (#30's own CLOSES text) without adding a second probe module
     output wire         loading,        // a file is being read right now
     output wire         load_done,      // one-cycle pulse: file fully written
+    output wire         ejected,        // #174: one-cycle pulse: INSERTED with size 0 (OSD 'No game')
     output wire [15:0]  sectors_total,
     output wire [15:0]  sector_idx_out,
     // #137: sectors_total minus the skipped copier header (if any) -- the
@@ -269,6 +270,10 @@ wire mcu_read_req_pulse = mcu_read_req_sync[2] ^ mcu_read_req_sync[1];
 // latched once, on inserted_pulse -- held until the next one
 reg [31:0] file_size = 32'd0;
 always @(posedge clk) if (inserted_pulse) file_size <= mcu_inserted_size;
+
+// #174: the de-select req_pending ignores below -- the companion's
+// 'No game' (size 0). Exposed so the top can unload the cart on OSD Reset.
+assign ejected = inserted_pulse && (mcu_inserted_size == 32'd0);
 
 // ---------------------------------------------------------------------
 // wondertang/sd_reader.sv -- vendored, real, working reference

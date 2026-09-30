@@ -111,7 +111,7 @@ module tb_sdc_reload;
     wire [7:0]  sdc_write_din;
     wire        sdc_write_ack;
 
-    wire        sdc_loading, sdc_load_done;
+    wire        sdc_loading, sdc_load_done, sdc_ejected;
     wire [15:0] sdc_sectors_total, sdc_sector_idx;
     wire [3:0]  sdc_card_stat;
     wire [1:0]  sdc_card_type;
@@ -136,7 +136,7 @@ module tb_sdc_reload;
         .mcu_read_ready_toggle(), .mcu_buf_addr(9'd0), .mcu_buf_dout(),
         .sdc_want_write(sdc_want_write), .sdc_write_addr(sdc_write_addr),
         .sdc_write_din(sdc_write_din), .sdc_write_ack(sdc_write_ack),
-        .loading(sdc_loading), .load_done(sdc_load_done),
+        .loading(sdc_loading), .load_done(sdc_load_done), .ejected(sdc_ejected),
         .sectors_total(sdc_sectors_total), .sector_idx_out(sdc_sector_idx),
         .sd_card_stat(sdc_card_stat), .sd_card_type(sdc_card_type),
         .sd_card_ready(sdc_card_ready),
@@ -219,11 +219,40 @@ module tb_sdc_reload;
     end
     wire sdc_soft_reset = sdc_soft_reset_active;
 
-    // #154 mirror of rtl/pcehero_nano_top.v's no_cart_hold
+    // #154/#174 mirror of rtl/pcehero_nano_top.v's cart_ejected/cart_loaded.
+    // osd_reset is driven straight on clk_sys here; its 2-FF sync from the
+    // companion is tb_osd_reset.v's job.
+    reg osd_reset = 1'b0;
+    reg cart_ejected = 1'b0;
+    always @(posedge clk_sys)
+        if (sdc_load_done)    cart_ejected <= 1'b0;
+        else if (sdc_ejected) cart_ejected <= 1'b1;
     reg cart_loaded = 1'b0;
-    always @(posedge clk_sys) if (sdc_load_done) cart_loaded <= 1'b1;
+    always @(posedge clk_sys)
+        if (sdc_load_done)                  cart_loaded <= 1'b1;
+        else if (osd_reset & cart_ejected)  cart_loaded <= 1'b0;
     wire no_cart_hold = SKIP & ~cart_loaded;
-    wire cpu_held = loading | sdc_soft_reset | no_cart_hold;
+    wire cpu_held = loading | sdc_soft_reset | no_cart_hold | osd_reset;
+
+    // #174: the OSD Reset action is a 10 ms level; 1000 clk_sys is enough
+    // for the logic (it acts on the level, not its length)
+    task pulse_osd_reset;
+        begin
+            @(posedge clk_sys); osd_reset = 1'b1;
+            repeat (1000) @(posedge clk_sys);
+            osd_reset = 1'b0;
+            repeat (4) @(posedge clk_sys);
+        end
+    endtask
+    task send_inserted(input [31:0] size);
+        begin
+            @(posedge mcu_clk);
+            mcu_inserted_size   = size;
+            mcu_inserted_strobe = 1'b1;
+            @(posedge mcu_clk);
+            mcu_inserted_strobe = 1'b0;
+        end
+    endtask
 
     // the flash must never be selected when SKIP=1
     reg flash_touched = 1'b0;
@@ -395,6 +424,57 @@ module tb_sdc_reload;
         // stale flash-cached bytes -- the real point of this whole bench
         read_and_check(1'b1, "post-reload (sd)");
 
+        if (SKIP) begin
+            // 7. #174 (a): OSD Reset with the game still inserted restarts it
+            pulse_osd_reset;
+            if (cpu_held || !cart_loaded) begin
+                $display("FAIL  Reset without 'No game' left the CPU held"); errors = errors + 1;
+            end else $display("PASS  Reset without 'No game': CPU released, cart_loaded=1");
+
+            // 8. #174 (b): 'No game' = INSERTED size 0. Game keeps running,
+            // no load starts.
+            send_inserted(32'd0);
+            repeat (20_000) @(posedge clk_sys);
+            if (!cart_ejected) begin
+                $display("FAIL  size-0 INSERTED did not arm cart_ejected"); errors = errors + 1;
+            end
+            if (cpu_held || sdc_loading) begin
+                $display("FAIL  'No game' alone stopped the game or started a load"); errors = errors + 1;
+            end else $display("PASS  'No game' alone: game still running, no load started");
+
+            // 9. #174 (c): then Reset unloads -> held, idle bars (no_cart_hold)
+            pulse_osd_reset;
+            repeat (100_000) @(posedge clk_sys);
+            if (!no_cart_hold || !cpu_held) begin
+                $display("FAIL  'No game' + Reset did not unload"); errors = errors + 1;
+            end else $display("PASS  'No game' + Reset: cart_loaded=0, CPU held 100000 cycles after Reset");
+
+            // 10. #174 (d): a new pick loads and runs again. Real firmware
+            // (sdc.c:737, @workshop 2026-09-30) sends size 0 before size N
+            // on every pick -- the bench does the same.
+            send_inserted(32'd0);
+            repeat (200) @(posedge mcu_clk);
+            send_inserted(SIZE);
+            @(posedge mcu_clk);   // DIRECT after INSERTED, as in step 3 --
+            mcu_direct_start_sector = 32'd0;   // this bench has no MCU to
+            mcu_direct_strobe       = 1'b1;    // answer CORE_RW
+            @(posedge mcu_clk);
+            mcu_direct_strobe = 1'b0;
+            @(posedge sdc_load_done);
+            repeat (2) @(posedge clk_sys);
+            while (sdc_soft_reset) @(posedge clk_sys);
+            if (cpu_held || cart_ejected) begin
+                $display("FAIL  reload after unload did not release the CPU"); errors = errors + 1;
+            end else $display("PASS  reload after unload: CPU released, cart_ejected cleared");
+            read_and_check(1'b1, "after unload + reload (sd)");
+
+            // 11. #174 (e): and Reset now restarts that game, not unload it
+            pulse_osd_reset;
+            if (cpu_held) begin
+                $display("FAIL  Reset after reload unloaded the game"); errors = errors + 1;
+            end else $display("PASS  Reset after reload restarts the game");
+        end
+
         $display("----------------------------------------------------------");
         $display("  total errors : %0d", errors);
         $display("  %s", (errors == 0) ? "PASS -- flash boots, SD reload overwrites SDRAM, cache correctly invalidated, no stale bytes served" : "FAIL");
@@ -408,7 +488,7 @@ module tb_sdc_reload;
 
     // watchdog
     initial begin
-        #400_000_000;   // 400 ms of sim time -- generous for a 16-sector
+        #800_000_000;   // 800 ms (#174: two loads in noflash) of sim time -- generous for a 16-sector
                          // (8192-byte) SD transfer plus the ~3ms soft-reset
                          // window plus two full SIZE-byte readback passes
         $display("FAIL: watchdog timeout");
