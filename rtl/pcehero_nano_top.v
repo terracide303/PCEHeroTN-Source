@@ -734,6 +734,12 @@ wire        ram_wword  = wram_active_eff ? 1'b0 : ldr_ram_wword;   // wram byte-
 wire [15:0] ram_din16  = ldr_ram_din16;
 // ROM_RDY -> HuC6280 WAIT_N: low while EITHER master has an access outstanding.
 wire        rom_rdy    = rom_rdy_ldr & wram_rdy_eff;
+// #150: declared HERE, ahead of the pce_top instance that consumes it. The
+// first #165 build declared it after that instance: Gowin made an implicit
+// 1-bit net at the port ("Undeclared symbol 'rom_do_pce'", EX3638,
+// "Net 'rom_do_pce[7]' does not have a driver") and no game booted.
+// Driven next to rom_do's own declaration below.
+wire [7:0]  rom_do_pce;
 
 // #112 (SDRAM_BANK2=1 only, dead wiring at 0): each client's own dedicated,
 // unmuxed path to pce_sdram_bank2.v via its own adapter -- no shared port,
@@ -1665,7 +1671,7 @@ always @(posedge clk_sys)
     if (sdc_want_write && sdc_write_addr == 23'h001FFF)
         rom_flip <= (sdc_write_din < 8'hE0) && (bitrev8(sdc_write_din) >= 8'hE0);
 
-wire [7:0] rom_do_pce = rom_flip ? bitrev8(rom_do) : rom_do;
+assign rom_do_pce = rom_flip ? bitrev8(rom_do) : rom_do;
 // #103: rom_rdy_ldr, the ldr_ram_* / wc_ram_* nets, the p2-port mux, rom_rdy
 // and localparam WRAM_SDRAM are all declared up near the pce_top instance
 // (that instance's generic + EXT_RAM_DI need them, and Gowin forbids a
