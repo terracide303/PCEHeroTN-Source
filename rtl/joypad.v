@@ -35,13 +35,30 @@
 // port 1 = P2, ports 2..7 read all-released (MiSTer's default 16'h0FFF --
 // an empty tap socket, pulled up). The CLR->0000 read is also what a lone
 // real pad returns (its '157 is disabled by CLR), so it applies with or
-// without the tap. Left out of the port: 6-button high_buttons, turbo
-// joyrept, mouse/XE-1AP/pachinko/SNAC -- none has an input device here.
+// without the tap. Left out of the port: 6-button high_buttons,
+// mouse/XE-1AP/pachinko/SNAC -- none has an input device here.
 // MULTITAP=0 keeps the port pinned at 0 (MiSTer with status[2]=0).
 //
 // Real PCE pad lines are open-collector, pulled up: a pressed button reads
 // as 0. This module's pad inputs are active-HIGH ("pressed"=1), so the one
 // inversion to the real wire protocol happens here, once.
+//
+// #159 -- turbo ("2 Turbo" in MiSTer's Controller option, status[30:29]
+// == 2'b01). Ported from the same TurboGrafx16.sv input_block (~l.933-947)
+// and joy_data (~l.858):
+//
+//   if(~last_gp[1] & joy_out[1]) begin          // CLR rising = one scan
+//     scan_counter <= scan_counter + 1'd1;
+//     joyrept_0[0] <= (joy_0[8] & scan_counter[2]) | (joy_0[10] & scan_counter[1]) | joy_0[4];
+//     joyrept_0[1] <= (joy_0[9] & scan_counter[2]) | (joy_0[11] & scan_counter[1]) | joy_0[5];
+//   ...  joy_data = ~{..., turbo ? joyrept_0[1:0] : joy_0[5:4]};
+//
+// i.e. III / IV are turbo-I / turbo-II toggling every 4 pad scans, V / VI
+// the same every 2 scans; plain I / II still press through. The rate is
+// counted in the game's own pad scans (one per CLR edge), not in time --
+// a game polling once a frame gets 7.5 Hz (III/IV) and 15 Hz (V/VI) at
+// 60 Hz. In turbo mode I/II are sampled at the CLR edge, as MiSTer does.
+// Turbo off leaves the P1/P2 bytes exactly as before #159.
 //
 // pN = {run, select, ii, i, left, down, right, up}: the high nibble is what
 // SEL=0 returns, the low nibble what SEL=1 returns.
@@ -62,18 +79,37 @@ module joypad #(
 
     input  wire [7:0]  p1,           // {run, select, ii, i, left, down, right, up}
     input  wire [7:0]  p2,
+    input  wire [3:0]  p1_turbo,     // #159: {VI, V, IV, III}, active-high
+    input  wire [3:0]  p2_turbo,
+    input  wire        turbo_en,     // #159: OSD Controller = 2 Turbo
 
     output reg  [3:0]  joy_in = 4'hF // to pce_top_extram's JOY_IN
 );
 
 reg [2:0] joy_port = 3'd0;
 reg       last_sel = 1'b0;
+reg       last_clr = 1'b0;
+reg [3:0] scan_counter = 4'd0;
+reg [1:0] rept1 = 2'b00, rept2 = 2'b00;   // #159: {ii, i} with turbo applied
 
-wire [7:0] port_data = (joy_port == 3'd0) ? ~p1 :
-                       (joy_port == 3'd1) ? ~p2 : 8'hFF;
+wire [7:0] p1_eff = turbo_en ? {p1[7:6], rept1, p1[3:0]} : p1;
+wire [7:0] p2_eff = turbo_en ? {p2[7:6], rept2, p2[3:0]} : p2;
+
+wire [7:0] port_data = (joy_port == 3'd0) ? ~p1_eff :
+                       (joy_port == 3'd1) ? ~p2_eff : 8'hFF;
 
 always @(posedge clk) begin
     last_sel <= joy_out_sel;
+    last_clr <= joy_out_clr;
+
+    if (joy_out_clr && !last_clr) begin
+        scan_counter <= scan_counter + 4'd1;
+        rept1[0] <= (p1_turbo[0] & scan_counter[2]) | (p1_turbo[2] & scan_counter[1]) | p1[4];
+        rept1[1] <= (p1_turbo[1] & scan_counter[2]) | (p1_turbo[3] & scan_counter[1]) | p1[5];
+        rept2[0] <= (p2_turbo[0] & scan_counter[2]) | (p2_turbo[2] & scan_counter[1]) | p2[4];
+        rept2[1] <= (p2_turbo[1] & scan_counter[2]) | (p2_turbo[3] & scan_counter[1]) | p2[5];
+    end
+
     joy_in   <= joy_out_sel ? port_data[3:0] : port_data[7:4];
 
     if (joy_out_clr) begin

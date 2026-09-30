@@ -965,10 +965,30 @@ wire       pad_run_w;   // #32: named so jcapture reads the very net joypad gets
 // (joystick1, same bit layout as joystick0) plus its Select/Run
 // (joystick1_console, newly decoded in hid.v the same way as device 0's).
 // p = {run, select, ii, i, left, down, right, up}.
+//
+// #159: turbo, MiSTer's Controller = "2 Turbo" (see rtl/joypad.v). Turbo
+// buttons {VI, V, IV, III} = {R shoulder, L shoulder, pad button 4, pad
+// button 3}: joystick[7:6] are buttons 3/4 (MSXnano-MiSTle top.v already
+// uses them as its turbo buttons on this same companion firmware), and
+// joystick_console[1:0] are R/L (hid.c btn_extra). The OSD list writes the
+// companion's existing "F" value (sys_ctrl.v system_autofire, reset 1):
+// 1 = 2 Buttons, 2 = 2 Turbo, so the reset value and the menu default agree.
+// Quasi-static level from clk_pixel, 2-FF synced like osd_reset. Declared
+// here, ahead of the joypad port that uses it (no forward use in Gowin).
+wire [1:0] companion_system_autofire;   // driven by fpga_companion_inst
+(* async_reg = "true" *) reg [1:0] pad_turbo_sync = 2'b00;
+always @(posedge clk_sys) pad_turbo_sync <= {pad_turbo_sync[0], companion_system_autofire == 2'd2};
+wire pad_turbo_en = pad_turbo_sync[1];
+
 joypad #(.MULTITAP(1)) joypad_inst (
     .clk         (clk_sys),
     .joy_out_sel (o_joy_out[0]),
     .joy_out_clr (o_joy_out[1]),
+    .p1_turbo    ({joystick0_console[1], joystick0_console[0],
+                   joystick0[7],         joystick0[6]}),
+    .p2_turbo    ({joystick1_console[1], joystick1_console[0],
+                   joystick1[7],         joystick1[6]}),
+    .turbo_en    (pad_turbo_en),
     .p1          ({pad_run_w,             joystick0_console[2],
                    joystick0[5] | ~db9[5], joystick0[4] | ~db9[0],
                    joystick0[1] | ~db9[4], joystick0[2] | ~db9[1],
@@ -1019,7 +1039,7 @@ wire [2:0]   companion_system_volume;
 wire         companion_system_pal;
 wire [1:0]   companion_system_keyboard;
 wire         companion_system_db9_port;
-wire [1:0]   companion_system_autofire;
+// companion_system_autofire: declared above joypad_inst (#159, no forward use)
 wire         companion_system_save;
 
 // #30: SDC target (3), core-initiated INSERTED/DIRECT -- clk_pixel domain,

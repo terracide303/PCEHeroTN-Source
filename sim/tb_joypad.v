@@ -12,6 +12,11 @@
 // SEL=0 (port 0 buttons); SEL=1 again -- a rising edge -- steps to port 1;
 // and so on for 5 ports.
 //
+// #159 turbo (MiSTer Controller = 2 Turbo): with turbo off, III-VI do
+// nothing and every #153 scan is unchanged; with it on, plain I/II still
+// read pressed on every scan while held, III/IV (V/VI) make I/II alternate
+// with a period of 8 (4) scans, P2's turbo reaches port 1 only.
+//
 // Build / run: sh sim/run_joypad.sh
 `timescale 1ns/1ps
 
@@ -23,18 +28,22 @@ module tb_joypad;
     // {run, select, ii, i, left, down, right, up}, active-high
     reg [7:0] p1 = 0, p2 = 0;
     reg sel = 0, clr = 0;
+    reg [3:0] t1 = 0, t2 = 0;   // {VI, V, IV, III}
+    reg turbo = 0;
 
     wire [3:0] joy_in, joy_in_1pad;
 
     joypad #(.MULTITAP(1)) dut (
         .clk (clk), .joy_out_sel (sel), .joy_out_clr (clr),
-        .p1 (p1), .p2 (p2), .joy_in (joy_in)
+        .p1 (p1), .p2 (p2), .p1_turbo (t1), .p2_turbo (t2),
+        .turbo_en (turbo), .joy_in (joy_in)
     );
 
     // MULTITAP=0 -- the port must stay pinned at P1 whatever SEL does
     joypad #(.MULTITAP(0)) dut_1pad (
         .clk (clk), .joy_out_sel (sel), .joy_out_clr (clr),
-        .p1 (p1), .p2 (p2), .joy_in (joy_in_1pad)
+        .p1 (p1), .p2 (p2), .p1_turbo (t1), .p2_turbo (t2),
+        .turbo_en (turbo), .joy_in (joy_in_1pad)
     );
 
     localparam UP = 8'h01, RIGHT = 8'h02, DOWN = 8'h04, LEFT = 8'h08,
@@ -88,6 +97,52 @@ module tb_joypad;
         end
     endtask
 
+    // #159: one BIOS-order scan, keeping only the button nibbles of
+    // ports 0 and 1 (active-low, as the CPU reads them)
+    reg [3:0] b0, b1;
+    task scan_buttons;
+        begin
+            wr(1, 1); wr(1, 0); wr(0, 0); b0 = joy_in;
+            wr(1, 0); wr(0, 0); b1 = joy_in;
+            wr(1, 0); wr(0, 0); wr(1, 0); wr(0, 0); wr(1, 0); wr(0, 0);
+        end
+    endtask
+
+    // #159: 16 scans; bit k of pat0/pat1 = "port 0/1 button `bit` pressed"
+    reg [15:0] pat0, pat1;
+    task run16;
+        input integer bit_;
+        integer k;
+        begin
+            for (k = 0; k < 16; k = k + 1) begin
+                scan_buttons;
+                pat0[k] = ~b0[bit_];
+                pat1[k] = ~b1[bit_];
+            end
+        end
+    endtask
+
+    task expect_pat;
+        input [255:0] name;
+        input [15:0] got;
+        input integer half;   // 0 = must be steady pressed, -1 = steady released
+        integer k, bad;
+        begin
+            bad = 0;
+            for (k = 0; k < 16; k = k + 1) begin
+                if (half == 0  && !got[k]) bad = 1;
+                if (half == -1 &&  got[k]) bad = 1;
+                if (half > 0 && k + half < 16 && got[k] == got[k + half]) bad = 1;
+            end
+            if (half > 0 && (got == 16'h0000 || got == 16'hFFFF)) bad = 1;
+            if (bad) begin
+                errors = errors + 1;
+                $display("  FAIL %0s: pattern %016b", name, got);
+            end else
+                $display("  pass %0s: pattern %016b", name, got);
+        end
+    endtask
+
     initial begin
         repeat (3) @(negedge clk);
 
@@ -127,6 +182,41 @@ module tb_joypad;
         check("port 1 dpad", joy_in, 8'hBB);
         wr(1, 1); wr(1, 0);
         check("after CLR, port 0 dpad", joy_in, 8'hBD);
+
+        // ---- #159 turbo ----
+        p1 = 0; p2 = 0; t1 = 0; t2 = 0;
+        $display(" #159 turbo off: III/IV/V/VI do nothing");
+        turbo = 0; t1 = 4'b1111; t2 = 4'b1111;
+        run16(0); expect_pat("off, P1 III+V -> I", pat0, -1);
+                  expect_pat("off, P2 III+V -> I", pat1, -1);
+        run16(1); expect_pat("off, P1 IV+VI -> II", pat0, -1);
+        t1 = 0; t2 = 0;
+        p1 = RIGHT | I; p2 = DOWN | SELECT;
+        scan("off, P1 Right+I, P2 Down+Select", 8'hED, 8'hBB, 8'hFF, 8'hFF, 8'hFF);
+        p1 = 0; p2 = 0;
+
+        $display(" #159 turbo on");
+        turbo = 1;
+        scan("on, idle", 8'hFF, 8'hFF, 8'hFF, 8'hFF, 8'hFF);
+        p1 = I;   run16(0); expect_pat("on, P1 I held: every scan", pat0, 0);
+                            expect_pat("on, P1 I: P2 untouched",            pat1, -1);
+        p1 = II;  run16(1); expect_pat("on, P1 II held: every scan", pat0, 0);
+        p1 = 0;
+        t1 = 4'b0001; run16(0); expect_pat("on, P1 III -> I every 4 scans", pat0, 4);
+                                expect_pat("on, P1 III: P2 untouched",      pat1, -1);
+        t1 = 4'b0010; run16(1); expect_pat("on, P1 IV -> II every 4 scans", pat0, 4);
+        t1 = 4'b0100; run16(0); expect_pat("on, P1 V -> I every 2 scans",   pat0, 2);
+        t1 = 4'b1000; run16(1); expect_pat("on, P1 VI -> II every 2 scans", pat0, 2);
+        t1 = 4'b0001; p1 = I;
+                      run16(0); expect_pat("on, P1 III + plain I: I held",  pat0, 0);
+        t1 = 0; p1 = 0;
+        t2 = 4'b0001; run16(0); expect_pat("on, P2 III -> I every 4 scans", pat1, 4);
+                                expect_pat("on, P2 III: P1 untouched",      pat0, -1);
+        t2 = 4'b1000; run16(1); expect_pat("on, P2 VI -> II every 2 scans", pat1, 2);
+        t2 = 0;
+        p1 = RIGHT | I; p2 = DOWN | SELECT;
+        scan("on, P1 Right+I, P2 Down+Select", 8'hED, 8'hBB, 8'hFF, 8'hFF, 8'hFF);
+        p1 = 0; p2 = 0; turbo = 0;
 
         $display("============================================================");
         $display(" tb_joypad   RESULT: %s (%0d error%0s)",
