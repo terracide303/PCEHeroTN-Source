@@ -13,10 +13,16 @@
 // hardware: the companion's own file system reads raw SD sectors through
 // the FPGA this way, not through sdc_inst's own INSERTED/DIRECT path at
 // all. mcu_sdc_din now carries that module's own data_out instead of a
-// hardcoded 0. Everything else in this file is unmodified.
+// hardcoded 0.
+//
+// #177 added a `buttons` input, passed straight to sysctrl's own `buttons`
+// (upstream tied it to 2'b00 here). NanoMig drives the same sysctrl port
+// with the Tang Nano 20K's S1/S2 (tang_nano20k_top.sv:513). Everything
+// else in this file is unmodified.
 module fpga_companion (
     input        clk,
     input        reset,
+    input  [1:0] buttons,   // #177: {OSD button, MCU reset button} to sysctrl
 
     // interface to external FPGA companion
     inout [4:0]	m0s,
@@ -386,7 +392,7 @@ sysctrl sysctrl (
         .int_in( { 4'b0000, (DISABLE_SDC_IRQ ? 1'b0 : sdc_irq_flag), 1'b0, hid_int, 1'b0 }),
         .int_ack( int_ack ),
 
-        .buttons( {1'b0, 1'b0} ),
+        .buttons( buttons ),
         .leds(system_leds),
         .color(ws2812_color),
 

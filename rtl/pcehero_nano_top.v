@@ -119,6 +119,15 @@ module pcehero_nano_top (
     // debounce that's actually proven resistant to that window** -- the
     // plain majority-filter idea #75 floated (never implemented) is the
     // starting point if this pin is needed again.
+    //
+    // #177, 2026-09-30: THE "ACTIVE LOW" ABOVE IS THE SUSPECT, not the pin.
+    // S2 was measured ACTIVE-HIGH on this board (#32, .cst), and NanoMig
+    // (source/nanomig/nanomig-hdmi/tang_nano20k_top.sv:25/:513, a working
+    // core on this board) feeds raw S1 to the companion as active-high. If
+    // S1 is active-high, a released S1 reads LOW all the time -- which is
+    // exactly #75's "reads low during the ROM copy" and #32's "Run
+    // permanently pressed", with no noise needed. S1 now opens the OSD
+    // (sysctrl buttons[1]) with pressed = pin HIGH; see the #177 block.
     input  wire       s1,
 
     // S2 user button (Tang Nano 20K pin 87), active low. #32: the joypad's
@@ -390,6 +399,17 @@ wire s1_core_rst = ~s1_db;                // pressed (low) => hold the core in r
                                            // -- NO LONGER GATES reset_n, see below
 wire s1_pressed  = ~s1_db;                // #32: same debounced level, reused as
                                            // the joypad's "Run" input -- see below
+
+// #177: S1 = the companion's OSD button (sysctrl buttons[1]; FPGA-Companion
+// sysctrl.c:288-295 -> menu.c menu_button_state: with a pad/keyboard present
+// a press toggles the OSD like F12, without one it drives the menu alone:
+// <200 ms next, >200 ms select, >3 s back). ACTIVE-HIGH (see the s1 port
+// comment): pressed = s1_db = 1. buttons[0] is the companion's own
+// hold-2-s MCU reset (sysctrl.c:277-285) and stays 0. s1_db powers up at 1
+// for ~1.4 ms until the debounce settles to the released 0; sysctrl sees
+// that as one change, the MCU reads 0 when it is up, and a 0 read opens
+// nothing (menu_button_state acts on state&1 only).
+wire osd_button = s1_db;
 
 // **#75 FIX 2026-09-05: `s1_core_rst` dropped from `reset_n`.** Round 15
 // proved it directly, not just by correlation: `g15_pin_low_during_copy`
@@ -1184,6 +1204,8 @@ wire [31:0] companion_sdc_core_rw_reply_psector;
 fpga_companion fpga_companion_inst (
     .clk   (clk_pixel),
     .reset (~pll_locked),
+
+    .buttons  ({osd_button, 1'b0}),   // #177: S1 = OSD button, see above
 
     .m0s      (m0s),
     .spi_sclk (spi_sclk),
