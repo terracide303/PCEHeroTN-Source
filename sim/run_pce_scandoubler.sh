@@ -14,4 +14,4 @@ export PATH="/c/iverilog/bin:$PATH"
 
 iverilog -g2012 -Wall -o sim/pce_scandoubler.vvp \
     sim/tb_pce_scandoubler.v rtl/pce_scandoubler.v
-vvp sim/pce_scandoubler.vvp | grep -E 'PASS|FAIL|====|----|src |out |DE-|oy_max|V-double|dcc=|content lines|MISMATCH' || true
+vvp sim/pce_scandoubler.vvp | grep -E 'PASS|FAIL|====|----|src |out |DE-|oy_max|V-double|dcc=|content lines|MISMATCH|visible|hidden' || true

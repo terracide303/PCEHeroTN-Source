@@ -1437,6 +1437,19 @@ always @(posedge clk_sys)
 // gets the same answer from ROM_SZ = romwr_a[23:12], where the +0x200 of a
 // header sits below bit 12.
 
+// #160: Overscan, MiSTer's "P1OH,Overscan,Hidden,Visible" (TurboGrafx16.sv
+// 827d45f l.111/281/374: ReducedVBL = ~overscan = status[17]). The OSD list
+// writes sysctrl's existing "A" value (sys_ctrl.v system_wide_screen, reset
+// 0): 0 = Hidden (VCE shows 231 lines, 23-253), 1 = Visible (242, 19-260).
+// VIDEO_VBL only marks the lines; pce_scandoubler draws VBL lines black
+// (MiSTer crops them in video_mixer instead). The VDC's sync/IRQ do not use
+// it; huc6260 also gates its MULTIRES latch on the same window, as MiSTer.
+// Quasi-static level from clk_pixel, 2-FF synced like pad_turbo_sync.
+// companion_system_wide_screen is declared above (l.~1070), no forward use.
+(* async_reg = "true" *) reg [1:0] overscan_vis_sync = 2'b00;
+always @(posedge clk_sys) overscan_vis_sync <= {overscan_vis_sync[0], companion_system_wide_screen};
+wire overscan_visible = overscan_vis_sync[1];
+
 // #103: USE_INTERNAL_RAM follows the WRAM_SDRAM / WRAM_BRAM knobs -- either
 // external client needs pce_top's own four work-RAM blocks freed. 1 = the
 // four on-chip work-RAM blocks; 0 = freed, work RAM served externally.
@@ -1528,7 +1541,7 @@ pce_top #(.USE_INTERNAL_RAM((WRAM_SDRAM || WRAM_BRAM) ? 0 : 1)) pce (
     .GRID_EN          (2'd0),
     .CPU_PAUSE_EN     (1'd0),
     .BORDER_EN        (1'd0),
-    .ReducedVBL       (1'd0),
+    .ReducedVBL       (overscan_visible),   // #160
     .VIDEO_DCC        (o_video_dcc),
     .VIDEO_R          (o_video_r),
     .VIDEO_G          (o_video_g),

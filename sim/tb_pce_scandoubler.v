@@ -29,6 +29,12 @@
 //                     Every output content line's rd_dot sweep (0 .. ~n-1) must
 //                     match the mode its line-buffer bank was WRITTEN in, not
 //                     the live one. 0 mismatches.
+//   8. OVERSCAN    -- #160: VIDEO_VBL marks the lines outside the VCE's shown
+//                     window (ReducedVBL). Run with the "visible" window, then a
+//                     narrower "hidden" one (top +2, bottom -3 source lines).
+//                     Every content line must be black exactly when its bank's
+//                     line had VBL high, lit otherwise. 0 mismatches, and the
+//                     hidden window must blank more lines than the visible one.
 //
 // Run:  sh sim/run_pce_scandoubler.sh
 `timescale 1ns/1ps
@@ -58,6 +64,7 @@ module tb_pce_scandoubler;
     reg       ce = 0, hs = 0, vs = 0, hbl = 1, vbl = 1;
     reg [1:0] dcc_fixed = 2'b01;              // dot-clock mode for checks 1-6
     reg       mixed = 0;                      // #171: per-line rotating mode
+    reg       hidden = 0;                     // #160: narrower VBL window
     reg [1:0] dcc_line = 2'b00;
     wire [1:0] dcc = mixed ? dcc_line : dcc_fixed;   // current dot-clock mode
     integer   dotidx = 0;
@@ -81,7 +88,8 @@ module tb_pce_scandoubler;
         hs  <= (h_cnt >= HS0) && (h_cnt < HS0 + HSW);
         vs  <= (v_cnt < VSL);
         hbl <= !((h_cnt >= HACT0) && (h_cnt < HACT0 + HACTW));
-        vbl <= !((v_cnt >= VACT0) && (v_cnt < VACT0 + VACTH));
+        vbl <= !((v_cnt >= VACT0 + (hidden ? 2 : 0)) &&
+                 (v_cnt <  VACT0 + VACTH - (hidden ? 3 : 0)));
 
         if (h_cnt == LINE-1)
             dotidx <= 0;
@@ -206,11 +214,13 @@ module tb_pce_scandoubler;
     // ---- #171 mid-frame: the mode each bank was written in (tb's own model) ----
     reg        hbl_tb_d = 1, tb_wsel = 0;
     reg [1:0]  tb_mode [0:1];
+    reg        tb_vbl  [0:1];                     // #160
     always @(posedge clk_sys) begin
         hbl_tb_d <= hbl;
         if (hbl_tb_d && !hbl) begin               // same line-start as the DUT
             tb_wsel <= ~tb_wsel;
             tb_mode[~tb_wsel] <= dcc;
+            tb_vbl[~tb_wsel]  <= vbl;
         end
     end
     function integer ndot_of; input [1:0] m;
@@ -240,6 +250,22 @@ module tb_pce_scandoubler;
             end
         end
     end
+
+    // ---- #160 overscan: black exactly on the lines the VCE blanked ----
+    integer ov_on = 0, ov_lines = 0, ov_black = 0, ov_bad = 0;
+    always @(posedge clk_pixel) begin
+        if (ov_on && dut.oy >= 6 && dut.oy < 6 + 40 && dut.in_v && dut.ox == probe_ox) begin
+            ov_lines = ov_lines + 1;
+            if (rgb == 24'h000000) ov_black = ov_black + 1;
+            if ((rgb == 24'h000000) != tb_vbl[dut.rd_bank]) begin
+                if (ov_bad < 4)
+                    $display("  MISMATCH oy=%0d bank vbl=%0d rgb=%06h",
+                             dut.oy, tb_vbl[dut.rd_bank], rgb);
+                ov_bad = ov_bad + 1;
+            end
+        end
+    end
+    integer ov_vis_lines, ov_vis_black, ov_vis_bad;
 
     initial begin
         dcc_fixed = 2'b01;
@@ -289,8 +315,30 @@ module tb_pce_scandoubler;
             $display("FAIL  #171 a line was read with a mode other than the one it was written in"); pass = 0;
         end
 
+        // #160 overscan: visible window, then hidden
+        $display("---- #160 overscan (VBL -> black lines) ----");
+        mixed = 0; dcc_fixed = 2'b01; hidden = 0;
+        repeat (2) @(posedge src_fs);
+        ov_on = 1; repeat (4) @(posedge src_fs); ov_on = 0;
+        ov_vis_lines = ov_lines; ov_vis_black = ov_black; ov_vis_bad = ov_bad;
+        ov_lines = 0; ov_black = 0; ov_bad = 0;
+        hidden = 1;
+        repeat (2) @(posedge src_fs);
+        ov_on = 1; repeat (4) @(posedge src_fs); ov_on = 0;
+        $display("  visible: content lines=%0d black=%0d mismatches=%0d", ov_vis_lines, ov_vis_black, ov_vis_bad);
+        $display("  hidden : content lines=%0d black=%0d mismatches=%0d", ov_lines, ov_black, ov_bad);
+        if (ov_vis_lines < 100 || ov_lines < 100) begin
+            $display("FAIL  #160 too few content lines checked"); pass = 0;
+        end
+        if (ov_vis_bad != 0 || ov_bad != 0) begin
+            $display("FAIL  #160 a line was black/lit against its bank's VBL"); pass = 0;
+        end
+        if (!(ov_black > ov_vis_black && ov_vis_black < ov_vis_lines)) begin
+            $display("FAIL  #160 hidden does not blank more lines than visible"); pass = 0;
+        end
+
         $display("============================================================");
-        if (pass) $display("PASS  #106 raster locked, zero drift; #28 resampler sweeps the full dot span at all three dot clocks; #171 every line read in its own written mode");
+        if (pass) $display("PASS  #106 raster locked, zero drift; #28 resampler sweeps the full dot span at all three dot clocks; #171 every line read in its own written mode; #160 blanked lines black");
         else      $display("FAIL  see lines above");
         $finish;
     end

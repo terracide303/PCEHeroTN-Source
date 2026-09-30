@@ -108,7 +108,7 @@ module pce_scandoubler #(
     input  wire        hs,        // VIDEO_HS  - reserved; timing keys off HBL/VS
     input  wire        vs,        // VIDEO_VS  - active HIGH
     input  wire        hbl,       // VIDEO_HBL - 1 = blanking
-    input  wire        vbl,       // VIDEO_VBL - reserved
+    input  wire        vbl,       // VIDEO_VBL - 1 = line outside the VCE's shown window (#160)
     input  wire [1:0]  dcc,       // VIDEO_DCC - dot clock: 00=5.37 01=7.16 1x=10.74 MHz
 
     // --- sink side: clk_pixel (= clk_sys * 2/3, frequency-locked) --------
@@ -140,6 +140,13 @@ reg             fs_toggle = 1'b0;
 // any line (huc6260 MULTIRES), so the reader must use the bank's own mode, not
 // the live dcc -- that is one source line newer than the line being read.
 reg [1:0]       bank_dcc0 = 2'b0, bank_dcc1 = 2'b0;
+// #160: whether each bank's line is inside the VCE's shown window (VIDEO_VBL,
+// set by ReducedVBL = the OSD Overscan option). huc6260 moves VBL at the line
+// wrap (V_CNT changes at H_CNT = LINE_CLOCKS-1) and HBL falls 456 clocks later,
+// through the same CLKEN pipeline, so the value sampled here is this line's.
+// MiSTer crops these lines through VBlank -> video_mixer; our output raster is
+// fixed, so a blanked line is drawn black instead.
+reg             bank_vbl0 = 1'b1, bank_vbl1 = 1'b1;
 
 always @(posedge clk_sys) begin
     hbl_d <= hbl;
@@ -148,8 +155,8 @@ always @(posedge clk_sys) begin
     if (hbl_d && !hbl) begin              // blank -> active: new source line
         wr_sel <= ~wr_sel;
         wr_dot <= 0;
-        if (wr_sel) bank_dcc0 <= dcc;     // entering bank 0
-        else        bank_dcc1 <= dcc;     // entering bank 1
+        if (wr_sel) begin bank_dcc0 <= dcc; bank_vbl0 <= vbl; end  // entering bank 0
+        else        begin bank_dcc1 <= dcc; bank_vbl1 <= vbl; end  // entering bank 1
     end else if (ce && !hbl && wr_dot < LBUF_DEPTH) begin
         linebuf[{wr_sel, wr_dot[LBUF_AW-1:0]}] <= {r, g, b};
         wr_dot <= wr_dot + 1'b1;
@@ -169,12 +176,15 @@ reg wsel_m = 1'b0, wsel_s = 1'b0, wsel_sd = 1'b0;
 reg fs_m   = 1'b0, fs_s   = 1'b0, fs_sd   = 1'b0;
 reg [1:0] bdcc0_m = 2'b0, bdcc0_s = 2'b0;
 reg [1:0] bdcc1_m = 2'b0, bdcc1_s = 2'b0;
+reg bvbl0_m = 1'b1, bvbl0_s = 1'b1, bvbl1_m = 1'b1, bvbl1_s = 1'b1;   // #160
 
 always @(posedge clk_pixel) begin
     wsel_m  <= wr_sel;    wsel_s  <= wsel_m;   wsel_sd <= wsel_s;
     fs_m    <= fs_toggle; fs_s    <= fs_m;     fs_sd   <= fs_s;
     bdcc0_m <= bank_dcc0; bdcc0_s <= bdcc0_m;
     bdcc1_m <= bank_dcc1; bdcc1_s <= bdcc1_m;
+    bvbl0_m <= bank_vbl0; bvbl0_s <= bvbl0_m;
+    bvbl1_m <= bank_vbl1; bvbl1_s <= bvbl1_m;
 end
 
 wire line_start_p  = wsel_s ^ wsel_sd;    // a new source line began (synced)
@@ -242,6 +252,8 @@ localparam integer STEP2  = (NDOT2C * (1 << FRAC) + H_CONT_W/2) / H_CONT_W;
 // with the acc reset so it is fixed for the whole content window.
 wire [1:0]  rd_dcc = rd_bank ? bdcc1_s : bdcc0_s;
 reg  [1:0]  line_dcc = 2'b0;
+wire        rd_vbl = rd_bank ? bvbl1_s : bvbl0_s;   // #160, latched with line_dcc
+reg         line_vbl = 1'b1;
 wire [21:0] step = (line_dcc == 2'b00) ? STEP0[21:0] :
                    (line_dcc == 2'b01) ? STEP1[21:0] : STEP2[21:0];
 
@@ -257,12 +269,13 @@ always @(posedge clk_pixel) begin
     if (ox == H_CONT_START - 1) begin
         acc      <= 22'd0;
         line_dcc <= rd_dcc;
+        line_vbl <= rd_vbl;
     end else if (ox >= H_CONT_START && ox < H_CONT_START + H_CONT_W)
         acc <= acc + step;
 
     pix       <= linebuf[{rd_bank, rd_dot}];
     de_d      <= in_h && in_v;
-    in_cont_d <= in_cont && in_h && in_v;
+    in_cont_d <= in_cont && in_h && in_v && !line_vbl;   // #160: blanked line -> black
 
     de    <= de_d;
     hsync <= ~h_pulse;
