@@ -461,7 +461,22 @@ always @(posedge clk_sys)   // same sync, init-valued shape as sdc_soft_reset_*
     if (sdc_load_done) cart_loaded <= 1'b1;
 wire no_cart_hold = NO_BUILTIN_ROM & ~cart_loaded;
 
-wire core_reset = ~reset_n | sdc_soft_reset | no_cart_hold;
+// #158: OSD Reset. The menu's Reset button runs the XML action R=1, 10 ms,
+// R=0 (pcehero_menu.xml; confirmed in the decompressed pcehero_menu.hex).
+// sysctrl latches it into companion_system_reset on clk_pixel. Same use as
+// NanoMig (tang_nano20k_top.sv:181, osd_reset = system_reset[0] ORed into
+// nanomig_reset as a level): bit 0 is set for reset(1) and coldboot(3).
+// 2-FF sync into clk_sys; the 10 ms level is longer than the 6 ms
+// sdc_soft_reset stretch, so no stretch is added. cold_reset is left alone,
+// like sdc_soft_reset: this restarts the game, it is not a power-on.
+// Declared here, not with the other companion_* nets, because a net used
+// before its declaration becomes an implicit 1-bit wire in Gowin.
+wire [1:0] companion_system_reset;   // driven by fpga_companion_inst
+(* async_reg = "true" *) reg [1:0] osd_reset_sync = 2'b00;
+always @(posedge clk_sys) osd_reset_sync <= {osd_reset_sync[0], companion_system_reset[0]};
+wire osd_reset = osd_reset_sync[1];
+
+wire core_reset = ~reset_n | sdc_soft_reset | no_cart_hold | osd_reset;
 wire cold_reset = ~reset_n;
 
 // ---------------------------------------------------------------------------
@@ -996,7 +1011,7 @@ wire [7:0]   joystick1;
 wire [7:0]   joystick1_console;   // #153: P2 Select/Run
 wire         companion_osd_strobe, companion_osd_start;
 wire [7:0]   companion_osd_data;
-wire [1:0]   companion_system_reset;
+// companion_system_reset: declared above osd_reset_sync (#158, no forward use)
 wire         companion_system_turbo, companion_system_turbo_boot;
 wire         companion_system_scanlines, companion_system_wide_screen;
 wire         companion_system_stereo, companion_system_second_scc;
