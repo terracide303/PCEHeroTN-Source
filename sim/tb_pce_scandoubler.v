@@ -104,6 +104,7 @@ module tb_pce_scandoubler;
     // ---- DUT -----------------------------------------------------
     wire [23:0] rgb;
     wire        de, hsync, vsync;
+    reg         crt = 0;                      // #133: CRT-Lite on/off
 
     pce_scandoubler #(
         .OLINE(OLINE), .HS_WIDTH(6), .VS_LINES_OUT(4),
@@ -118,7 +119,8 @@ module tb_pce_scandoubler;
         .clk_sys(clk_sys), .ce(ce), .r(sr), .g(sg), .b(sb),
         .hs(hs), .vs(vs), .hbl(hbl), .vbl(vbl), .dcc(dcc),
         .clk_pixel(clk_pixel),
-        .rgb(rgb), .de(de), .hsync(hsync), .vsync(vsync)
+        .rgb(rgb), .de(de), .hsync(hsync), .vsync(vsync),
+        .crt_en(crt)
     );
 
     // ---- #106 observers ---------------------------------------
@@ -212,15 +214,19 @@ module tb_pce_scandoubler;
         end
     endtask
     // ---- #171 mid-frame: the mode each bank was written in (tb's own model) ----
-    reg        hbl_tb_d = 1, tb_wsel = 0;
-    reg [1:0]  tb_mode [0:1];
-    reg        tb_vbl  [0:1];                     // #160
+    // #133: four lanes in a ring, the writer steps one lane per source line
+    reg        hbl_tb_d = 1;
+    reg [1:0]  tb_lane = 0;
+    reg [1:0]  tb_mode [0:3];
+    reg        tb_vbl  [0:3];                     // #160
+    integer    tb_vline [0:3];                    // #133: source v_cnt held by each lane
     always @(posedge clk_sys) begin
         hbl_tb_d <= hbl;
         if (hbl_tb_d && !hbl) begin               // same line-start as the DUT
-            tb_wsel <= ~tb_wsel;
-            tb_mode[~tb_wsel] <= dcc;
-            tb_vbl[~tb_wsel]  <= vbl;
+            tb_lane <= tb_lane + 2'd1;
+            tb_mode[tb_lane + 2'd1]  <= dcc;
+            tb_vbl[tb_lane + 2'd1]   <= vbl;
+            tb_vline[tb_lane + 2'd1] <= v_cnt;
         end
     end
     function integer ndot_of; input [1:0] m;
@@ -266,6 +272,72 @@ module tb_pce_scandoubler;
         end
     end
     integer ov_vis_lines, ov_vis_black, ov_vis_bad;
+
+    // ---- #133 CRT-Lite: taps, row order, output alignment, a scanline exists ----
+    // Sampled on the NEGEDGE, when every DUT register has settled. Line identity
+    // rides in red (sr = v_cnt[2:0]); green is the dot index, equal in all three
+    // taps when their lines share a dot clock.
+    //   taps : own = the lane two behind the writer, prev/next either side; a
+    //          VBL neighbour is 0; a neighbour in another dot-clock mode is own.
+    //   rows : the first output line of a source line is row 0, the second row 1.
+    //   out  : every kernel pixel leaving is the kernel's value from one clock
+    //          before (no mis-alignment of the KLAT pipeline against the raster).
+    //   scan : row 0 and row 1 of a pair differ somewhere (plain doubling never).
+    integer cl_on = 0, cl_taps = 0, cl_tapbad = 0, cl_rows = 0, cl_rowbad = 0;
+    integer cl_pix = 0, cl_pixbad = 0, cl_pairs = 0, cl_pairdiff = 0, cl_self = 0, cl_black = 0;
+    integer cl_last_line = -1, cl_last_row = -1, cl_last_oy = -1;
+    reg [23:0] cl_row0_rgb;
+    reg        cl_usek_d = 0;
+    reg [23:0] cl_krgb_d;
+    reg [1:0]  e_own, e_prv, e_nxt;
+    reg [8:0]  e_p, e_n;
+    always @(negedge clk_pixel) begin
+        if (cl_on) begin
+            // out: rgb registered at the last posedge from the values seen here last time
+            if (cl_usek_d) begin
+                cl_pix = cl_pix + 1;
+                if (rgb !== cl_krgb_d) begin
+                    if (cl_pixbad < 4) $display("  MISMATCH #133 out rgb=%06h want kernel %06h", rgb, cl_krgb_d);
+                    cl_pixbad = cl_pixbad + 1;
+                end
+            end
+            if (dut.oy >= 6 && dut.oy < 6 + 40 && dut.ox == probe_ox) begin
+                // taps
+                e_own = tb_lane - 2'd2; e_prv = tb_lane - 2'd3; e_nxt = tb_lane - 2'd1;
+                e_p = tb_vbl[e_prv] ? 9'd0 : (tb_mode[e_prv] != tb_mode[e_own]) ? dut.k_own
+                    : {tb_vline[e_prv][2:0], dut.k_own[5:3], 3'b101};
+                e_n = tb_vbl[e_nxt] ? 9'd0 : (tb_mode[e_nxt] != tb_mode[e_own]) ? dut.k_own
+                    : {tb_vline[e_nxt][2:0], dut.k_own[5:3], 3'b101};
+                if (tb_vbl[e_prv] || tb_vbl[e_nxt]) cl_black = cl_black + 1;
+                if (tb_mode[e_prv] != tb_mode[e_own] || tb_mode[e_nxt] != tb_mode[e_own]) cl_self = cl_self + 1;
+                cl_taps = cl_taps + 1;
+                if (dut.rd_bank !== e_own || dut.k_own[8:6] !== tb_vline[e_own][2:0] ||
+                    dut.k_own[2:0] !== 3'b101 || dut.k_prv !== e_p || dut.k_nxt !== e_n) begin
+                    if (cl_tapbad < 4)
+                        $display("  MISMATCH #133 taps oy=%0d lane=%0d want %0d | own=%03o prv=%03o nxt=%03o want own.r=%0d prv=%03o nxt=%03o",
+                                 dut.oy, dut.rd_bank, e_own, dut.k_own, dut.k_prv, dut.k_nxt,
+                                 tb_vline[e_own][2:0], e_p, e_n);
+                    cl_tapbad = cl_tapbad + 1;
+                end
+                // rows
+                cl_rows = cl_rows + 1;
+                if (tb_vline[e_own] == cl_last_line && dut.oy == cl_last_oy + 1) begin
+                    if (!(cl_last_row == 0 && dut.line_row == 1)) cl_rowbad = cl_rowbad + 1;
+                end else if (dut.line_row != 0) cl_rowbad = cl_rowbad + 1;
+                cl_last_line = tb_vline[e_own]; cl_last_row = dut.line_row; cl_last_oy = dut.oy;
+            end
+            // scan: the output pixel 10 dots right of the probe, row 0 vs row 1
+            if (dut.oy >= 8 && dut.oy < 6 + 40 && dut.ox == probe_ox + 10 && de) begin
+                if (dut.line_row == 0) cl_row0_rgb = rgb;
+                else begin
+                    cl_pairs = cl_pairs + 1;
+                    if (rgb !== cl_row0_rgb) cl_pairdiff = cl_pairdiff + 1;
+                end
+            end
+        end
+        cl_usek_d = dut.usek_q[dut.KLAT-2];
+        cl_krgb_d = dut.k_rgb;
+    end
 
     initial begin
         dcc_fixed = 2'b01;
@@ -337,8 +409,33 @@ module tb_pce_scandoubler;
             $display("FAIL  #160 hidden does not blank more lines than visible"); pass = 0;
         end
 
+        // #133 CRT-Lite: fixed mode (visible, then hidden overscan), then mixed modes
+        $display("---- #133 CRT-Lite ----");
+        mixed = 0; dcc_fixed = 2'b01; hidden = 0; crt = 1;
+        repeat (2) @(posedge src_fs);
+        cl_on = 1; repeat (4) @(posedge src_fs);
+        hidden = 1; repeat (4) @(posedge src_fs);
+        hidden = 0; mixed = 1; repeat (4) @(posedge src_fs);
+        cl_on = 0; mixed = 0; crt = 0;
+        $display("  taps checked=%0d bad=%0d (neighbour black=%0d, other-mode=%0d) | rows=%0d bad=%0d",
+                 cl_taps, cl_tapbad, cl_black, cl_self, cl_rows, cl_rowbad);
+        $display("  kernel pixels out=%0d misaligned=%0d | pairs=%0d with row0!=row1: %0d",
+                 cl_pix, cl_pixbad, cl_pairs, cl_pairdiff);
+        if (cl_taps < 300 || cl_black == 0 || cl_self == 0) begin
+            $display("FAIL  #133 too few tap checks, or the black / other-mode cases never ran"); pass = 0;
+        end
+        if (cl_tapbad != 0 || cl_rowbad != 0) begin
+            $display("FAIL  #133 wrong lines or row order into the kernel"); pass = 0;
+        end
+        if (cl_pix < 10000 || cl_pixbad != 0) begin
+            $display("FAIL  #133 kernel output not aligned with the raster"); pass = 0;
+        end
+        if (cl_pairs < 50 || cl_pairdiff == 0) begin
+            $display("FAIL  #133 no scanline: the two rows of a pair never differ"); pass = 0;
+        end
+
         $display("============================================================");
-        if (pass) $display("PASS  #106 raster locked, zero drift; #28 resampler sweeps the full dot span at all three dot clocks; #171 every line read in its own written mode; #160 blanked lines black");
+        if (pass) $display("PASS  #106 raster locked, zero drift; #28 resampler sweeps the full dot span at all three dot clocks; #171 every line read in its own written mode; #160 blanked lines black; #133 CRT-Lite taps, rows and output aligned");
         else      $display("FAIL  see lines above");
         $finish;
     end

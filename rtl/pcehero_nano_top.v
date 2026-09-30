@@ -2252,6 +2252,14 @@ wire [9:0]  tmds_internal [2:0];
 wire [23:0] sd_rgb;
 wire        sd_de, sd_hsync, sd_vsync;
 
+// #133: CRT-Lite vertical beam kernel in the doubler (rtl/crt_lite_px.v,
+// vendored from CRTLiteTN by tools/vendor_crtlite.sh). OSD "Scanlines" = the
+// companion's "S" bit, already on clk_pixel (fpga_companion_inst runs there).
+// Costs no block RAM: the three kernel taps come from the doubler's own line
+// block, now a 4-line ring read 36 bits wide. CRT_LITE = 0 ties it off.
+localparam CRT_LITE = 1;
+wire crt_en = (CRT_LITE != 0) && companion_system_scanlines;
+
 pce_scandoubler #(
     // #110: pillarbox the content to 640 of the 720-wide DE window (40 px
     // black bars each side) instead of the default full-width fill. 720
@@ -2285,7 +2293,8 @@ pce_scandoubler #(
     .rgb       (sd_rgb),
     .de        (sd_de),
     .hsync     (sd_hsync),
-    .vsync     (sd_vsync)
+    .vsync     (sd_vsync),
+    .crt_en    (crt_en)       // #133: CRT-Lite beam kernel (OSD "Scanlines")
 );
 
 // #157 (Dennis 2026-09-30: "build it with the color bars"): until the first

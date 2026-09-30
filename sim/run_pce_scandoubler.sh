@@ -13,5 +13,6 @@ cd "$(dirname "$0")/.."
 export PATH="/c/iverilog/bin:$PATH"
 
 iverilog -g2012 -Wall -o sim/pce_scandoubler.vvp \
-    sim/tb_pce_scandoubler.v rtl/pce_scandoubler.v
-vvp sim/pce_scandoubler.vvp | grep -E 'PASS|FAIL|====|----|src |out |DE-|oy_max|V-double|dcc=|content lines|MISMATCH|visible|hidden' || true
+    sim/tb_pce_scandoubler.v rtl/pce_scandoubler.v rtl/crt_lite_px.v \
+    /c/Gowin/Gowin_V1.9.11.03_Education_x64/IDE/simlib/gw2a/prim_sim.v
+vvp sim/pce_scandoubler.vvp | grep -E 'PASS|FAIL|====|----|src |out |DE-|oy_max|V-double|dcc=|content lines|MISMATCH|visible|hidden|taps|kernel pixels' || true

@@ -116,89 +116,114 @@ module pce_scandoubler #(
     output reg  [23:0] rgb,
     output reg         de,
     output reg         hsync,     // DVI/480p: high in active, low during pulse
-    output reg         vsync
+    output reg         vsync,
+
+    // #133: CRT-Lite beam kernel on (1) or plain line doubling (0). clk_pixel,
+    // quasi-static (an OSD option); sampled once per output line.
+    input  wire        crt_en
 );
 
 // ---------------------------------------------------------------------------
-// Line buffer: two lines of LBUF_DEPTH dots at 9 bits {r,g,b}. Written on
-// clk_sys, read on clk_pixel -- a genuine CDC, safe only because the ping-pong
-// keeps the two sides on different lines. Gowin infers a dual-clock BSRAM.
-reg [8:0] linebuf [0:(2*LBUF_DEPTH)-1];
+// Line buffer (#133): a RING of 4 lines x LBUF_DEPTH dots x 9 bits {r,g,b} in
+// ONE 18 Kbit block -- the same one block the old 2-bank buffer used (it was
+// half empty: 2 x 512 x 9 = 9 Kbit). Written on clk_sys, read on clk_pixel; a
+// genuine CDC, safe because the writer is always in a lane the reader is not.
+//
+// SDPX9B with MIXED widths (prim_sim.v SDPX9B: BIT_WIDTH_0 / _1 independent):
+// port A writes 9 bits at 2048 deep, port B reads 36 bits at 512 deep. Entry
+// {dot, lane} is 9-bit word 4*dot + lane, so ONE read at `dot` returns all four
+// lanes, lane k in q[9k+8:9k]. That is how the CRT-Lite kernel gets its three
+// taps (line above, this line, line below) per output pixel from one port.
+// Instantiated, not inferred: Gowin does not infer mixed-width RAM.
+localparam integer LB_AW = 9;             // 512 dots, the block's 36-bit depth
 
-// ---------------------------------------------------------------------------
-// WRITE SIDE -- clk_sys. wr_sel flips at each source line start and is also the
-// toggle the read side syncs for its line-start / bank. fs_toggle flips at each
-// source frame start.
 reg [LBUF_AW:0] wr_dot    = 0;
 reg             hbl_d     = 1'b1;
 reg             vs_d      = 1'b0;
-reg             wr_sel    = 1'b0;
+reg             wr_sel    = 1'b0;         // toggles per source line: the CDC line-start
+reg  [1:0]      wr_lane   = 2'd0;         // lane being written
 reg             fs_toggle = 1'b0;
-// #171: the dot clock each bank was WRITTEN in. The VCE reloads DCC at its
+// #171: the dot clock each lane was WRITTEN in. The VCE reloads DCC at its
 // line wrap (huc6260.vhd:236), long before HBL falls, so the value sampled
 // here is the mode of the line about to be written. A game may switch mode on
-// any line (huc6260 MULTIRES), so the reader must use the bank's own mode, not
-// the live dcc -- that is one source line newer than the line being read.
-reg [1:0]       bank_dcc0 = 2'b0, bank_dcc1 = 2'b0;
-// #160: whether each bank's line is inside the VCE's shown window (VIDEO_VBL,
+// any line (huc6260 MULTIRES), so the reader must use the lane's own mode, not
+// the live dcc.
+reg  [7:0]      lane_dcc  = 8'd0;         // lane k in [2k+1:2k]
+// #160: whether each lane's line is inside the VCE's shown window (VIDEO_VBL,
 // set by ReducedVBL = the OSD Overscan option). huc6260 moves VBL at the line
 // wrap (V_CNT changes at H_CNT = LINE_CLOCKS-1) and HBL falls 456 clocks later,
 // through the same CLKEN pipeline, so the value sampled here is this line's.
 // MiSTer crops these lines through VBlank -> video_mixer; our output raster is
 // fixed, so a blanked line is drawn black instead.
-reg             bank_vbl0 = 1'b1, bank_vbl1 = 1'b1;
+reg  [3:0]      lane_vbl  = 4'hF;
+
+wire line_begin = hbl_d && !hbl;          // blank -> active: new source line
+wire lb_we      = !line_begin && ce && !hbl && (wr_dot < LBUF_DEPTH);
+wire [LB_AW-1:0] wr_dot9 = wr_dot[LBUF_AW-1:0];   // zero-extends when LBUF_AW < 9
+wire [1:0]      wr_next = wr_lane + 2'd1;
 
 always @(posedge clk_sys) begin
     hbl_d <= hbl;
     vs_d  <= vs;
 
-    if (hbl_d && !hbl) begin              // blank -> active: new source line
-        wr_sel <= ~wr_sel;
-        wr_dot <= 0;
-        if (wr_sel) begin bank_dcc0 <= dcc; bank_vbl0 <= vbl; end  // entering bank 0
-        else        begin bank_dcc1 <= dcc; bank_vbl1 <= vbl; end  // entering bank 1
-    end else if (ce && !hbl && wr_dot < LBUF_DEPTH) begin
-        linebuf[{wr_sel, wr_dot[LBUF_AW-1:0]}] <= {r, g, b};
+    if (line_begin) begin
+        wr_sel  <= ~wr_sel;
+        wr_lane <= wr_next;
+        wr_dot  <= 0;
+        lane_dcc[2*wr_next +: 2] <= dcc;  // entering lane wr_next
+        lane_vbl[wr_next]        <= vbl;
+    end else if (lb_we)
         wr_dot <= wr_dot + 1'b1;
-    end
 
     if (vs && !vs_d)                      // new source frame
         fs_toggle <= ~fs_toggle;
 end
 
 // ---------------------------------------------------------------------------
-// clk_pixel: 2-FF synchronise the two toggles (edge-detected) and the two
-// per-bank dot-clock values (#171). A bank's dcc changes only when the writer
-// enters that bank, i.e. as the reader leaves it (in horizontal blanking), and
-// then holds for a whole source line -- the resampler samples it once per
-// output line, at the content-window start, long after it settled.
+// clk_pixel: 2-FF synchronise the two toggles (edge-detected) and the per-lane
+// dot-clock / VBL tags (#171/#160). A lane's tags change only when the writer
+// enters that lane, i.e. when the reader is nowhere near it, and then hold for
+// a whole source line -- the reader samples them once per output line, at the
+// content-window start, long after they settled.
 reg wsel_m = 1'b0, wsel_s = 1'b0, wsel_sd = 1'b0;
 reg fs_m   = 1'b0, fs_s   = 1'b0, fs_sd   = 1'b0;
-reg [1:0] bdcc0_m = 2'b0, bdcc0_s = 2'b0;
-reg [1:0] bdcc1_m = 2'b0, bdcc1_s = 2'b0;
-reg bvbl0_m = 1'b1, bvbl0_s = 1'b1, bvbl1_m = 1'b1, bvbl1_s = 1'b1;   // #160
+reg [7:0] ldcc_m = 8'd0, ldcc_s = 8'd0;
+reg [3:0] lvbl_m = 4'hF, lvbl_s = 4'hF;
 
 always @(posedge clk_pixel) begin
-    wsel_m  <= wr_sel;    wsel_s  <= wsel_m;   wsel_sd <= wsel_s;
-    fs_m    <= fs_toggle; fs_s    <= fs_m;     fs_sd   <= fs_s;
-    bdcc0_m <= bank_dcc0; bdcc0_s <= bdcc0_m;
-    bdcc1_m <= bank_dcc1; bdcc1_s <= bdcc1_m;
-    bvbl0_m <= bank_vbl0; bvbl0_s <= bvbl0_m;
-    bvbl1_m <= bank_vbl1; bvbl1_s <= bvbl1_m;
+    wsel_m <= wr_sel;    wsel_s <= wsel_m;   wsel_sd <= wsel_s;
+    fs_m   <= fs_toggle; fs_s   <= fs_m;     fs_sd   <= fs_s;
+    ldcc_m <= lane_dcc;  ldcc_s <= ldcc_m;
+    lvbl_m <= lane_vbl;  lvbl_s <= lvbl_m;
 end
 
 wire line_start_p  = wsel_s ^ wsel_sd;    // a new source line began (synced)
 wire frame_start_p = fs_s   ^ fs_sd;      // a new source frame began (synced)
-wire rd_bank       = ~wsel_s;             // read the bank the writer is NOT in
+
+// The writer's lane, as the reader sees it: a local copy that steps on the
+// synced line start, in lock-step with wr_lane (both start at 0, and a line is
+// thousands of clocks long, so no step is ever missed). No multi-bit CDC.
+reg  [1:0] rd_wlane = 2'd0;
+always @(posedge clk_pixel) if (line_start_p) rd_wlane <= rd_wlane + 2'd1;
+
+// Which lane is displayed. Plain doubling shows the newest finished line
+// (wlane-1), exactly as the old ping-pong did. CRT-Lite needs the line BELOW as
+// well, and the newest finished one is the only one it can be -- the writer's
+// own line is still being written, and in the first output row of the pair the
+// reader runs AHEAD of the writer for all but the left ~17% of the dots. So
+// with CRT-Lite on, the picture is one source line later (2 output rows lower).
+wire [1:0] rd_bank = rd_wlane - 2'd1 - {1'b0, crt_en};
 
 // ---------------------------------------------------------------------------
 // clk_pixel: raster counters. ox realigns to 0 at each source line start and
 // self-wraps at OLINE-1 mid-pair (the two agree -- OLINE*2 == the source line).
 // oy is zeroed once per frame at the synced source VSYNC edge, on the next line
-// boundary, i.e. in vertical blanking.
+// boundary, i.e. in vertical blanking. pair_row: 0 in the first output line of
+// a source line (the TOP row of the pair), 1 in the second.
 reg [11:0] ox = 0;
 reg [9:0]  oy = 0;
 reg        vs_pending = 1'b0;
+reg        pair_row   = 1'b0;
 
 wire oline_start = line_start_p | (ox == OLINE-1);
 
@@ -206,7 +231,8 @@ always @(posedge clk_pixel) begin
     if (frame_start_p) vs_pending <= 1'b1;
 
     if (oline_start) begin
-        ox <= 12'd0;
+        ox       <= 12'd0;
+        pair_row <= !line_start_p;
         if (vs_pending) begin
             oy         <= 10'd0;
             vs_pending <= 1'b0;
@@ -219,7 +245,7 @@ always @(posedge clk_pixel) begin
 end
 
 // ---------------------------------------------------------------------------
-// clk_pixel: raster output, one pixel of pipeline (like hdmi.sv / old pce_video).
+// clk_pixel: raster output.
 wire        h_pulse = (ox < HS_WIDTH);
 wire        v_pulse = (oy < VS_LINES_OUT);
 wire        in_h    = (ox >= H_ACT_START) && (ox < H_ACT_START + H_ACT_W);
@@ -248,50 +274,151 @@ localparam integer STEP0  = (NDOT0  * (1 << FRAC) + H_CONT_W/2) / H_CONT_W;
 localparam integer STEP1  = (NDOT1  * (1 << FRAC) + H_CONT_W/2) / H_CONT_W;
 localparam integer STEP2  = (NDOT2C * (1 << FRAC) + H_CONT_W/2) / H_CONT_W;
 
-// #171: the mode of the line being READ (its bank's write-time dcc), latched
-// with the acc reset so it is fixed for the whole content window.
-wire [1:0]  rd_dcc = rd_bank ? bdcc1_s : bdcc0_s;
-reg  [1:0]  line_dcc = 2'b0;
-wire        rd_vbl = rd_bank ? bvbl1_s : bvbl0_s;   // #160, latched with line_dcc
-reg         line_vbl = 1'b1;
+// Everything the line needs is latched with the acc reset, one pixel before
+// the content window, and then holds for the whole window: the mode and VBL of
+// the displayed lane (#171/#160), which lanes are the line above / below, and
+// whether each neighbour can be used (#133).
+wire [1:0]  prv_bank = rd_bank - 2'd1;
+wire [1:0]  nxt_bank = rd_bank + 2'd1;
+wire [1:0]  rd_dcc   = ldcc_s[2*rd_bank +: 2];
+wire        rd_vbl   = lvbl_s[rd_bank];
+
+reg  [1:0]  line_dcc  = 2'b0;
+reg         line_vbl  = 1'b1;
+reg  [1:0]  line_own  = 2'd0, line_prv = 2'd0, line_nxt = 2'd0;
+reg         line_crt  = 1'b0;
+reg         line_row  = 1'b0;
+// A neighbour is black when its line was VBL-blanked (that is what the screen
+// shows there), and is replaced by this line when it was written in another
+// dot-clock mode -- its columns do not line up with ours, and repeating our own
+// line is the model's edge clamp.
+reg         prv_black = 1'b0, nxt_black = 1'b0;
+reg         prv_self  = 1'b0, nxt_self  = 1'b0;
+
 wire [21:0] step = (line_dcc == 2'b00) ? STEP0[21:0] :
                    (line_dcc == 2'b01) ? STEP1[21:0] : STEP2[21:0];
 
 reg  [21:0] acc = 0;
 wire [LBUF_AW-1:0] rd_dot = acc[FRAC + LBUF_AW - 1 -: LBUF_AW];
 
-reg  [8:0]  pix;
-reg         de_d, in_cont_d;
-
 always @(posedge clk_pixel) begin
     // acc restarts one pixel before the content window so rd_dot == 0 on the
     // first content pixel, then walks the mode's dot span across H_CONT_W.
     if (ox == H_CONT_START - 1) begin
-        acc      <= 22'd0;
-        line_dcc <= rd_dcc;
-        line_vbl <= rd_vbl;
+        acc       <= 22'd0;
+        line_dcc  <= rd_dcc;
+        line_vbl  <= rd_vbl;
+        line_own  <= rd_bank;
+        line_prv  <= prv_bank;
+        line_nxt  <= nxt_bank;
+        line_crt  <= crt_en;
+        line_row  <= pair_row;
+        prv_black <= lvbl_s[prv_bank];
+        nxt_black <= lvbl_s[nxt_bank];
+        prv_self  <= ldcc_s[2*prv_bank +: 2] != rd_dcc;
+        nxt_self  <= ldcc_s[2*nxt_bank +: 2] != rd_dcc;
     end else if (ox >= H_CONT_START && ox < H_CONT_START + H_CONT_W)
         acc <= acc + step;
+end
 
-    pix       <= linebuf[{rd_bank, rd_dot}];
+// The block. Port B's output register is the pipeline stage the old
+// `pix <= linebuf[...]` was: lb_q is valid one clock after rd_dot.
+wire [35:0] lb_q;
+wire [LB_AW-1:0] rd_dot9 = rd_dot;        // zero-extends when LBUF_AW < 9
+
+SDPX9B #(
+    .READ_MODE   (1'b0),                  // bypass: one clock, as before
+    .BIT_WIDTH_0 (9),                     // A: write 9 bits, 2048 deep
+    .BIT_WIDTH_1 (36),                    // B: read 36 bits = 4 lanes, 512 deep
+    .BLK_SEL_0   (3'b000),
+    .BLK_SEL_1   (3'b000),
+    .RESET_MODE  ("SYNC")
+) linebuf (
+    .CLKA    (clk_sys),
+    .CEA     (lb_we),
+    .ADA     ({wr_dot9, wr_lane, 3'b000}),   // 9-bit port: address in [13:3]
+    .DI      ({27'd0, r, g, b}),
+    .BLKSELA (3'b000),
+    .RESETA  (1'b0),
+    .CLKB    (clk_pixel),
+    .CEB     (1'b1),
+    .ADB     ({rd_dot9, 5'b00000}),          // 36-bit port: address in [13:5]
+    .DO      (lb_q),
+    .BLKSELB (3'b000),
+    .RESETB  (1'b0),
+    .OCE     (1'b1)
+);
+
+wire [8:0] q_own = lb_q[9*line_own +: 9];
+wire [8:0] q_prv = lb_q[9*line_prv +: 9];
+wire [8:0] q_nxt = lb_q[9*line_nxt +: 9];
+
+// kernel taps (#133), probed by the testbench
+wire [8:0] k_own = q_own;
+wire [8:0] k_prv = prv_black ? 9'd0 : prv_self ? q_own : q_prv;
+wire [8:0] k_nxt = nxt_black ? 9'd0 : nxt_self ? q_own : q_nxt;
+
+// CRT-Lite (#133): the vertical beam kernel for this output row, KLAT = 5
+// clocks (rtl/crt_lite_px.v, vendored from CRTLiteTN). Its output replaces the
+// widened pixel on content pixels of a line latched with crt_en; everything
+// else takes the plain path, delayed by the same amount so the raster does not
+// move when the option toggles.
+localparam integer KLAT = 5;
+wire [23:0] k_rgb;
+
+crt_lite_px crt (
+    .clk   (clk_pixel),
+    .ce    (1'b1),
+    .phase (line_row),
+    .prev  (k_prv),
+    .own   (k_own),
+    .next  (k_nxt),
+    .rgb   (k_rgb)
+);
+
+reg         de_d, in_cont_d;
+reg  [23:0] rgb_p;                        // the plain path, as before #133
+reg         de_p, hs_p, vs_p, use_k_p;
+
+always @(posedge clk_pixel) begin
     de_d      <= in_h && in_v;
     in_cont_d <= in_cont && in_h && in_v && !line_vbl;   // #160: blanked line -> black
 
-    de    <= de_d;
-    hsync <= ~h_pulse;
-    vsync <= ~v_pulse;
+    de_p    <= de_d;
+    hs_p    <= ~h_pulse;
+    vs_p    <= ~v_pulse;
+    use_k_p <= de_d && in_cont_d && line_crt;
 
     if (!de_d)
-        rgb <= 24'h000000;
+        rgb_p <= 24'h000000;
     else if (in_cont_d)
         // 3 bits/channel -> 8: replicate so full-scale stays full-scale.
-        rgb <= { {pix[8:6], pix[8:6], pix[8:7]},
-                 {pix[5:3], pix[5:3], pix[5:4]},
-                 {pix[2:0], pix[2:0], pix[2:1]} };
+        rgb_p <= { {q_own[8:6], q_own[8:6], q_own[8:7]},
+                   {q_own[5:3], q_own[5:3], q_own[5:4]},
+                   {q_own[2:0], q_own[2:0], q_own[2:1]} };
     else if (BORDER_BARS != 0)
-        rgb <= bar_rgb;
+        rgb_p <= bar_rgb;
     else
-        rgb <= 24'h000000;
+        rgb_p <= 24'h000000;
+end
+
+// rgb_p is one clock after the taps, k_rgb is KLAT: delay the plain path by
+// KLAT-1 and pick per pixel in the final register.
+reg [23:0]     rgb_q [0:KLAT-2];
+reg [KLAT-2:0] de_q = 0, hs_q = 0, vs_q = 0, usek_q = 0;
+integer qi;
+always @(posedge clk_pixel) begin
+    rgb_q[0] <= rgb_p;
+    for (qi = 1; qi < KLAT-1; qi = qi + 1) rgb_q[qi] <= rgb_q[qi-1];
+    de_q   <= {de_q[KLAT-3:0],   de_p};
+    hs_q   <= {hs_q[KLAT-3:0],   hs_p};
+    vs_q   <= {vs_q[KLAT-3:0],   vs_p};
+    usek_q <= {usek_q[KLAT-3:0], use_k_p};
+
+    de    <= de_q[KLAT-2];
+    hsync <= hs_q[KLAT-2];
+    vsync <= vs_q[KLAT-2];
+    rgb   <= usek_q[KLAT-2] ? k_rgb : rgb_q[KLAT-2];
 end
 
 // pillarbox diagnostic bars (only when BORDER_BARS != 0)

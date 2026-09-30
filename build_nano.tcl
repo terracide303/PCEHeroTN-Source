@@ -96,6 +96,7 @@ add_file rtl/sdc_write_bridge.v   ;# #31 round 22: SD write-catcher's want/ack -
 add_file rtl/wram_sdram.v   ;# 103: CPU work RAM -> SDRAM client (inert at WRAM_SDRAM=0)
 add_file rtl/flash_reader.v
 add_file rtl/pce_scandoubler.v   ;# #106: console-timed video -> bare DVI encoder
+add_file rtl/crt_lite_px.v       ;# #133: CRT-Lite beam kernel, vendored from CRTLiteTN
 add_file rtl/pce_hdmi_di.v        ;# #34: data-island layer on the scandoubler raster (audio + InfoFrames)
 add_file rtl/pce_video.v         ;# #106: no longer instantiated by pcehero_nano_top; kept in the list
 add_file rtl/pce_sdram_ctrl.v
