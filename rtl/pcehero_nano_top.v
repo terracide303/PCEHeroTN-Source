@@ -4743,8 +4743,19 @@ end
 // into `gao_keep` and fold it into the heartbeat increment -- the heartbeat pin
 // still toggles at ~1.3 Hz (it just occasionally counts by 2), nothing new
 // switches fast, and every tap now feeds a real register.
+//
+// #121 (2026-09-30): g_ram_dw and g10_dq_l taken OUT of this list. They were
+// the last readers of the SDRAM DQ pins besides the real engine: g10_dq_l
+// samples IO_sdram_dq[15:0] directly (clk_sys), and g_ram_dw keeps the
+// retired pce_sdram_ctrl's own sd_data_q alive through ram_dout_w (unused at
+// SDRAM_BANK2=1 -- rom_loader takes rom_b2_dout_w). With 2-3 readers per DQ
+// pad, Gowin cannot pack pce_sdram_bank2's sd_data_q into the IOB input
+// register (default -ireg/-ioreg_in_iob, BUILD_NOTES 2026-09-15), so it sat
+// in fabric at a routed distance that moves every build (#168: 3.17 ns to
+// R4C15, worst -5.790). Every reference core (NanoMig sdram.sv, sdram_amr.sv)
+// has exactly one reader. Both taps served #75 / #130 round 2, closed.
 always @(posedge clk_sys)
-    gao_keep <= ^{ g_ram_dw, g_linedat, g_linetag, g_roma, g_lvalid, g_fetching,
+    gao_keep <= ^{ g_linedat, g_linetag, g_roma, g_lvalid, g_fetching,
                    g_lhit, g_cstate, g_sdst, g_ldst, g_p2ack, g_rom_rdy,
                    g_ram_req, g_ram_busy,
                    g_romahi, g_romalo, g_romdo, g_vblcnt, g_vs, g_vramwecnt,
@@ -4755,7 +4766,7 @@ always @(posedge clk_sys)
                    g6_sync_seen, g6_p2ack_seen, g6_sync_beat, g6_sync_div,
                    g7_linedat_hi,
                    g10_seen, g10_sddin_l,
-                   g10_dq_l, g10_wen_n_l, g10_wraddr,
+                   g10_wen_n_l, g10_wraddr,
                    g12_verify_seen, g13_vclrcnt, g14_s1db,
                    g15_pin_low_seen, g15_pin_low_during_copy,
                    g16_vramwe_seen, g17_vramwecnt,
