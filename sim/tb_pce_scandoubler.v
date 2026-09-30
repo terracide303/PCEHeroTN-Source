@@ -24,6 +24,11 @@
 //   6. DCC SWEEP   -- for each of the three dot-clock modes, rd_dot runs 0 at
 //                     the left of the content window to ~n_dots-1 at the right,
 //                     and the content window itself does not move or resize.
+//   7. MID-FRAME   -- #171: dcc changes on EVERY source line (rotating 00/01/10,
+//                     switched at the line wrap as huc6260 reloads DOTCLOCK).
+//                     Every output content line's rd_dot sweep (0 .. ~n-1) must
+//                     match the mode its line-buffer bank was WRITTEN in, not
+//                     the live one. 0 mismatches.
 //
 // Run:  sh sim/run_pce_scandoubler.sh
 `timescale 1ns/1ps
@@ -51,7 +56,10 @@ module tb_pce_scandoubler;
     integer h_cnt = 0, v_cnt = 0, nl = NL_A;
     reg [2:0] sr = 0, sg = 0, sb = 0;
     reg       ce = 0, hs = 0, vs = 0, hbl = 1, vbl = 1;
-    reg [1:0] dcc = 2'b01;                    // current dot-clock mode
+    reg [1:0] dcc_fixed = 2'b01;              // dot-clock mode for checks 1-6
+    reg       mixed = 0;                      // #171: per-line rotating mode
+    reg [1:0] dcc_line = 2'b00;
+    wire [1:0] dcc = mixed ? dcc_line : dcc_fixed;   // current dot-clock mode
     integer   dotidx = 0;
     integer   ce_div;
     always @(*) ce_div = (dcc == 2'b00) ? 8 : (dcc == 2'b01) ? 6 : 4;
@@ -63,6 +71,9 @@ module tb_pce_scandoubler;
                 v_cnt <= 0;
                 nl    <= (nl == NL_A) ? NL_B : NL_A;
             end else v_cnt <= v_cnt + 1;
+            // #171: like the VCE, the mode reloads at the line wrap
+            dcc_line <= (dcc_line == 2'b00) ? 2'b01 :
+                        (dcc_line == 2'b01) ? 2'b10 : 2'b00;
         end else h_cnt <= h_cnt + 1;
 
         // dot strobe: one pulse every ce_div clk_sys, phase-aligned to the line
@@ -178,7 +189,7 @@ module tb_pce_scandoubler;
         input [1:0] m;
         input integer ndot;
         begin
-            dcc = m;
+            dcc_fixed = m;
             rd_at_left = -1; rd_at_right = -1;
             repeat (6) @(posedge src_fs);          // let the mode settle + capture
             $display("  dcc=%02b ndot=%0d : rd_dot left=%0d right=%0d (want 0 .. ~%0d)",
@@ -192,8 +203,46 @@ module tb_pce_scandoubler;
             end
         end
     endtask
+    // ---- #171 mid-frame: the mode each bank was written in (tb's own model) ----
+    reg        hbl_tb_d = 1, tb_wsel = 0;
+    reg [1:0]  tb_mode [0:1];
+    always @(posedge clk_sys) begin
+        hbl_tb_d <= hbl;
+        if (hbl_tb_d && !hbl) begin               // same line-start as the DUT
+            tb_wsel <= ~tb_wsel;
+            tb_mode[~tb_wsel] <= dcc;
+        end
+    end
+    function integer ndot_of; input [1:0] m;
+        ndot_of = (m == 2'b00) ? ND0 : (m == 2'b01) ? ND1 : ND2;
+    endfunction
+
+    integer mf_on = 0, mf_lines = 0, mf_bad = 0, mf_left_bad = 0;
+    integer mf_seen [0:2];
+    integer mf_exp;
+    initial begin mf_seen[0] = 0; mf_seen[1] = 0; mf_seen[2] = 0; end
+    always @(posedge clk_pixel) begin
+        if (mf_on && dut.oy >= 6 && dut.oy < 6 + 40) begin
+            if (dut.ox == HCS && dut.rd_dot != 0) mf_left_bad = mf_left_bad + 1;
+            if (dut.ox == HCS + HCW - 1) begin
+                mf_exp   = ndot_of(tb_mode[dut.rd_bank]);
+                mf_lines = mf_lines + 1;
+                mf_seen[tb_mode[dut.rd_bank] == 2'b00 ? 0 :
+                        tb_mode[dut.rd_bank] == 2'b01 ? 1 : 2] =
+                    mf_seen[tb_mode[dut.rd_bank] == 2'b00 ? 0 :
+                            tb_mode[dut.rd_bank] == 2'b01 ? 1 : 2] + 1;
+                if (dut.rd_dot < mf_exp - 3 || dut.rd_dot > mf_exp - 1) begin
+                    if (mf_bad < 4)
+                        $display("  MISMATCH oy=%0d bank written dcc=%02b want ~%0d got rd_dot=%0d",
+                                 dut.oy, tb_mode[dut.rd_bank], mf_exp - 1, dut.rd_dot);
+                    mf_bad = mf_bad + 1;
+                end
+            end
+        end
+    end
+
     initial begin
-        dcc = 2'b01;
+        dcc_fixed = 2'b01;
         for (i = 0; i < 4; i = i + 1) @(posedge src_fs);
         @(posedge clk_sys);
         measuring = 1; last_src = -1; last_out = -1;
@@ -224,8 +273,24 @@ module tb_pce_scandoubler;
         check_mode(2'b01, ND1);
         check_mode(2'b10, ND2);
 
+        // #171 mid-frame mode change, every source line
+        $display("---- #171 mid-frame dot-clock change ----");
+        mixed = 1;
+        repeat (2) @(posedge src_fs);             // let the banks fill in mixed mode
+        mf_on = 1;
+        repeat (6) @(posedge src_fs);
+        mf_on = 0;
+        $display("  content lines checked=%0d (dcc00=%0d dcc01=%0d dcc1x=%0d) mismatches=%0d left!=0=%0d",
+                 mf_lines, mf_seen[0], mf_seen[1], mf_seen[2], mf_bad, mf_left_bad);
+        if (mf_lines < 100 || mf_seen[0] == 0 || mf_seen[1] == 0 || mf_seen[2] == 0) begin
+            $display("FAIL  #171 too few mixed-mode lines checked"); pass = 0;
+        end
+        if (mf_bad != 0 || mf_left_bad != 0) begin
+            $display("FAIL  #171 a line was read with a mode other than the one it was written in"); pass = 0;
+        end
+
         $display("============================================================");
-        if (pass) $display("PASS  #106 raster locked, zero drift; #28 resampler sweeps the full dot span at all three dot clocks");
+        if (pass) $display("PASS  #106 raster locked, zero drift; #28 resampler sweeps the full dot span at all three dot clocks; #171 every line read in its own written mode");
         else      $display("FAIL  see lines above");
         $finish;
     end

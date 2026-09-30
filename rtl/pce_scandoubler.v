@@ -134,6 +134,12 @@ reg             hbl_d     = 1'b1;
 reg             vs_d      = 1'b0;
 reg             wr_sel    = 1'b0;
 reg             fs_toggle = 1'b0;
+// #171: the dot clock each bank was WRITTEN in. The VCE reloads DCC at its
+// line wrap (huc6260.vhd:236), long before HBL falls, so the value sampled
+// here is the mode of the line about to be written. A game may switch mode on
+// any line (huc6260 MULTIRES), so the reader must use the bank's own mode, not
+// the live dcc -- that is one source line newer than the line being read.
+reg [1:0]       bank_dcc0 = 2'b0, bank_dcc1 = 2'b0;
 
 always @(posedge clk_sys) begin
     hbl_d <= hbl;
@@ -142,6 +148,8 @@ always @(posedge clk_sys) begin
     if (hbl_d && !hbl) begin              // blank -> active: new source line
         wr_sel <= ~wr_sel;
         wr_dot <= 0;
+        if (wr_sel) bank_dcc0 <= dcc;     // entering bank 0
+        else        bank_dcc1 <= dcc;     // entering bank 1
     end else if (ce && !hbl && wr_dot < LBUF_DEPTH) begin
         linebuf[{wr_sel, wr_dot[LBUF_AW-1:0]}] <= {r, g, b};
         wr_dot <= wr_dot + 1'b1;
@@ -152,17 +160,21 @@ always @(posedge clk_sys) begin
 end
 
 // ---------------------------------------------------------------------------
-// clk_pixel: 2-FF synchronise the two toggles (edge-detected) and the 2-bit
-// dot-clock select (a level -- changes at most once per frame on a mode switch,
-// read only by the resampler, sampled thousands of clk_pixel after it settles).
+// clk_pixel: 2-FF synchronise the two toggles (edge-detected) and the two
+// per-bank dot-clock values (#171). A bank's dcc changes only when the writer
+// enters that bank, i.e. as the reader leaves it (in horizontal blanking), and
+// then holds for a whole source line -- the resampler samples it once per
+// output line, at the content-window start, long after it settled.
 reg wsel_m = 1'b0, wsel_s = 1'b0, wsel_sd = 1'b0;
 reg fs_m   = 1'b0, fs_s   = 1'b0, fs_sd   = 1'b0;
-reg [1:0] dcc_m = 2'b0, dcc_s = 2'b0;
+reg [1:0] bdcc0_m = 2'b0, bdcc0_s = 2'b0;
+reg [1:0] bdcc1_m = 2'b0, bdcc1_s = 2'b0;
 
 always @(posedge clk_pixel) begin
-    wsel_m <= wr_sel;   wsel_s <= wsel_m;   wsel_sd <= wsel_s;
-    fs_m   <= fs_toggle; fs_s  <= fs_m;     fs_sd   <= fs_s;
-    dcc_m  <= dcc;       dcc_s <= dcc_m;
+    wsel_m  <= wr_sel;    wsel_s  <= wsel_m;   wsel_sd <= wsel_s;
+    fs_m    <= fs_toggle; fs_s    <= fs_m;     fs_sd   <= fs_s;
+    bdcc0_m <= bank_dcc0; bdcc0_s <= bdcc0_m;
+    bdcc1_m <= bank_dcc1; bdcc1_s <= bdcc1_m;
 end
 
 wire line_start_p  = wsel_s ^ wsel_sd;    // a new source line began (synced)
@@ -226,8 +238,12 @@ localparam integer STEP0  = (NDOT0  * (1 << FRAC) + H_CONT_W/2) / H_CONT_W;
 localparam integer STEP1  = (NDOT1  * (1 << FRAC) + H_CONT_W/2) / H_CONT_W;
 localparam integer STEP2  = (NDOT2C * (1 << FRAC) + H_CONT_W/2) / H_CONT_W;
 
-wire [21:0] step = (dcc_s == 2'b00) ? STEP0[21:0] :
-                   (dcc_s == 2'b01) ? STEP1[21:0] : STEP2[21:0];
+// #171: the mode of the line being READ (its bank's write-time dcc), latched
+// with the acc reset so it is fixed for the whole content window.
+wire [1:0]  rd_dcc = rd_bank ? bdcc1_s : bdcc0_s;
+reg  [1:0]  line_dcc = 2'b0;
+wire [21:0] step = (line_dcc == 2'b00) ? STEP0[21:0] :
+                   (line_dcc == 2'b01) ? STEP1[21:0] : STEP2[21:0];
 
 reg  [21:0] acc = 0;
 wire [LBUF_AW-1:0] rd_dot = acc[FRAC + LBUF_AW - 1 -: LBUF_AW];
@@ -238,9 +254,10 @@ reg         de_d, in_cont_d;
 always @(posedge clk_pixel) begin
     // acc restarts one pixel before the content window so rd_dot == 0 on the
     // first content pixel, then walks the mode's dot span across H_CONT_W.
-    if (ox == H_CONT_START - 1)
-        acc <= 22'd0;
-    else if (ox >= H_CONT_START && ox < H_CONT_START + H_CONT_W)
+    if (ox == H_CONT_START - 1) begin
+        acc      <= 22'd0;
+        line_dcc <= rd_dcc;
+    end else if (ox >= H_CONT_START && ox < H_CONT_START + H_CONT_W)
         acc <= acc + step;
 
     pix       <= linebuf[{rd_bank, rd_dot}];
