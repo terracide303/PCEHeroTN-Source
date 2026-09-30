@@ -971,13 +971,14 @@ wire       pad_run_w;   // #32: named so jcapture reads the very net joypad gets
 // button 3}: joystick[7:6] are buttons 3/4 (MSXnano-MiSTle top.v already
 // uses them as its turbo buttons on this same companion firmware), and
 // joystick_console[1:0] are R/L (hid.c btn_extra). The OSD list writes the
-// companion's existing "F" value (sys_ctrl.v system_autofire, reset 1):
-// 1 = 2 Buttons, 2 = 2 Turbo, so the reset value and the menu default agree.
+// companion's existing "F" value (sys_ctrl.v system_autofire): 0 = 2
+// Buttons, 1 = 2 Turbo. Must be 0,1 -- the firmware steps a list by
+// position (menu.c:1030), so 1/2 showed a blank entry on #175.
 // Quasi-static level from clk_pixel, 2-FF synced like osd_reset. Declared
 // here, ahead of the joypad port that uses it (no forward use in Gowin).
 wire [1:0] companion_system_autofire;   // driven by fpga_companion_inst
 (* async_reg = "true" *) reg [1:0] pad_turbo_sync = 2'b00;
-always @(posedge clk_sys) pad_turbo_sync <= {pad_turbo_sync[0], companion_system_autofire == 2'd2};
+always @(posedge clk_sys) pad_turbo_sync <= {pad_turbo_sync[0], companion_system_autofire == 2'd1};
 wire pad_turbo_en = pad_turbo_sync[1];
 
 joypad #(.MULTITAP(1)) joypad_inst (
