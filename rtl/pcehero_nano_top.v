@@ -4112,7 +4112,12 @@ end
 // width: 0" instead of the expected 58, since the probe was never
 // instantiated at all). Revert to 0 once this round's real question is
 // answered, same discipline as every round before it.
-localparam JCAPTURE = 1;
+//
+// 0 again, 2026-09-30 (#133): the #31 round was long answered and this was
+// never reverted. It frees jcapture's 3 BSRAM blocks (docs/BSRAM_BUDGET.md,
+// #170) -- #133's line buffer needs one of them -- and its logic, on a build
+// at CLS 85% / clk_sys +1.138 (#185). Instrument builds set it back to 1.
+localparam JCAPTURE = 0;
 
 // None of jcapture's outputs drive anything else in this design -- the host
 // reads captured samples over JTAG directly (the vdr shift register), which

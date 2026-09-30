@@ -125,17 +125,24 @@ module pce_scandoubler #(
 
 // ---------------------------------------------------------------------------
 // Line buffer (#133): a RING of 4 lines x LBUF_DEPTH dots x 9 bits {r,g,b} in
-// ONE 18 Kbit block -- the same one block the old 2-bank buffer used (it was
-// half empty: 2 x 512 x 9 = 9 Kbit). Written on clk_sys, read on clk_pixel; a
-// genuine CDC, safe because the writer is always in a lane the reader is not.
+// TWO 18 Kbit blocks (was one, half empty). Written on clk_sys, read on
+// clk_pixel; a genuine CDC, safe because the writer is always in a lane the
+// reader is not.
 //
-// SDPX9B with MIXED widths (prim_sim.v SDPX9B: BIT_WIDTH_0 / _1 independent):
-// port A writes 9 bits at 2048 deep, port B reads 36 bits at 512 deep. Entry
-// {dot, lane} is 9-bit word 4*dot + lane, so ONE read at `dot` returns all four
-// lanes, lane k in q[9k+8:9k]. That is how the CRT-Lite kernel gets its three
-// taps (line above, this line, line below) per output pixel from one port.
+// Two SDPX9B, each MIXED width: port A writes 9 bits (2K x 9), port B reads 18
+// bits (1K x 18). Block j holds lanes 2j and 2j+1, entry {dot, lane[0]} = 9-bit
+// word 2*dot + lane[0], so ONE read at `dot` returns both of its lanes. The two
+// blocks together give all four lanes per read: that is how the CRT-Lite kernel
+// gets its three taps (line above, this line, line below) per output pixel.
+//
+// NOT one block read 36 wide: UG285 Table 2-4 (semi-dual port, 18 Kbit) allows
+// port B only 2K x 9 or 1K x 18. e45d8e0 did write-9/read-36 in one block --
+// it synthesised with no warning and prim_sim.v simulated it, and on silicon
+// the taps came back scrambled (Dennis 2026-09-30: "scanlines far apart like
+// shadows ... on the left it was different from the right"). write-9/read-18 is
+// a "Yes" in that table.
 // Instantiated, not inferred: Gowin does not infer mixed-width RAM.
-localparam integer LB_AW = 9;             // 512 dots, the block's 36-bit depth
+localparam integer LB_AW = 9;             // 512 dots per lane
 
 reg [LBUF_AW:0] wr_dot    = 0;
 reg             hbl_d     = 1'b1;
@@ -321,33 +328,39 @@ always @(posedge clk_pixel) begin
         acc <= acc + step;
 end
 
-// The block. Port B's output register is the pipeline stage the old
-// `pix <= linebuf[...]` was: lb_q is valid one clock after rd_dot.
+// The blocks. Port B's output register is the pipeline stage the old
+// `pix <= linebuf[...]` was: lb_q is valid one clock after rd_dot. lb_q keeps
+// lane k in [9k+8:9k].
 wire [35:0] lb_q;
 wire [LB_AW-1:0] rd_dot9 = rd_dot;        // zero-extends when LBUF_AW < 9
 
-SDPX9B #(
-    .READ_MODE   (1'b0),                  // bypass: one clock, as before
-    .BIT_WIDTH_0 (9),                     // A: write 9 bits, 2048 deep
-    .BIT_WIDTH_1 (36),                    // B: read 36 bits = 4 lanes, 512 deep
-    .BLK_SEL_0   (3'b000),
-    .BLK_SEL_1   (3'b000),
-    .RESET_MODE  ("SYNC")
-) linebuf (
-    .CLKA    (clk_sys),
-    .CEA     (lb_we),
-    .ADA     ({wr_dot9, wr_lane, 3'b000}),   // 9-bit port: address in [13:3]
-    .DI      ({27'd0, r, g, b}),
-    .BLKSELA (3'b000),
-    .RESETA  (1'b0),
-    .CLKB    (clk_pixel),
-    .CEB     (1'b1),
-    .ADB     ({rd_dot9, 5'b00000}),          // 36-bit port: address in [13:5]
-    .DO      (lb_q),
-    .BLKSELB (3'b000),
-    .RESETB  (1'b0),
-    .OCE     (1'b1)
-);
+genvar lj;
+generate for (lj = 0; lj < 2; lj = lj + 1) begin : g_lb
+    wire [35:0] q;
+    SDPX9B #(
+        .READ_MODE   (1'b0),              // bypass: one clock, as before
+        .BIT_WIDTH_0 (9),                 // A: write 9 bits, 2K deep
+        .BIT_WIDTH_1 (18),                // B: read 18 bits = 2 lanes, 1K deep
+        .BLK_SEL_0   (3'b000),
+        .BLK_SEL_1   (3'b000),
+        .RESET_MODE  ("SYNC")
+    ) linebuf (
+        .CLKA    (clk_sys),
+        .CEA     (lb_we && (wr_lane[1] == lj)),
+        .ADA     ({1'b0, wr_dot9, wr_lane[0], 3'b000}),  // 9-bit port: [13:3]
+        .DI      ({27'd0, r, g, b}),
+        .BLKSELA (3'b000),
+        .RESETA  (1'b0),
+        .CLKB    (clk_pixel),
+        .CEB     (1'b1),
+        .ADB     ({1'b0, rd_dot9, 4'b0000}),             // 18-bit port: [13:4]
+        .DO      (q),
+        .BLKSELB (3'b000),
+        .RESETB  (1'b0),
+        .OCE     (1'b1)
+    );
+    assign lb_q[18*lj +: 18] = q[17:0];
+end endgenerate
 
 wire [8:0] q_own = lb_q[9*line_own +: 9];
 wire [8:0] q_prv = lb_q[9*line_prv +: 9];
