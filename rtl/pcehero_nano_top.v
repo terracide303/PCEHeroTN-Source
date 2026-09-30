@@ -2190,6 +2190,39 @@ pce_scandoubler #(
     .vsync     (sd_vsync)
 );
 
+// #157 (Dennis 2026-09-30: "build it with the color bars"): until the first
+// SD load, the picture is 8 vertical colour bars instead of black. Replaces
+// sd_rgb BEFORE the OSD, so the F12 menu still draws on top. no_cart_hold is
+// clk_sys (cart_loaded, set on sdc_load_done) -> 2-FF sync into clk_pixel;
+// it is a quasi-static level (changes once per power-up). idle_hx counts
+// active pixels on the line (sd_de, 720 wide -- pce_scandoubler H_ACT_W),
+// 90 per bar. 75% bars: white, yellow, cyan, green, magenta, red, blue, black.
+// No block RAM.
+reg  [1:0] idle_sync = 2'b00;
+always @(posedge clk_pixel) idle_sync <= {idle_sync[0], no_cart_hold};
+wire       idle_bars = idle_sync[1];
+
+reg  [9:0] idle_hx = 10'd0;
+always @(posedge clk_pixel) idle_hx <= sd_de ? idle_hx + 10'd1 : 10'd0;
+
+reg  [2:0] idle_bar;
+always @* begin
+    if      (idle_hx <  10'd90)  idle_bar = 3'd0;
+    else if (idle_hx < 10'd180)  idle_bar = 3'd1;
+    else if (idle_hx < 10'd270)  idle_bar = 3'd2;
+    else if (idle_hx < 10'd360)  idle_bar = 3'd3;
+    else if (idle_hx < 10'd450)  idle_bar = 3'd4;
+    else if (idle_hx < 10'd540)  idle_bar = 3'd5;
+    else if (idle_hx < 10'd630)  idle_bar = 3'd6;
+    else                         idle_bar = 3'd7;
+end
+
+// R = bars 0,1,4,5; G = bars 0-3; B = bars 0,2,4,6 -- 0xC0 = 75%
+wire [7:0] idle_r = (idle_bar == 3'd0 || idle_bar == 3'd1 || idle_bar == 3'd4 || idle_bar == 3'd5) ? 8'hC0 : 8'h00;
+wire [7:0] idle_g = (idle_bar <= 3'd3) ? 8'hC0 : 8'h00;
+wire [7:0] idle_b = (idle_bar[0] == 1'b0 && idle_bar != 3'd7) ? 8'hC0 : 8'h00;
+wire [23:0] pic_rgb = idle_bars ? {idle_r, idle_g, idle_b} : sd_rgb;
+
 // ---------------------------------------------------------------------------
 // #34: HDMI AUDIO FRONT-END.  48 kHz clk_audio as a PHASE ACCUMULATOR, never an
 // integer divide -- an integer divide runs the stream fast and sinks drop a
@@ -2371,9 +2404,9 @@ osd_u8g2 osd_u8g2_inst (
     .x_offset (-12'sd64),
     .y_offset (10'sd15),
 
-    .r_in (sd_rgb[23:18]),
-    .g_in (sd_rgb[15:10]),
-    .b_in (sd_rgb[7:2]),
+    .r_in (pic_rgb[23:18]),   // #157: idle colour bars before the first load
+    .g_in (pic_rgb[15:10]),
+    .b_in (pic_rgb[7:2]),
 
     .r_out (osd_r6),
     .g_out (osd_g6),
