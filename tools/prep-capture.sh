@@ -29,8 +29,13 @@ if [ -n "$PI" ] && ! git -C "$PI" rev-parse --is-inside-work-tree >/dev/null 2>&
   PI=""
 fi
 
+# #166 (Dennis 2026-09-30): all dev work lives on the `dev` branch; main stays
+# on RC1 until a dev build is tested OK. Trials run from dev. Override with
+# PREP_BRANCH=main to check a release build.
+BR="${PREP_BRANCH:-dev}"
+
 git -C "$MAIN" fetch -q origin 2>/dev/null \
-  || say "WARN  could not fetch origin -- the up-to-date checks run against a possibly stale origin/main"
+  || say "WARN  could not fetch origin -- the up-to-date checks run against a possibly stale origin/$BR"
 
 # The checkout the analyzer actually reads its .gao/.rao from. With the second
 # worktree still in place that is .prog-instance; once #83 lands it is the main
@@ -66,13 +71,19 @@ else
   say "note  analyzer checkout = main (single checkout, #83 done)"
 fi
 
-# The analyzer checkout must be up to date with origin/main either way -- a stale
+# The analyzer checkout must be on $BR and up to date with origin/$BR -- a stale
 # checkout serves a stale .rao whether or not there is a second worktree.
-BEHIND=$(git -C "$ANA" rev-list --count HEAD..origin/main 2>/dev/null || echo "?")
-if [ "$BEHIND" = "0" ]; then
-  say "ok    analyzer checkout is up to date with origin/main"
+CUR=$(git -C "$ANA" branch --show-current 2>/dev/null)
+if [ "$CUR" = "$BR" ]; then
+  say "ok    analyzer checkout is on $BR"
 else
-  say "FAIL  analyzer checkout is $BEHIND commit(s) behind origin/main -- pull before capturing"; fail=1
+  say "FAIL  analyzer checkout is on '$CUR', expected '$BR' (#166) -- set PREP_BRANCH to override"; fail=1
+fi
+BEHIND=$(git -C "$ANA" rev-list --count HEAD..origin/$BR 2>/dev/null || echo "?")
+if [ "$BEHIND" = "0" ]; then
+  say "ok    analyzer checkout is up to date with origin/$BR"
+else
+  say "FAIL  analyzer checkout is $BEHIND commit(s) behind origin/$BR -- pull before capturing"; fail=1
 fi
 
 if cmp -s "$ANA/pcehero_nano.gao" "$ANA/pcehero_nano.rao"; then
