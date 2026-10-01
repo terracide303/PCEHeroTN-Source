@@ -1220,6 +1220,22 @@ end
 wire        companion_sdc_core_rw_reply_toggle;
 wire [31:0] companion_sdc_core_rw_reply_psector;
 
+// #189: the two FPGA -> on-board-BL616 outputs are held still once an external
+// companion (the shield's RP2040) has been seen, using the companion's own rule
+// (fpga_companion.v spi_ext: m0s[2] driven low once = external MCU present, for
+// good). Why: Darius, first Tang, same board -- 42bc296 (CRT doubler, no BL616
+// pins) OK, fed7ab0 (pins, old doubler) OK, 93e1e32 (both) green screen in
+// minutes with the CPU and sound still running. spi_dir mirrors every byte the
+// FPGA sends to EITHER companion, so with the shield it was toggling a pin for
+// nothing. Leading hypothesis, not proven: that switching noise plus the
+// doubler's activity against the standing #121 SDRAM DQ margin. With no shield
+// the pins must toggle; they drive at 4 mA (pcehero_nano.cst) to cut the noise.
+wire bl616_dir, bl616_irqn;
+reg  companion_ext = 1'b0;                 // power-on 0, never cleared
+always @(posedge clk_pixel) if (m0s[2] == 1'b0) companion_ext <= 1'b1;
+assign spi_dir  = companion_ext ? 1'b0 : bl616_dir;
+assign spi_irqn = companion_ext ? 1'b1 : bl616_irqn;
+
 fpga_companion fpga_companion_inst (
     .clk   (clk_pixel),
     .reset (~pll_locked),
@@ -1229,9 +1245,9 @@ fpga_companion fpga_companion_inst (
     .m0s      (m0s),
     .spi_sclk (spi_sclk),
     .spi_csn  (spi_csn),
-    .spi_dir  (spi_dir),     // #189: to the on-board BL616, pin 75
+    .spi_dir  (bl616_dir),   // #189: to the on-board BL616 via spi_dir (pin 75)
     .spi_dat  (spi_dat),
-    .spi_irqn (spi_irqn),
+    .spi_irqn (bl616_irqn),  // #189: via spi_irqn (pin 69)
 
     .keyboard          (companion_keyboard),   // #32: unconsumed again --
                                                 // reverted, see joypad_inst's
