@@ -161,15 +161,21 @@ module pcehero_nano_top (
     // way, only which physical MCU answers it). Pins cross-checked against
     // MSXnano-MiSTle/fpga/tang9k.cst and CoreSwitch's own coreswitch.cst --
     // both already proven on this exact GW2AR-18C package/chip, not new
-    // pin assignments. spi_dir intentionally left unconnected at the
-    // instantiation below, matching MSXHeroTN's own proven-working
-    // configuration (its own comment: "pin 75 reassigned to DB9 fire-2" on
-    // that board -- we have no such shield conflict, but there's no
-    // working example of spi_dir actually wired to anything either, so
-    // this doesn't invent a new configuration).
+    // pin assignments.
+    //
+    // #189: spi_dir (FPGA -> on-board BL616 data) and spi_irqn are now wired
+    // the way MiSTeryNano wires them for FPGA Partner (the FPGA-Companion
+    // firmware on the Tang's own BL616): spi_dir pin 75, spi_irqn pin 69
+    // (MiSTeryNano src/tang/nano20k/atarist.cst). Before #189 spi_dir was
+    // left unconnected (copied from MSXHeroTN, whose pin 75 is a DB9 line)
+    // and spi_irqn sat on pin 48 -- so the BL616 could send but never read,
+    // and never saw an interrupt. The shield's RP2040 is unaffected: it gets
+    // data and interrupt on m0s[0] / m0s[4] (fpga_companion.v drives both
+    // routes at once, and spi_ext picks the inputs, as MiSTeryNano does).
     input  wire       spi_sclk,
     input  wire       spi_csn,
     input  wire       spi_dat,
+    output wire       spi_dir,
     output wire       spi_irqn,
     inout  wire [4:0] m0s,
 
@@ -1223,7 +1229,7 @@ fpga_companion fpga_companion_inst (
     .m0s      (m0s),
     .spi_sclk (spi_sclk),
     .spi_csn  (spi_csn),
-    .spi_dir  (),            // unconnected -- see the port comment above
+    .spi_dir  (spi_dir),     // #189: to the on-board BL616, pin 75
     .spi_dat  (spi_dat),
     .spi_irqn (spi_irqn),
 

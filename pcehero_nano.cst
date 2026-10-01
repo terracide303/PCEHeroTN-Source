@@ -66,18 +66,21 @@ IO_PORT "s2" IO_TYPE=LVCMOS33 PULL_MODE=UP;
 // RP2040 (Dennis's call, 2026-09-22: RP2040 first). Pins cross-checked
 // against MSXnano-MiSTle/fpga/tang9k.cst on the SAME GW2AR-18C
 // package/chip -- already proven there (spi_sclk=13 verified free in that
-// board's own base cst too), not new assignments. spi_dir has no IO_LOC
-// here either, matching that same working reference (there it's pin 75,
-// reassigned there to a DB9 line their shield needs; we have no such
-// conflict, but there's no working example of spi_dir wired to anything,
-// so leaving it unconnected doesn't invent a new configuration).
+// board's own base cst too), not new assignments. spi_dir / spi_irqn:
+// see #189 below.
 IO_LOC  "spi_sclk" 13;
 IO_PORT "spi_sclk" PULL_MODE=UP IO_TYPE=LVCMOS33;
 IO_LOC  "spi_csn" 86;
 IO_PORT "spi_csn" PULL_MODE=UP IO_TYPE=LVCMOS33;
 IO_LOC  "spi_dat" 76;
 IO_PORT "spi_dat" PULL_MODE=UP IO_TYPE=LVCMOS33;
-IO_LOC  "spi_irqn" 48;
+// #189: spi_dir and spi_irqn as MiSTeryNano src/tang/nano20k/atarist.cst has
+// them for the on-board BL616 (FPGA Partner): dir 75, irqn 69 ("USB-C UART TX
+// output" there). Was: no spi_dir, spi_irqn on 48. The shield's RP2040 uses
+// m0s[0]/m0s[4] for these, not these pins.
+IO_LOC  "spi_dir" 75;
+IO_PORT "spi_dir" PULL_MODE=NONE DRIVE=8 IO_TYPE=LVCMOS33;
+IO_LOC  "spi_irqn" 69;
 IO_PORT "spi_irqn" PULL_MODE=NONE DRIVE=8 IO_TYPE=LVCMOS33;
 
 // M0S Dock (external companion alternative to the on-board MCU; m0s[2]
