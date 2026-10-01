@@ -2299,8 +2299,7 @@ pce_scandoubler #(
     .rgb       (sd_rgb),
     .de        (sd_de),
     .hsync     (sd_hsync),
-    .vsync     (sd_vsync),
-    .crt_en    (crt_en)       // #133: CRT-Lite beam kernel (OSD "Scanlines")
+    .vsync     (sd_vsync)
 );
 
 // #157 (Dennis 2026-09-30: "build it with the color bars"): until the first
