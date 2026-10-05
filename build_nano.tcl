@@ -187,7 +187,15 @@ set_option -rw_check_on_ram 1
 # interactively) -- 2 is the actual max here. -route_option 2 is genuinely the
 # documented max. -timing_driven was implicit via the SDC but made explicit here.
 set_option -timing_driven 1
-set_option -place_option 2
+# #189 (Dennis 2026-10-05: "make sure we always use this layout"): place_option 0,
+# not 2. The SAME tree c201470 gave false background collisions in Darius at
+# place 2 (#193, CheckSum 0x22A0) and played clean at place 0 (#194 pvB, 0x89BB),
+# with TNS 0/0 on every functional clock in both. So some path is placement-
+# sensitive and STA does not show it -- this setting does NOT fix that, it only
+# picks a placer mode that worked once. Any RTL change re-places the whole chip;
+# every release build still needs the Darius check (#195). place 1 = place 2 here
+# (pvA was byte-identical to #193, as in #142).
+set_option -place_option 0
 set_option -route_option 2
 
 run all
