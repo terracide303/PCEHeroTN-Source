@@ -298,6 +298,16 @@ architecture rtl of HUC6270 is
 	end record;
 	type SpriteCache_t is array (0 to MAX_SPRITES-1) of Sprite_r;
 	signal SPR_CACHE		: SpriteCache_t;
+	-- #195 (2026-10-05): keep the sprite cache out of block RAM. It is read
+	-- without a clock (SPR <= SPR_CACHE(SPR_FETCH_CNT) below), which distributed
+	-- RAM does natively; block RAM needs synthesis to retime the read. Since
+	-- JCAPTURE went to 0 (73bea5b) freed blocks, every build has had "VDC0 own
+	-- row BSRAM 2" (#186+) and every such build showed graphics/collision faults
+	-- (Darius green / false collisions, Mr Heli, Gradius, Ninja Warriors garbage
+	-- on RC2); every build before (RC1, 8b02f69, cae4529) was clean. Synthesis
+	-- attribute only, no logic change.
+	attribute syn_ramstyle : string;
+	attribute syn_ramstyle of SPR_CACHE : signal is "distributed_ram";
 	signal SPR				: Sprite_r;
 	signal SPR_EVAL 		: std_logic;
 	signal SPR_EVAL_X		: unsigned(7 downto 0);
