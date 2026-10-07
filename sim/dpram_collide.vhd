@@ -222,9 +222,16 @@ begin
 
     -- #207 collision counter (sim only)
     process (clock)
-        variable n : natural := 0;
-        variable nxt : natural := 1;
         variable wa, wb, na, nb : natural := 0;
+        -- collisions by direction: a_wr = a writes while b reads (q_b at
+        -- risk), b_wr = b writes while a reads (q_a at risk), ww = both write.
+        -- Whether a hit matters depends on whether the READING port's q is
+        -- used at that instance -- read the port map.
+        type cnt_t is array (1 to 3) of natural;
+        variable c   : cnt_t := (others => 0);
+        variable nxt : cnt_t := (others => 1);
+        variable d   : integer;
+        constant DNAME : string(1 to 12) := "a_wr" & "b_wr" & "ww  ";
     begin
         if rising_edge(clock) then
             -- coverage: a zero collision count means nothing unless the ports
@@ -245,15 +252,18 @@ begin
             end if;
             if enable_a = '1' and enable_b = '1' and address_a = address_b
                and (we_a = '1' or we_b = '1') then
-                n := n + 1;
-                if n <= 3 or n = nxt then
-                    report "COLLIDE " & dpram'path_name & " n=" & integer'image(n)
+                if we_a = '1' and we_b = '1' then d := 3;
+                elsif we_a = '1' then d := 1;
+                else d := 2;
+                end if;
+                c(d) := c(d) + 1;
+                if c(d) <= 3 or c(d) = nxt(d) then
+                    report "COLLIDE " & dpram'path_name & " " & DNAME(4*d-3 to 4*d)
+                         & " n=" & integer'image(c(d))
                          & " addr=" & integer'image(to_integer(unsigned(address_a)))
-                         & " we_a=" & std_logic'image(we_a) & " we_b=" & std_logic'image(we_b)
-                         & " cs_a=" & std_logic'image(cs_a) & " cs_b=" & std_logic'image(cs_b)
                          severity note;
                 end if;
-                if n = nxt then nxt := nxt * 2; end if;
+                if c(d) = nxt(d) then nxt(d) := nxt(d) * 2; end if;
             end if;
         end if;
     end process;
