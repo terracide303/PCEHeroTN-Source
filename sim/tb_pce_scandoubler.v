@@ -118,6 +118,9 @@ module tb_pce_scandoubler;
         .H_ACT_START(4), .H_ACT_W(92),
         .V_ACT_START(4), .V_ACT_H(40),
         .H_CONT_START(HCS), .H_CONT_W(HCW),
+        // #207: T0 = HCS - 36 = -26 clk_pixel, inside this geometry's
+        // collision-free range (writer 128 - OLINE 100 - HCW 80 = -52, 0)
+        .H_RD_ALIGN(36),
         .V_CONTENT_START(6), .SRC_H(20),
         .LBUF_DEPTH(64), .LBUF_AW(6),
         .NDOT0(ND0), .NDOT1(ND1), .NDOT2(ND2),
@@ -224,6 +227,10 @@ module tb_pce_scandoubler;
     // #133: four lanes in a ring, the writer steps one lane per source line
     reg        hbl_tb_d = 1;
     reg [1:0]  tb_lane = 0;
+    // #207: the writer's lane as the DUT latches it, one pixel before the content
+    // window -- the second row of a pair now straddles the next line start.
+    reg [1:0]  tb_lane_l = 0;
+    always @(posedge clk_pixel) if (dut.ox == HCS - 1) tb_lane_l <= tb_lane;
     reg [1:0]  tb_mode [0:3];
     reg        tb_vbl  [0:3];                     // #160
     integer    tb_vline [0:3];                    // #133: source v_cnt held by each lane
@@ -248,16 +255,16 @@ module tb_pce_scandoubler;
         if (mf_on && dut.oy >= 6 && dut.oy < 6 + 40) begin
             if (dut.ox == HCS && dut.rd_dot != 0) mf_left_bad = mf_left_bad + 1;
             if (dut.ox == HCS + HCW - 1) begin
-                mf_exp   = ndot_of(tb_mode[dut.rd_bank]);
+                mf_exp   = ndot_of(tb_mode[dut.line_own]);
                 mf_lines = mf_lines + 1;
-                mf_seen[tb_mode[dut.rd_bank] == 2'b00 ? 0 :
-                        tb_mode[dut.rd_bank] == 2'b01 ? 1 : 2] =
-                    mf_seen[tb_mode[dut.rd_bank] == 2'b00 ? 0 :
-                            tb_mode[dut.rd_bank] == 2'b01 ? 1 : 2] + 1;
+                mf_seen[tb_mode[dut.line_own] == 2'b00 ? 0 :
+                        tb_mode[dut.line_own] == 2'b01 ? 1 : 2] =
+                    mf_seen[tb_mode[dut.line_own] == 2'b00 ? 0 :
+                            tb_mode[dut.line_own] == 2'b01 ? 1 : 2] + 1;
                 if (dut.rd_dot < mf_exp - 3 || dut.rd_dot > mf_exp - 1) begin
                     if (mf_bad < 4)
                         $display("  MISMATCH oy=%0d bank written dcc=%02b want ~%0d got rd_dot=%0d",
-                                 dut.oy, tb_mode[dut.rd_bank], mf_exp - 1, dut.rd_dot);
+                                 dut.oy, tb_mode[dut.line_own], mf_exp - 1, dut.rd_dot);
                     mf_bad = mf_bad + 1;
                 end
             end
@@ -270,10 +277,10 @@ module tb_pce_scandoubler;
         if (ov_on && dut.oy >= 6 && dut.oy < 6 + 40 && dut.in_v && dut.ox == probe_ox) begin
             ov_lines = ov_lines + 1;
             if (rgb == 24'h000000) ov_black = ov_black + 1;
-            if ((rgb == 24'h000000) != tb_vbl[dut.rd_bank]) begin
+            if ((rgb == 24'h000000) != tb_vbl[dut.line_own]) begin
                 if (ov_bad < 4)
                     $display("  MISMATCH oy=%0d bank vbl=%0d rgb=%06h",
-                             dut.oy, tb_vbl[dut.rd_bank], rgb);
+                             dut.oy, tb_vbl[dut.line_own], rgb);
                 ov_bad = ov_bad + 1;
             end
         end
@@ -310,7 +317,7 @@ module tb_pce_scandoubler;
             end
             if (dut.oy >= 6 && dut.oy < 6 + 40 && dut.ox == probe_ox) begin
                 // taps
-                e_own = tb_lane - 2'd2; e_prv = tb_lane - 2'd3; e_nxt = tb_lane - 2'd1;
+                e_own = tb_lane_l - 2'd2; e_prv = tb_lane_l - 2'd3; e_nxt = tb_lane_l - 2'd1;
                 e_p = tb_vbl[e_prv] ? 9'd0 : (tb_mode[e_prv] != tb_mode[e_own]) ? dut.k_own
                     : {tb_vline[e_prv][2:0], dut.k_own[5:3], 3'b101};
                 e_n = tb_vbl[e_nxt] ? 9'd0 : (tb_mode[e_nxt] != tb_mode[e_own]) ? dut.k_own
@@ -318,11 +325,11 @@ module tb_pce_scandoubler;
                 if (tb_vbl[e_prv] || tb_vbl[e_nxt]) cl_black = cl_black + 1;
                 if (tb_mode[e_prv] != tb_mode[e_own] || tb_mode[e_nxt] != tb_mode[e_own]) cl_self = cl_self + 1;
                 cl_taps = cl_taps + 1;
-                if (dut.rd_bank !== e_own || dut.k_own[8:6] !== tb_vline[e_own][2:0] ||
+                if (dut.line_own !== e_own || dut.k_own[8:6] !== tb_vline[e_own][2:0] ||
                     dut.k_own[2:0] !== 3'b101 || dut.k_prv !== e_p || dut.k_nxt !== e_n) begin
                     if (cl_tapbad < 4)
                         $display("  MISMATCH #133 taps oy=%0d lane=%0d want %0d | own=%03o prv=%03o nxt=%03o want own.r=%0d prv=%03o nxt=%03o",
-                                 dut.oy, dut.rd_bank, e_own, dut.k_own, dut.k_prv, dut.k_nxt,
+                                 dut.oy, dut.line_own, e_own, dut.k_own, dut.k_prv, dut.k_nxt,
                                  tb_vline[e_own][2:0], e_p, e_n);
                     cl_tapbad = cl_tapbad + 1;
                 end

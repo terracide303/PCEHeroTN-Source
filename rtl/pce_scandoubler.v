@@ -85,6 +85,10 @@ module pce_scandoubler #(
     parameter H_CONT_START    = 95,
     parameter H_CONT_W        = 720,
     parameter V_CONTENT_START = 40,
+
+    // #207: the value ox is set to at the synced source line start, i.e. where
+    // the output rows sit against the writer. See "READ PHASE" below.
+    parameter H_RD_ALIGN      = 190,
     parameter SRC_H           = 240,
 
     parameter LBUF_DEPTH      = 512,   // max source dots buffered per line
@@ -226,38 +230,58 @@ wire [1:0] rd_wlane = {wlg_s[1], wlg_s[1] ^ wlg_s[0]};
 // Which lane is displayed. Plain doubling shows the newest finished line
 // (wlane-1), exactly as the old ping-pong did. CRT-Lite needs the line BELOW as
 // well, and the newest finished one is the only one it can be -- the writer's
-// own line is still being written, and in the first output row of the pair the
-// reader runs AHEAD of the writer for all but the left ~17% of the dots. So
-// with CRT-Lite on, the picture is one source line later (2 output rows lower).
+// own line is still being written. So with CRT-Lite on, the picture is one
+// source line later (2 output rows lower).
 wire [1:0] rd_bank = rd_wlane - 2'd1 - {1'b0, crt_en};
 
 // ---------------------------------------------------------------------------
-// clk_pixel: raster counters. ox realigns to 0 at each source line start and
-// self-wraps at OLINE-1 mid-pair (the two agree -- OLINE*2 == the source line).
-// oy is zeroed once per frame at the synced source VSYNC edge, on the next line
-// boundary, i.e. in vertical blanking. pair_row: 0 in the first output line of
-// a source line (the TOP row of the pair), 1 in the second.
+// READ PHASE (#207). Port B reads 18-bit word rd_dot of BOTH blocks on every
+// clk_pixel, and one of them always holds the writer's lane (its partner lane
+// is one the reader needs). UG285 3.3 note [1]: a read and a write to the same
+// address at the same time is not allowed. With ox realigned to 0 at the line
+// start (as through 93e1e32), the reader's first row started 95 clocks after the
+// writer, ran faster and overtook it ~13% in: one same-word read/write per
+// source line, every mode, Scanlines Off too (sim/tb_sd_collide.v: 78-82 per 80
+// lines; the cae4529 doubler, which never reads the writer's bank: 0).
+//
+// So the rows are placed where they never meet the writer's dot. In clk_pixel,
+// writer dot d of a line lands at 1440*d/n after the line start (n = dots), the
+// reader walks the content window in 720 clocks, rows OLINE = 910 apart. With
+// the first row's content starting T0 after the line start, the reader stays
+// ahead in that row iff T0 < 0, and does not catch the writer in the second row
+// iff T0 + 910 + 720 > 1440, i.e. T0 > -190. ox := H_RD_ALIGN at the line start
+// puts T0 = H_CONT_START - H_RD_ALIGN = -95, mid-range: ~35 dots clear at the
+// tightest point. The rows held at the last dot between windows ([T0+720,
+// T0+910) and [T0+1630, T0+1820)) miss the writer's last dot at 1440 too.
+//
+// The line start therefore falls mid-row: it only re-phases ox; rows begin at
+// the ox wrap, the first one after a line start is row 0 of the pair. oy is
+// zeroed once per frame, after the synced source VSYNC edge, on a row-0
+// boundary, so output lines 2M and 2M+1 always show the same source line.
 reg [11:0] ox = 0;
 reg [9:0]  oy = 0;
 reg        vs_pending = 1'b0;
 reg        pair_row   = 1'b0;
+reg        ls_seen    = 1'b0;   // a line start since the last row boundary
 
-wire oline_start = line_start_p | (ox == OLINE-1);
+wire oline_start = (ox == OLINE-1);
 
 always @(posedge clk_pixel) begin
     if (frame_start_p) vs_pending <= 1'b1;
 
     if (oline_start) begin
         ox       <= 12'd0;
-        pair_row <= !line_start_p;
-        if (vs_pending) begin
+        pair_row <= !ls_seen;
+        ls_seen  <= line_start_p;
+        if (vs_pending && ls_seen) begin
             oy         <= 10'd0;
             vs_pending <= 1'b0;
         end else begin
             oy <= oy + 1'b1;
         end
     end else begin
-        ox <= ox + 1'b1;
+        if (line_start_p) ls_seen <= 1'b1;
+        ox <= line_start_p ? H_RD_ALIGN[11:0] : ox + 1'b1;
     end
 end
 
