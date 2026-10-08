@@ -39,7 +39,9 @@ module sdram_model #(parameter POISON = 32'hDEADBEEF,
     // BURST_LEN-word-aligned boundary, which is what JEDEC sequential
     // bursts do and is also the only case this project's controller ever
     // issues (always BURST_LEN-aligned starting addresses).
-    parameter integer BURST_LEN = 1
+    parameter integer BURST_LEN = 1,
+    // #227: CAS latency 2 or 3 -- 3 adds one more output stage (p2/d2).
+    parameter integer CAS_LAT = 2
 ) (
     input  wire        clk,
     inout  wire [31:0] dq,
@@ -65,8 +67,16 @@ module sdram_model #(parameter POISON = 32'hDEADBEEF,
     wire [2:0] cmd = {ras_n, cas_n, we_n};
 
     // CAS 2
-    reg [31:0] p0, p1; reg d0, d1;
-    assign dq = d1 ? p1 : 32'bz;
+    reg [31:0] p0, p1, p2; reg d0, d1, d2 = 1'b0;
+    // #227: read DQM is enforced too. DQM sampled at edge n masks the beat
+    // the chip presents at edge n+2 (read DQM latency 2, any CL); a masked
+    // lane is high-Z, so a controller that unmasks the wrong cycles reads z.
+    reg [3:0] dqm_d = 4'hF;
+    reg [3:0] ln1 = 4'h0, ln2 = 4'h0;
+    wire [3:0] ln = (CAS_LAT == 3) ? ({4{d2}} & ln2) : ({4{d1}} & ln1);
+    wire [31:0] pq = (CAS_LAT == 3) ? p2 : p1;
+    assign dq = {ln[3] ? pq[31:24] : 8'bz, ln[2] ? pq[23:16] : 8'bz,
+                 ln[1] ? pq[15: 8] : 8'bz, ln[0] ? pq[ 7: 0] : 8'bz};
 
     integer n_wr = 0, n_rd = 0;
 
@@ -81,6 +91,10 @@ module sdram_model #(parameter POISON = 32'hDEADBEEF,
     initial begin burst_left = 3'd0; burst_addr = 23'd0; end
 
     always @(posedge clk) begin
+        p2 <= p1; d2 <= d1;   // #227 CL3 stage
+        dqm_d <= dqm;
+        ln1 <= ~dqm_d;        // CL2: the beat driven after this edge
+        ln2 <= ~dqm_d;        // CL3: same rule, one stage later
         p1 <= p0; d1 <= d0; p0 <= 32'bx; d0 <= 1'b0;
 
         if (burst_left != 3'd0) begin

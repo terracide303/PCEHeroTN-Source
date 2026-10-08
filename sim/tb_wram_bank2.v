@@ -27,6 +27,13 @@
 //
 // Build / run:  sh sim/run_wram_bank2.sh
 `timescale 1ns/1ps
+// #227: `define CL3 runs the engine + model at CAS latency 3 (and, in the
+// clk_sys benches, clk_ram at 129.6 MHz / 3:1). Default = CL2, as shipped.
+`ifdef CL3
+  `define B2_CL 3
+`else
+  `define B2_CL 2
+`endif
 
 module tb_wram_bank2;
     // 1 => DUT keeps the #103 pre-fix W_REL exit (release on the strobes
@@ -43,7 +50,14 @@ module tb_wram_bank2;
 
     reg clk_sys = 0, clk_ram = 0, rstn = 0;
     always #11.574   clk_sys = ~clk_sys;   // 43.2 MHz, unchanged
-    always #3.858025 clk_ram = ~clk_ram;   // 129.6 MHz -- the real board's clk_ram (#14, 2026-09-20, was 86.4/2:1, now 3:1)
+    // #227: was 129.6 at CL2 -- stale since #130 reverted the board to 86.4.
+`ifdef CL3
+    always #3.858025 clk_ram = ~clk_ram;  // #227: 129.6 MHz, 3:1, CL3
+    `define B2_HZ 129_600_000
+`else
+    always #5.787  clk_ram = ~clk_ram;    // 86.4 MHz, 2:1 -- the shipped build
+    `define B2_HZ 86_400_000
+`endif
 
     // ---- flash + reference image ---------------------------------------
     wire mspi_sclk, mspi_cs, mspi_mosi, mspi_miso;
@@ -61,6 +75,7 @@ module tb_wram_bank2;
     wire [7:0]  rom_do;  wire rom_rdy_ldr, rom_hit;
     reg  [21:0] rom_a = 0;  reg rom_rd = 0;
     wire [7:0]  ldr_ram_dout;  wire [31:0] ldr_ram_dout_w;  wire ldr_ram_busy;
+    wire [31:0] ldr_ram_dout_w2;  // #227: #wideline
 
     reg [3:0] cke = 0;
     wire rom_clken = (cke == 0);
@@ -73,6 +88,7 @@ module tb_wram_bank2;
         .ram_addr(ldr_addr), .ram_din(ldr_din), .ram_din16(ldr_din16),
         .ram_wword(ldr_wword), .ram_req(ldr_req), .ram_write(ldr_write),
         .ram_dout(ldr_ram_dout), .ram_dout_w(ldr_ram_dout_w), .ram_busy(ldr_ram_busy),
+        .ram_dout_w2(ldr_ram_dout_w2),  // #227: #wideline
         // #31 round 22: rom_loader.v no longer has an SD-write port at all
         // (moved to its own dedicated pce_sdram_bank2.v port, see
         // rtl/sdc_write_bridge.v) -- nothing to tie off here any more.
@@ -83,15 +99,18 @@ module tb_wram_bank2;
 
     wire [18:0] rom_b2_addr; wire [31:0] rom_b2_din; wire [31:0] rom_b2_dout;
     wire [3:0]  rom_b2_dqm;  wire rom_b2_req, rom_b2_we, rom_b2_ack;
+    wire [31:0] rom_b2_dout2;  // #227: #wideline was never carried into this bench
 
     // #126: match the real top -- ROM cache OFF (rom_loader has its own).
-    pce_sdram_bank2_client #(.ENABLE_CACHE(0)) rom_adapter (
+    // #227: WIDE_LINE(1) as in pcehero_nano_top.v's rom_client.
+    pce_sdram_bank2_client #(.ENABLE_CACHE(0), .WIDE_LINE(1)) rom_adapter (
         .clk(clk_sys), .rstn(rstn),
         .ram_din16(ldr_din16), .ram_wword(ldr_wword),
         .ram_din(ldr_din), .ram_req(ldr_req), .ram_write(ldr_write),
         .ram_addr(ldr_addr), .ram_dout(ldr_ram_dout), .ram_dout_w(ldr_ram_dout_w),
         .ram_busy(ldr_ram_busy),
         .b2_addr(rom_b2_addr), .b2_din(rom_b2_din), .b2_dout(rom_b2_dout),
+        .b2_dout2(rom_b2_dout2), .ram_dout_w2(ldr_ram_dout_w2),
         .b2_dqm(rom_b2_dqm), .b2_req(rom_b2_req), .b2_we(rom_b2_we), .b2_ack(rom_b2_ack)
     );
 
@@ -135,9 +154,10 @@ module tb_wram_bank2;
     wire [10:0] sdram_addr;  wire [1:0] sdram_ba;  wire [3:0] sdram_dqm;
     wire [31:0] sdram_dq;
 
-    pce_sdram_bank2 #(.RAM_CLOCK_SPEED(129_600_000)) engine (
+    pce_sdram_bank2 #(.RAM_CLOCK_SPEED(`B2_HZ), .CAS_LAT(`B2_CL)) engine (
         .clk(clk_ram), .reset_n(rstn), .ready(mem_ready),
         .rom_addr(rom_b2_addr), .rom_din(rom_b2_din), .rom_dout(rom_b2_dout),
+        .rom_dout2(rom_b2_dout2),
         .rom_dqm(rom_b2_dqm), .rom_req(rom_b2_req), .rom_we(rom_b2_we), .rom_ack(rom_b2_ack),
         .wram_addr(wram_b2_addr), .wram_din(wram_b2_din), .wram_dout(wram_b2_dout),
         .wram_dqm(wram_b2_dqm), .wram_req(wram_b2_req), .wram_we(wram_b2_we), .wram_ack(wram_b2_ack),
@@ -146,7 +166,7 @@ module tb_wram_bank2;
         .sd_we(sdram_wen_n), .sd_ras(sdram_ras_n), .sd_cas(sdram_cas_n)
     );
 
-    sdram_model mem (
+    sdram_model #(.BURST_LEN(2), .CAS_LAT(`B2_CL)) mem (
         .clk(clk_ram), .dq(sdram_dq), .addr(sdram_addr), .dqm(sdram_dqm),
         .ba(sdram_ba), .cs_n(sdram_cs_n), .ras_n(sdram_ras_n),
         .cas_n(sdram_cas_n), .we_n(sdram_wen_n)

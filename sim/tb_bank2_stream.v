@@ -34,6 +34,13 @@
 //
 // Build / run: sh sim/run_bank2_stream.sh
 `timescale 1ns/1ps
+// #227: `define CL3 runs the engine + model at CAS latency 3 (and, in the
+// clk_sys benches, clk_ram at 129.6 MHz / 3:1). Default = CL2, as shipped.
+`ifdef CL3
+  `define B2_CL 3
+`else
+  `define B2_CL 2
+`endif
 
 module tb_bank2_stream;
 
@@ -65,7 +72,7 @@ module tb_bank2_stream;
     // (build 768b8bf, docs/SDRAM_PORT.md 2026-09-15) -- BANK_WRITE_DELAY=12,
     // the un-tuned module default, now at the real 129.6 MHz clk_ram (#14).
     pce_sdram_bank2 #(
-        .RAM_CLOCK_SPEED(129_600_000),
+        .RAM_CLOCK_SPEED(129_600_000), .CAS_LAT(`B2_CL),
         .BANK_WRITE_DELAY(12)
     ) dut (
         .clk(clk), .reset_n(rstn), .ready(ready),
@@ -77,7 +84,7 @@ module tb_bank2_stream;
         .sd_cke(sd_cke), .sd_cs(sd_cs), .sd_we(sd_we), .sd_ras(sd_ras), .sd_cas(sd_cas)
     );
 
-    sdram_model mem (
+    sdram_model #(.BURST_LEN(2), .CAS_LAT(`B2_CL)) mem (
         .clk(clk), .dq(sd_data), .addr(sd_addr), .dqm(sd_dqm), .ba(sd_ba),
         .cs_n(sd_cs), .ras_n(sd_ras), .cas_n(sd_cas), .we_n(sd_we)
     );

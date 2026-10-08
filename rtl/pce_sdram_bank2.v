@@ -92,7 +92,15 @@ module pce_sdram_bank2 #(
     // gives for SYNC_CLOCK_SPEED), never less -- not a data-loss risk either
     // way, but callers should pass the real figure rather than rely on this
     // default. rtl/pcehero_sdtest2_top.v does.
-    parameter RAM_CLOCK_SPEED = 78_000_000
+    parameter RAM_CLOCK_SPEED = 78_000_000,
+    // #227: CAS latency, 2 or 3. EM638325 Table 16 allows CL2 only at
+    // tCK >= 10 ns (<= 100 MHz); 129.6 MHz (7.716 ns) needs CL3. CL3 moves
+    // the read data one clk_ram later, so: read DQM one cycle later (DQM
+    // read latency is 2 at any CL), one more stage before latch1 (ack and
+    // data stay in the same relation as at CL2), and writes held off one
+    // more slot after a read so the write's DQ drive cannot overlap the
+    // read's second beat. Default 2 = the shipped 86.4 MHz engine, unchanged.
+    parameter CAS_LAT = 2
 ) (
     input  wire        clk,        // clk_ram. Free-running -- see header.
     input  wire        reset_n,
@@ -247,7 +255,7 @@ localparam BURST_LENGTH   = 3'b001;  // #wideline: burst of 2 (JEDEC SDR mode-re
                                      // names this exact technique as the reference's fix for
                                      // "CPU starvation," never ported before now.
 localparam ACCESS_TYPE    = 1'b0;    // sequential
-localparam CAS_LATENCY    = 3'd2;
+localparam [2:0] CAS_LATENCY = (CAS_LAT == 3) ? 3'd3 : 3'd2;  // #227: was 3'd2
 localparam OP_MODE        = 2'b00;
 localparam NO_WRITE_BURST = 1'b1;
 localparam [10:0] MODE = {3'b0, NO_WRITE_BURST, OP_MODE, CAS_LATENCY, ACCESS_TYPE, BURST_LENGTH};
@@ -509,6 +517,9 @@ assign sd_data = drive_dq ? dq_reg : {32{1'bz}};
 // #wideline: see the CAS-stage comment -- extends sd_dqm's unmask by one
 // cycle to cover the burst's second word.
 reg dqm_extend_r;
+reg dqm_extend2_r;              // #227 CL3 only
+reg [2:0]  mask3_port;          // #227 CL3 only
+reg [18:0] mask3_addr;          // #227 CL3 only
 
 // #75-style: register the physical bus one clk_ram behind the pins, matching
 // source/nanomig/sdram.sv's proven read-capture margin (CL+2 slack instead
@@ -537,6 +548,8 @@ always @(posedge clk, negedge reset_n) begin
         mask2_port  <= PORT_NONE;
         latch1_port <= PORT_NONE;
         dqm_extend_r <= 1'b0;  // #wideline
+        dqm_extend2_r <= 1'b0; // #227
+        mask3_port   <= PORT_NONE;  // #227
     end else begin
         sd_cke   <= 1'b1;
         drive_dq <= 1'b0;
@@ -587,6 +600,7 @@ always @(posedge clk, negedge reset_n) begin
 
                 if (bank_req0 && bankready0 && !(writeblocked && bank_we0)) begin
                     readcycles[0]  <= ~bank_we0;
+                    if (CAS_LAT == 3) readcycles[1] <= ~bank_we0;  // #227: one more slot
                     // #31 round 22: route the port_state update to whichever
                     // client this transaction actually belongs to -- getting
                     // this wrong would either starve one client's edge-detect
@@ -610,6 +624,7 @@ always @(posedge clk, negedge reset_n) begin
                     sd_ba     <= 2'b00;
                 end else if (bank_req1 && bankready1 && !(writeblocked && bank_we1)) begin
                     readcycles[0]  <= ~bank_we1;
+                    if (CAS_LAT == 3) readcycles[1] <= ~bank_we1;  // #227: one more slot
                     if (!bank_rfsh1) wram_port_state <= wram_req;
                     bankbusy1 <= BANK_DELAY[4:0];
                     ras_ba    <= 2'b01;
@@ -671,6 +686,10 @@ always @(posedge clk, negedge reset_n) begin
             // after the block above so it can win over the 4'hF default regardless of
             // whether cas1_port also happens to be issuing a new command this same cycle.
             if (dqm_extend_r) sd_dqm <= 4'h0;
+            // #227 CL3: data beats arrive READ+3/+4, so DQM must be low at
+            // READ+1/+2 -- one cycle past the CL2 pair above.
+            dqm_extend2_r <= dqm_extend_r;
+            if (CAS_LAT == 3 && dqm_extend2_r) sd_dqm <= 4'h0;
             cas2_port <= cas1_port;
             cas2_ba   <= cas_ba;
             cas2_addr <= cas1_addr;  // #130 debug tap, see reg decl
@@ -681,8 +700,12 @@ always @(posedge clk, negedge reset_n) begin
             mask_addr  <= cas2_addr;  // #130 debug tap, see reg decl
             write_recent_sr <= {write_recent_sr[2:0], cas_wr};  // #130 round 3 debug tap
 
-            latch1_port <= mask2_port;
-            latch1_addr <= mask_addr;  // #130 debug tap, see reg decl
+            // #227: CL3 adds one stage here (mask3), so latch1 and everything
+            // after it see the data one clk_ram later, same as the chip.
+            mask3_port  <= mask2_port;
+            mask3_addr  <= mask_addr;
+            latch1_port <= (CAS_LAT == 3) ? mask3_port : mask2_port;
+            latch1_addr <= (CAS_LAT == 3) ? mask3_addr : mask_addr;  // #130 debug tap, see reg decl
         end
     end
 end
