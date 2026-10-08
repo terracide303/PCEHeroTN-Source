@@ -89,7 +89,7 @@ create_generated_clock -name clk_pixel -source [get_pins {clocks_inst/rpll_hdmi/
 # golden build since `#75`, including whatever is currently flashed. This
 # line only makes the check real; it does not fix the violation it now
 # reveals. New ticket filed for that: docs/PLAN.md.
-set_clock_groups -asynchronous -group [get_clocks {clk_sys clk_ram clk_ram_sdram}] -group [get_clocks {clk_pixel clk_pixel_x5}] -group [get_clocks {ex_clk_27m}] -group [get_clocks {clk_audio}]
+set_clock_groups -asynchronous -group [get_clocks {clk_sys clk_ram clk_ram_sdram sdram_clk_pin}] -group [get_clocks {clk_pixel clk_pixel_x5}] -group [get_clocks {ex_clk_27m}] -group [get_clocks {clk_audio}]
 
 # #75: the SDRAM DQ read capture. rPLL CLKOUTP (clocks.v, PSDA_SEL "1100") is a
 # 270-deg shifted copy of clk_ram that clocks the embedded SDRAM chip; nothing
@@ -115,8 +115,43 @@ set_clock_groups -asynchronous -group [get_clocks {clk_sys clk_ram clk_ram_sdram
 # the manual actually documents. @build: report_timing-only re-check owed,
 # no flash -- docs/SDRAM_PORT.md LIVE TASK.
 create_generated_clock -name clk_ram_sdram -source [get_pins {clocks_inst/rpll_inst/CLKOUT}] -master_clock clk_ram -phase 270 [get_pins {clocks_inst/rpll_inst/CLKOUTP}]
-set_input_delay -clock clk_ram_sdram -max 5.4 [get_ports {IO_sdram_dq[*]}]
-set_input_delay -clock clk_ram_sdram -min 2.5 [get_ports {IO_sdram_dq[*]}]
+
+# #226 (2026-10-08): the DQ input constraint, redone. Three things were wrong
+# with the old two lines (-clock clk_ram_sdram -max 5.4 -min 2.5):
+#
+# 1. CAS latency. The comment above says CL=3 is what this design runs. It is
+#    not: rtl/pce_sdram_bank2.v:250 programs CAS_LATENCY 2. EM638325 Table 16
+#    (p.20), CL2, worst grade -7: tAC 6.5, tOH 2.5. The old -max 5.4 was the CL3
+#    tAC, 1.1 ns optimistic on setup.
+#
+# 2. The capture edge. STA paired the chip edge at 0.75T with the next clk_ram
+#    edge (a 0.25T = 2.894 ns relation) -- that is where the standing -2.619 on
+#    all 32 bits came from. The RTL captures one cycle later: READ leaves the IOB
+#    at clk_ram edge N, the chip samples it at N+0.75T, CL2 data is launched off
+#    chip edge N+1.75T, and sd_data_q (pce_sdram_bank2.v:517) takes it at N+3
+#    (latch2_port is set at N+3, rom_dout_r reads sd_data_q at N+4). Launch to
+#    capture is 1.25T, so -setup 2.
+#    NO -hold 1. The usual "setup N / hold N-1" pair is for same-phase clocks.
+#    Here the default hold edge after -setup 2 is already the right one: the next
+#    word, launched at N+2.75T, must not reach the pad before the N+3 capture --
+#    a 0.25T hold relation. -hold 1 would move it to -0.75T and the check would
+#    pass anything. docs/SDRAM_DQ_WINDOW.md has the same window (0.39..7.97 ns).
+#
+# 3. The clock to the chip. clk_ram_sdram is defined at the PLL pin, so STA has
+#    no idea the chip sees it t_clkout later (CLKOUTP -> O_sdram_clk pad,
+#    estimated ~3.5-4 ns in SDRAM_DQ_WINDOW.md, never measured). Without it the
+#    setup check is optimistic and the hold check is ~3.5 ns pessimistic (hold
+#    would report about -0.35 on a capture that has ~+3 ns of real margin).
+#    sdram_clk_pin below is the same clock, defined at the port, so the input
+#    delays are referenced to what the chip actually sees.
+#    UNPROVEN: whether Gowin's STA puts the CLKOUTP -> port delay into this
+#    clock's latency. The #226 report says: launch clock arrival at the port
+#    well above 8.681 (= 0.75T) means yes; exactly 8.681 means no, and the hold
+#    figure is then short by t_clkout, not a real violation.
+create_generated_clock -name sdram_clk_pin -source [get_pins {clocks_inst/rpll_inst/CLKOUTP}] -master_clock clk_ram_sdram -divide_by 1 [get_ports {O_sdram_clk}]
+set_input_delay -clock sdram_clk_pin -max 6.5 [get_ports {IO_sdram_dq[*]}]
+set_input_delay -clock sdram_clk_pin -min 2.5 [get_ports {IO_sdram_dq[*]}]
+set_multicycle_path -setup 2 -from [get_clocks {sdram_clk_pin}] -to [get_clocks {clk_ram}]
 
 # #34: clk_audio is a clk_pixel-synchronous phase-accumulator MSB
 # (pcehero_nano_top.v, a fractional divide averaging ~48 kHz, deliberately NOT a
