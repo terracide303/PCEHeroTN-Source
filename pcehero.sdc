@@ -151,9 +151,22 @@ create_generated_clock -name clk_ram_sdram -source [get_pins {clocks_inst/rpll_i
 # -add: Gowin resolves the port to O_sdram_clk_d, which already carries clk_ram_sdram
 # (propagated from CLKOUTP); without -add it drops this clock (TA1119/TA1052, #228 on a749f93).
 create_generated_clock -name sdram_clk_pin -source [get_pins {clocks_inst/rpll_inst/CLKOUTP}] -master_clock clk_ram_sdram -divide_by 1 -add [get_ports {O_sdram_clk}]
-set_input_delay -clock sdram_clk_pin -max 6.5 [get_ports {IO_sdram_dq[*]}]
-set_input_delay -clock sdram_clk_pin -min 2.5 [get_ports {IO_sdram_dq[*]}]
-set_multicycle_path -setup 2 -from [get_clocks {sdram_clk_pin}] -to [get_clocks {clk_ram}]
+# #230 (SDF, 93c0538 + gen_sdf): t_clkout folded in here, because Gowin will not
+# put it in sdram_clk_pin's latency. INTERCONNECT CLKOUTP -> O_sdram_clk_obuf/I =
+# 1.632:2.037:2.442. The clock OBUF has an EMPTY delay block in the SDF (the only
+# one of 41 OBUFs without one); the other 40 are I->O 2.183:2.934:3.684, taken
+# here for the max. Cross-check: IO_sdram_dq_0 IO->O 1.392:1.853:2.314 = STA tINS.
+#   max = tAC 6.5 + 2.442 + 3.684 = 12.626   (worst case: route max + buffer max)
+#   min = tOH 2.5 + 1.632         =  4.132   (no buffer delay at all: safe side)
+# Expected: setup 7.855 - 6.126 = +1.729, hold -0.559 + 1.632 = +1.073, all 32.
+# The route is per-layout and measured on one layout only; re-read the SDF (gen_sdf) if
+# the DQ hold slack in a report ever drops near 0.
+set_input_delay -clock sdram_clk_pin -max 12.626 [get_ports {IO_sdram_dq[*]}]
+set_input_delay -clock sdram_clk_pin -min 4.132 [get_ports {IO_sdram_dq[*]}]
+# Written -from the ports, not -from [get_clocks {sdram_clk_pin}]: the clock form
+# loads but matches zero paths in Gowin (report_exceptions, #229). This form gives
+# relation 14.468 (1.25T) setup, 2.894 (0.25T) hold, as intended (#229 run c).
+set_multicycle_path 2 -setup -end -from [get_ports {IO_sdram_dq[*]}] -to [get_clocks {clk_ram}]
 
 # #34: clk_audio is a clk_pixel-synchronous phase-accumulator MSB
 # (pcehero_nano_top.v, a fractional divide averaging ~48 kHz, deliberately NOT a
