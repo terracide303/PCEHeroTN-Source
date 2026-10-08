@@ -163,7 +163,14 @@ module pce_sdram_bank2_client #(
     input  wire        b2_ack
 );
 
-localparam [1:0] SETTLE = 2'd2;   // == pce_sdram_ctrl.v's P2_SETTLE
+// #232: was 2 (== pce_sdram_ctrl.v's P2_SETTLE), now 0 -- 2 clk_sys off every
+// ROM miss. clk_ram and clk_sys share one SDC clock group (pcehero.sdc:92,
+// clk_sys = CLKDIV/2 of clk_ram), so b2_dout/b2_dout2 -> ram_dout_w/_w2 is an
+// STA-timed synchronous path, not an async crossing. Data is valid by 2
+// clk_ram edges after the ack toggles (b2_dout on the ack edge, b2_dout2 one
+// edge later via latch3); with SETTLE 0 the capture edge is >= 7 clk_ram edges
+// after it. Detail: docs/SDRAM_CL3.md "#232".
+localparam [1:0] SETTLE = 2'd0;
 
 localparam [1:0] A_IDLE   = 2'd0,
                  A_WAIT   = 2'd1,   // b2_req flipped, waiting for the matching ack
