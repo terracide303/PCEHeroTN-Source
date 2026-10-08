@@ -148,7 +148,9 @@ create_generated_clock -name clk_ram_sdram -source [get_pins {clocks_inst/rpll_i
 #    clock's latency. The #226 report says: launch clock arrival at the port
 #    well above 8.681 (= 0.75T) means yes; exactly 8.681 means no, and the hold
 #    figure is then short by t_clkout, not a real violation.
-create_generated_clock -name sdram_clk_pin -source [get_pins {clocks_inst/rpll_inst/CLKOUTP}] -master_clock clk_ram_sdram -divide_by 1 [get_ports {O_sdram_clk}]
+# -add: Gowin resolves the port to O_sdram_clk_d, which already carries clk_ram_sdram
+# (propagated from CLKOUTP); without -add it drops this clock (TA1119/TA1052, #228 on a749f93).
+create_generated_clock -name sdram_clk_pin -source [get_pins {clocks_inst/rpll_inst/CLKOUTP}] -master_clock clk_ram_sdram -divide_by 1 -add [get_ports {O_sdram_clk}]
 set_input_delay -clock sdram_clk_pin -max 6.5 [get_ports {IO_sdram_dq[*]}]
 set_input_delay -clock sdram_clk_pin -min 2.5 [get_ports {IO_sdram_dq[*]}]
 set_multicycle_path -setup 2 -from [get_clocks {sdram_clk_pin}] -to [get_clocks {clk_ram}]
