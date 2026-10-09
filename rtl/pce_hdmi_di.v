@@ -62,7 +62,7 @@ module pce_hdmi_di #(
     parameter [8*16-1:0] PRODUCT_DESCRIPTION = { "Tang Nano 20K", 24'd0 }
 ) (
     input  wire        clk_pixel,
-    input  wire        clk_audio,  // ~2 x AUDIO_RATE square wave
+    input  wire        clk_audio,  // AUDIO_RATE square wave (48 kHz)
     input  wire        reset,  // sync, active high, power-on only
 
     // From pce_scandoubler, clk_pixel, mutually aligned.
