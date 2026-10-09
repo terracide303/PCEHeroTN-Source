@@ -28,6 +28,13 @@
 //
 // Build / run: sh sim/run_bank2_starve.sh
 `timescale 1ns/1ps
+// #227: `define CL3 runs the engine + model at CAS latency 3 (and, in the
+// clk_sys benches, clk_ram at 129.6 MHz / 3:1). Default = CL2, as shipped.
+`ifdef CL3
+  `define B2_CL 3
+`else
+  `define B2_CL 2
+`endif
 
 module tb_bank2_starve;
 
@@ -52,7 +59,7 @@ module tb_bank2_starve;
     wire [1:0]  sd_ba;
     wire        sd_cke, sd_cs, sd_we, sd_ras, sd_cas;
 
-    pce_sdram_bank2 dut (
+    pce_sdram_bank2 #(.CAS_LAT(`B2_CL)) dut (
         .clk(clk), .reset_n(rstn), .ready(ready),
         .rom_addr(rom_addr_r), .rom_din(rom_din_r), .rom_dout(rom_dout),
         .rom_dqm(rom_dqm_r), .rom_req(rom_req_r), .rom_we(rom_we_r), .rom_ack(rom_ack),
@@ -62,7 +69,7 @@ module tb_bank2_starve;
         .sd_cke(sd_cke), .sd_cs(sd_cs), .sd_we(sd_we), .sd_ras(sd_ras), .sd_cas(sd_cas)
     );
 
-    sdram_model mem (
+    sdram_model #(.BURST_LEN(2), .CAS_LAT(`B2_CL)) mem (
         .clk(clk), .dq(sd_data), .addr(sd_addr), .dqm(sd_dqm), .ba(sd_ba),
         .cs_n(sd_cs), .ras_n(sd_ras), .cas_n(sd_cas), .we_n(sd_we)
     );

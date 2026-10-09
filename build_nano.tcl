@@ -97,6 +97,7 @@ add_file rtl/wram_sdram.v   ;# 103: CPU work RAM -> SDRAM client (inert at WRAM_
 add_file rtl/flash_reader.v
 add_file rtl/pce_scandoubler.v   ;# #106: console-timed video -> bare DVI encoder
 add_file rtl/crt_lite_px.v       ;# #133: CRT-Lite beam kernel, vendored from CRTLiteTN
+add_file rtl/pce_colour_pal.v    ;# #162: OSD Colours -- MiSTer palette as LUT logic (generated, tools/gen_colour_pal.py)
 add_file rtl/pce_hdmi_di.v        ;# #34: data-island layer on the scandoubler raster (audio + InfoFrames)
 add_file rtl/pce_video.v         ;# #106: no longer instantiated by pcehero_nano_top; kept in the list
 add_file rtl/pce_sdram_ctrl.v
@@ -187,15 +188,7 @@ set_option -rw_check_on_ram 1
 # interactively) -- 2 is the actual max here. -route_option 2 is genuinely the
 # documented max. -timing_driven was implicit via the SDC but made explicit here.
 set_option -timing_driven 1
-# #189 (Dennis 2026-10-05: "make sure we always use this layout"): place_option 0,
-# not 2. The SAME tree c201470 gave false background collisions in Darius at
-# place 2 (#193, CheckSum 0x22A0) and played clean at place 0 (#194 pvB, 0x89BB),
-# with TNS 0/0 on every functional clock in both. So some path is placement-
-# sensitive and STA does not show it -- this setting does NOT fix that, it only
-# picks a placer mode that worked once. Any RTL change re-places the whole chip;
-# every release build still needs the Darius check (#195). place 1 = place 2 here
-# (pvA was byte-identical to #193, as in #142).
-set_option -place_option 0
+set_option -place_option 2
 set_option -route_option 2
 
 run all

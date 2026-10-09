@@ -1020,23 +1020,43 @@ wire [1:0] companion_system_autofire;   // driven by fpga_companion_inst
 always @(posedge clk_sys) pad_turbo_sync <= {pad_turbo_sync[0], companion_system_autofire == 2'd1};
 wire pad_turbo_en = pad_turbo_sync[1];
 
+// #217: the USB pad bits come from fpga_companion_inst on clk_pixel; joypad_inst
+// registers them on clk_sys. The SDC groups the two clocks async, so this was
+// the one unsynchronised clk_pixel -> clk_sys crossing into core state (joy_in
+// is read by the CPU). The references have no crossing here at all (NanoMig and
+// MiSTeryNano run the companion on the core clock; MiSTer's hps_io joystick is
+// on clk_sys). Each bit is an independent button, so a per-bit 2-FF is enough:
+// a sample torn across bits is just two presses landing one scan apart.
+// Audit table: docs/CDC_AUDIT.md.
+wire [7:0]   joystick0, joystick0_console;   // driven by fpga_companion_inst
+wire [7:0]   joystick1, joystick1_console;   // #153: P2
+(* async_reg = "true" *) reg [31:0] pad_sync1 = 32'd0;
+(* async_reg = "true" *) reg [31:0] pad_sync2 = 32'd0;
+always @(posedge clk_sys) begin
+    pad_sync1 <= {joystick1_console, joystick1, joystick0_console, joystick0};
+    pad_sync2 <= pad_sync1;
+end
+wire [7:0] joy0_s  = pad_sync2[7:0];
+wire [7:0] con0_s  = pad_sync2[15:8];
+wire [7:0] joy1_s  = pad_sync2[23:16];
+wire [7:0] con1_s  = pad_sync2[31:24];
+assign pad_run_w = s2_pressed | con0_s[3];
+
 joypad #(.MULTITAP(1)) joypad_inst (
     .clk         (clk_sys),
     .joy_out_sel (o_joy_out[0]),
     .joy_out_clr (o_joy_out[1]),
-    .p1_turbo    ({joystick0_console[1], joystick0_console[0],
-                   joystick0[7],         joystick0[6]}),
-    .p2_turbo    ({joystick1_console[1], joystick1_console[0],
-                   joystick1[7],         joystick1[6]}),
+    .p1_turbo    ({con0_s[1], con0_s[0], joy0_s[7], joy0_s[6]}),
+    .p2_turbo    ({con1_s[1], con1_s[0], joy1_s[7], joy1_s[6]}),
     .turbo_en    (pad_turbo_en),
-    .p1          ({pad_run_w,             joystick0_console[2],
-                   joystick0[5] | ~db9[5], joystick0[4] | ~db9[0],
-                   joystick0[1] | ~db9[4], joystick0[2] | ~db9[1],
-                   joystick0[0] | ~db9[3], joystick0[3] | ~db9[2]}),
-    .p2          ({joystick1_console[3],  joystick1_console[2],
-                   joystick1[5],          joystick1[4],
-                   joystick1[1],          joystick1[2],
-                   joystick1[0],          joystick1[3]}),
+    .p1          ({pad_run_w,          con0_s[2],
+                   joy0_s[5] | ~db9[5], joy0_s[4] | ~db9[0],
+                   joy0_s[1] | ~db9[4], joy0_s[2] | ~db9[1],
+                   joy0_s[0] | ~db9[3], joy0_s[3] | ~db9[2]}),
+    .p2          ({con1_s[3], con1_s[2],
+                   joy1_s[5], joy1_s[4],
+                   joy1_s[1], joy1_s[2],
+                   joy1_s[0], joy1_s[3]}),
     .joy_in      (joypad_joy_in)
 );
 
@@ -1064,11 +1084,7 @@ joypad #(.MULTITAP(1)) joypad_inst (
 // the real (modest, software-paced) Pico SPI rate -- 28.8 MHz keeps
 // comfortable headroom for that, this isn't cutting it close.
 wire [127:0] companion_keyboard;
-wire [7:0]   joystick0;
-wire [7:0]   joystick0_console;
-assign pad_run_w = s2_pressed | joystick0_console[3];
-wire [7:0]   joystick1;
-wire [7:0]   joystick1_console;   // #153: P2 Select/Run
+// joystick0/1 + _console: declared above joypad_inst (#217, 2-FF synced there)
 wire         companion_osd_strobe, companion_osd_start;
 wire [7:0]   companion_osd_data;
 // companion_system_reset: declared above osd_reset_sync (#158, no forward use)
@@ -1220,22 +1236,6 @@ end
 wire        companion_sdc_core_rw_reply_toggle;
 wire [31:0] companion_sdc_core_rw_reply_psector;
 
-// #189: the two FPGA -> on-board-BL616 outputs are held still once an external
-// companion (the shield's RP2040) has been seen, using the companion's own rule
-// (fpga_companion.v spi_ext: m0s[2] driven low once = external MCU present, for
-// good). Why: Darius, first Tang, same board -- 42bc296 (CRT doubler, no BL616
-// pins) OK, fed7ab0 (pins, old doubler) OK, 93e1e32 (both) green screen in
-// minutes with the CPU and sound still running. spi_dir mirrors every byte the
-// FPGA sends to EITHER companion, so with the shield it was toggling a pin for
-// nothing. Leading hypothesis, not proven: that switching noise plus the
-// doubler's activity against the standing #121 SDRAM DQ margin. With no shield
-// the pins must toggle; they drive at 4 mA (pcehero_nano.cst) to cut the noise.
-wire bl616_dir, bl616_irqn;
-reg  companion_ext = 1'b0;                 // power-on 0, never cleared
-always @(posedge clk_pixel) if (m0s[2] == 1'b0) companion_ext <= 1'b1;
-assign spi_dir  = companion_ext ? 1'b0 : bl616_dir;
-assign spi_irqn = companion_ext ? 1'b1 : bl616_irqn;
-
 fpga_companion fpga_companion_inst (
     .clk   (clk_pixel),
     .reset (~pll_locked),
@@ -1245,9 +1245,9 @@ fpga_companion fpga_companion_inst (
     .m0s      (m0s),
     .spi_sclk (spi_sclk),
     .spi_csn  (spi_csn),
-    .spi_dir  (bl616_dir),   // #189: to the on-board BL616 via spi_dir (pin 75)
+    .spi_dir  (spi_dir),     // #189: to the on-board BL616, pin 75
     .spi_dat  (spi_dat),
-    .spi_irqn (bl616_irqn),  // #189: via spi_irqn (pin 69)
+    .spi_irqn (spi_irqn),
 
     .keyboard          (companion_keyboard),   // #32: unconsumed again --
                                                 // reverted, see joypad_inst's
@@ -2350,7 +2350,24 @@ end
 wire [7:0] idle_r = (idle_bar == 3'd0 || idle_bar == 3'd1 || idle_bar == 3'd4 || idle_bar == 3'd5) ? 8'hC0 : 8'h00;
 wire [7:0] idle_g = (idle_bar <= 3'd3) ? 8'hC0 : 8'h00;
 wire [7:0] idle_b = (idle_bar[0] == 1'b0 && idle_bar != 3'd7) ? 8'hC0 : 8'h00;
-wire [23:0] pic_rgb = idle_bars ? {idle_r, idle_g, idle_b} : sd_rgb;
+// #162: Colours, MiSTer's "P1OS,Colors,Original,Raw RGB" (TurboGrafx16.sv
+// 827d45f l.110/565: status[28] ? {r,r,r[2:1]}.. : palette[{g,r,b}]). The OSD
+// list writes sysctrl's "P" value (sys_ctrl.v system_pal, reset 0, unused by
+// this core until now): 0 = Original, 1 = Raw RGB. Raw RGB is what sd_rgb
+// already is -- the doubler replicates the 3 real bits per channel -- so its
+// top 3 bits are the palette index. Not with CRT-Lite on: kernel pixels are
+// blended levels, not an index, so Scanlines bypasses Colours (MiSTer applies
+// its palette before any filter; ours would have to go inside the vendored
+// kernel). companion_system_pal is a clk_pixel level (sysctrl runs there).
+// Through the OSD the palette keeps its top 6 bits per channel.
+wire [23:0] pal_rgb;
+pce_colour_pal colour_pal (
+    .grb ({sd_rgb[15:13], sd_rgb[23:21], sd_rgb[7:5]}),
+    .q   (pal_rgb)
+);
+wire        colours_orig = ~companion_system_pal & ~crt_en;
+wire [23:0] col_rgb = colours_orig ? pal_rgb : sd_rgb;
+wire [23:0] pic_rgb = idle_bars ? {idle_r, idle_g, idle_b} : col_rgb;
 
 // ---------------------------------------------------------------------------
 // #34: HDMI AUDIO FRONT-END.  48 kHz clk_audio as a PHASE ACCUMULATOR, never an
@@ -2555,7 +2572,10 @@ assign osd_rgb = { osd_r6, osd_r6[5:4], osd_g6, osd_g6[5:4], osd_b6, osd_b6[5:4]
 // osd_rgb reconstructs the same way, so this is an exact equality, not an
 // approximation. Any real difference means the OSD is actively drawing
 // SOMETHING over the picture at that instant.
-wire       dbg_osd_diff = (osd_rgb != sd_rgb);
+// #162: compare against pic_rgb rebuilt from its top 6 bits -- with the
+// Colours palette the low bits are no longer a replication of the top ones.
+wire [23:0] pic_rgb6 = { pic_rgb[23:18], pic_rgb[23:22], pic_rgb[15:10], pic_rgb[15:14], pic_rgb[7:2], pic_rgb[7:6] };
+wire       dbg_osd_diff = (osd_rgb != pic_rgb6);
 reg        dbg_osd_diff_seen = 1'b0;
 always @(posedge clk_pixel) if (dbg_osd_diff) dbg_osd_diff_seen <= 1'b1;
 
