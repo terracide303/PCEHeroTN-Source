@@ -2353,7 +2353,8 @@ wire [7:0] idle_b = (idle_bar[0] == 1'b0 && idle_bar != 3'd7) ? 8'hC0 : 8'h00;
 // #162: Colours, MiSTer's "P1OS,Colors,Original,Raw RGB" (TurboGrafx16.sv
 // 827d45f l.110/565: status[28] ? {r,r,r[2:1]}.. : palette[{g,r,b}]). The OSD
 // list writes sysctrl's "P" value (sys_ctrl.v system_pal, reset 0, unused by
-// this core until now): 0 = Original, 1 = Raw RGB. Raw RGB is what sd_rgb
+// this core until now): 0 = Raw RGB (default, #255 Dennis), 1 = Original --
+// swapped vs MiSTer's order so the reset value is the default. Raw RGB is what sd_rgb
 // already is -- the doubler replicates the 3 real bits per channel -- so its
 // top 3 bits are the palette index. Not with CRT-Lite on: kernel pixels are
 // blended levels, not an index, so Scanlines bypasses Colours (MiSTer applies
@@ -2365,7 +2366,7 @@ pce_colour_pal colour_pal (
     .grb ({sd_rgb[15:13], sd_rgb[23:21], sd_rgb[7:5]}),
     .q   (pal_rgb)
 );
-wire        colours_orig = ~companion_system_pal & ~crt_en;
+wire        colours_orig = companion_system_pal & ~crt_en;
 wire [23:0] col_rgb = colours_orig ? pal_rgb : sd_rgb;
 wire [23:0] pic_rgb = idle_bars ? {idle_r, idle_g, idle_b} : col_rgb;
 
