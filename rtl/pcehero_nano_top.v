@@ -1020,23 +1020,43 @@ wire [1:0] companion_system_autofire;   // driven by fpga_companion_inst
 always @(posedge clk_sys) pad_turbo_sync <= {pad_turbo_sync[0], companion_system_autofire == 2'd1};
 wire pad_turbo_en = pad_turbo_sync[1];
 
+// #217: the USB pad bits come from fpga_companion_inst on clk_pixel; joypad_inst
+// registers them on clk_sys. The SDC groups the two clocks async, so this was
+// the one unsynchronised clk_pixel -> clk_sys crossing into core state (joy_in
+// is read by the CPU). The references have no crossing here at all (NanoMig and
+// MiSTeryNano run the companion on the core clock; MiSTer's hps_io joystick is
+// on clk_sys). Each bit is an independent button, so a per-bit 2-FF is enough:
+// a sample torn across bits is just two presses landing one scan apart.
+// Audit table: docs/CDC_AUDIT.md.
+wire [7:0]   joystick0, joystick0_console;   // driven by fpga_companion_inst
+wire [7:0]   joystick1, joystick1_console;   // #153: P2
+(* async_reg = "true" *) reg [31:0] pad_sync1 = 32'd0;
+(* async_reg = "true" *) reg [31:0] pad_sync2 = 32'd0;
+always @(posedge clk_sys) begin
+    pad_sync1 <= {joystick1_console, joystick1, joystick0_console, joystick0};
+    pad_sync2 <= pad_sync1;
+end
+wire [7:0] joy0_s  = pad_sync2[7:0];
+wire [7:0] con0_s  = pad_sync2[15:8];
+wire [7:0] joy1_s  = pad_sync2[23:16];
+wire [7:0] con1_s  = pad_sync2[31:24];
+assign pad_run_w = s2_pressed | con0_s[3];
+
 joypad #(.MULTITAP(1)) joypad_inst (
     .clk         (clk_sys),
     .joy_out_sel (o_joy_out[0]),
     .joy_out_clr (o_joy_out[1]),
-    .p1_turbo    ({joystick0_console[1], joystick0_console[0],
-                   joystick0[7],         joystick0[6]}),
-    .p2_turbo    ({joystick1_console[1], joystick1_console[0],
-                   joystick1[7],         joystick1[6]}),
+    .p1_turbo    ({con0_s[1], con0_s[0], joy0_s[7], joy0_s[6]}),
+    .p2_turbo    ({con1_s[1], con1_s[0], joy1_s[7], joy1_s[6]}),
     .turbo_en    (pad_turbo_en),
-    .p1          ({pad_run_w,             joystick0_console[2],
-                   joystick0[5] | ~db9[5], joystick0[4] | ~db9[0],
-                   joystick0[1] | ~db9[4], joystick0[2] | ~db9[1],
-                   joystick0[0] | ~db9[3], joystick0[3] | ~db9[2]}),
-    .p2          ({joystick1_console[3],  joystick1_console[2],
-                   joystick1[5],          joystick1[4],
-                   joystick1[1],          joystick1[2],
-                   joystick1[0],          joystick1[3]}),
+    .p1          ({pad_run_w,          con0_s[2],
+                   joy0_s[5] | ~db9[5], joy0_s[4] | ~db9[0],
+                   joy0_s[1] | ~db9[4], joy0_s[2] | ~db9[1],
+                   joy0_s[0] | ~db9[3], joy0_s[3] | ~db9[2]}),
+    .p2          ({con1_s[3], con1_s[2],
+                   joy1_s[5], joy1_s[4],
+                   joy1_s[1], joy1_s[2],
+                   joy1_s[0], joy1_s[3]}),
     .joy_in      (joypad_joy_in)
 );
 
@@ -1064,11 +1084,7 @@ joypad #(.MULTITAP(1)) joypad_inst (
 // the real (modest, software-paced) Pico SPI rate -- 28.8 MHz keeps
 // comfortable headroom for that, this isn't cutting it close.
 wire [127:0] companion_keyboard;
-wire [7:0]   joystick0;
-wire [7:0]   joystick0_console;
-assign pad_run_w = s2_pressed | joystick0_console[3];
-wire [7:0]   joystick1;
-wire [7:0]   joystick1_console;   // #153: P2 Select/Run
+// joystick0/1 + _console: declared above joypad_inst (#217, 2-FF synced there)
 wire         companion_osd_strobe, companion_osd_start;
 wire [7:0]   companion_osd_data;
 // companion_system_reset: declared above osd_reset_sync (#158, no forward use)
