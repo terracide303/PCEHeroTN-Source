@@ -1,109 +1,45 @@
+// wram_sdram.v -- PCEHeroTN
 //
-// wram_sdram.v - the CPU 8 KB work RAM, served from SDRAM.  (#103)
+// The CPU's 8 KB work RAM served from SDRAM, for builds where the core's
+// on-chip work RAM is turned off (pce_top_extram USE_INTERNAL_RAM = 0). The
+// shipping build keeps work RAM in block RAM (WRAM_BRAM=1).
 //
-// WHY THIS EXISTS
-// --------------
-// pce_top_extram.vhd's USE_INTERNAL_RAM = 0 removes the four-block on-chip work
-// RAM and routes every $F8-$FB (zero page + stack) access to EXT_RAM_* instead,
-// tying RAM_DO to zero. PCEHeroTN never implemented the far side, so those
-// reads returned 0, the stack was dead, and the CPU executed nonsense from its
-// first JSR (that file's own header). #100 measured the prize: with those four
-// blocks freed, VRAM_BRAM = 1 closes on the Tang Nano 20K (clk_sys 44.352 MHz,
-// TNS 0, BSRAM 46/46). This module is the far side that makes USE_INTERNAL_RAM
-// = 0 actually boot.
+// Same shape as rom_loader's ROM client, plus writes: one SDRAM access per
+// CPU work-RAM cycle, and wram_rdy is ANDed into ROM_RDY so the CPU waits
+// (WAIT_N) until the access is done. Ready is high when idle and at reset;
+// a low-at-reset ready would freeze the CPU before its first access.
 //
-// HOW IT WORKS - it is the read-only ROM client's write-capable sibling
-// -------------------------------------------------------------------
-// rom_loader serves the CPU's ROM fetches off pce_sdram_ctrl's CPU port (p2)
-// and stalls the HuC6280 through ROM_RDY -> WAIT_N while a fetch is in flight
-// (rom_loader.v "WHY ROM_RDY IS THE EASY PART"). Work RAM is the same shape
-// plus writes:
+// It shares the SDRAM CPU port with rom_loader without an arbiter: the CPU
+// makes one memory access at a time, and a ROM miss stalls it, so the two
+// are never active in the same cycle. `active` just selects the port mux.
 //
-//   * one SDRAM access per CPU work-RAM cycle - a byte read or a byte write
-//     (pce_sdram_ctrl's C_WR path already byte-masks via ram_addr[0]).
-//   * the same stall: wram_rdy is ANDed into ROM_RDY at the top, so a work-RAM
-//     access holds WAIT_N low exactly as a ROM cache miss does. HUC6280.vhd
-//     samples WAIT_N at the end of the cycle and simply freezes the address /
-//     data / RD_N / WR_N until it goes high, so latency here is free.
-//   * wram_rdy is HIGH when idle and HIGH at reset - a low-at-reset ready
-//     freezes the CPU before it can ask for anything (rom_loader.v's "fetching"
-//     comment, the same trap).
-//
-// THE CPU PORT IS SHARED WITH rom_loader, SERIALLY, NOT ARBITRATED
-// --------------------------------------------------------------
-// The HuC6280 issues one memory cycle at a time and the region decode is
-// exclusive: a work-RAM cycle has ROM_RD low, so rom_loader sits idle in S_RUN;
-// a ROM cache miss stalls the CPU (rom_rdy low -> WAIT_N low), so no work-RAM
-// cycle can start while one is outstanding. During `loading` the core is held
-// in reset and issues nothing. So `active` is a static selector for the top's
-// p2-port mux, never a real arbiter - the two masters are provably never live
-// on the same cycle.
-//
-// ADDRESS MAP
-// ----------
-// ROM is bank 0 (<= 0x03FFFF), VRAM is bank 3 (pce_sdram_ctrl VRAM_BASE =
-// 0x300000). Work RAM goes to bank 1, byte base 0x200000, an 8 KB window -
-// its own bank, clear of both, and hammered continuously by the stack so it
-// self-refreshes the way VRAM does (unlike the write-once ROM that decayed).
-//
-// GATE (#103): manuals N/A (our memory map); rung 2 = rom_loader's ROM client,
-// diffed above; rung 3 = sim/tb_wram.v (real pce_sdram_ctrl + real sdram.sv +
-// this module + rom_loader interleave) proving every byte written reads back,
-// and sim/pce_tb.vhd's #84 golden staying clean. Then @build for timing with
-// VRAM_BRAM = 1 + USE_INTERNAL_RAM = 0.
-//
-// #103 REOPENED 2026-09-07 -- built (#104, clocks_slow, clk_sys 42.1875) and it
-// did NOT boot: static border, black active area, no tiles. Root cause: W_REL
-// released on !(ext_rd | ext_wr), but the real HuC6280 holds CPU_MCYCLE (hence
-// EXT_RAM_RD/WR) continuously across back-to-back work-RAM cycles -- zero-page
-// opcode+operand, stack bursts, and RMW (INC $zp) which writes the SAME address
-// twice in the same direction. The strobes never fell, the FSM jammed in W_REL:
-// wram_rdy stuck high (CPU un-stalled, reading the previous byte), `active`
-// stuck high with ram_req low -> pce_sdram_ctrl's p2 mux locked away from
-// rom_loader -> next ROM miss deadlocked the CPU. rom_loader itself never hits
-// this: it re-arms in S_RUN on a cache-tag compare, not on rom_rd deasserting.
-//
-// FIX: W_REL now releases on the `cpu_ce` pulse (HuC6280 CPU_CE, brought out of
-// pce_top_extram.vhd as EXT_RAM_CPU_CE) -- the edge on which the CPU has latched
-// CPU_DI and stepped to its next memory cycle. It fires once per completed cycle
-// regardless of whether the strobes or the address change, so RMW re-arms too.
-// Same clock domain (clk_sys), no CDC.
-//
-// UNTESTED ON HARDWARE since the fix. Re-build (#103 step 5) + re-flash owed.
-//
+// Work RAM sits in SDRAM bank 1 (0x200000), away from ROM (bank 0) and the
+// old VRAM area (bank 3).
 
 module wram_sdram #(
-    // Bank 1, byte address. bits[22:21] = 01 select the bank in
-    // pce_sdram_ctrl / sdram.sv (same convention as ROM at 0 / VRAM at
-    // 0x300000). 8 KB window -> ext_a[12:0].
+    // Byte address; bits [22:21] = 01 select bank 1. 8 KB window = ext_a[12:0].
     parameter [22:0] WRAM_BASE = 23'h200000,
-    // TEST-ONLY. 1 restores the #103 pre-fix W_REL exit (release on the
-    // EXT_RAM strobes dropping) so sim/tb_wram.v can reproduce the jam as a
-    // negative control. MUST be 0 in every build -- pcehero_nano_top.v leaves
-    // it defaulted.
+    // Test only: 1 brings back the old W_REL exit (on the strobes dropping) so a
+    // testbench can reproduce the hang. Must be 0 in a build.
     parameter        WREL_LEGACY = 0
 ) (
-    input  wire        clk,          // clk_sys (43.2 MHz) - same as rom_loader
+    input  wire        clk,  // clk_sys
     input  wire        rstn,
-    input  wire        loading,      // hold idle through the ROM copy
-    input  wire        mem_ready,    // SDRAM init done
-    input  wire        cpu_ce,       // HuC6280 CPU_CE (EXT_RAM_CPU_CE): one clk
-                                     // pulse per completed CPU memory cycle.
-                                     // W_REL releases on it - see the header.
+    input  wire        loading,  // idle through the ROM copy
+    input  wire        mem_ready,
+    input  wire        cpu_ce,  // HuC6280 CPU_CE: one pulse per completed memory cycle
 
-    // CPU EXT_RAM interface, from pce_top_extram.vhd (USE_INTERNAL_RAM = 0).
-    // ext_ce / ext_rd / ext_wr are LEVELS held for the whole memory cycle -
-    // CPU_MCYCLE only advances on CPU_CE, which is gated by WAIT_N, so they
-    // stay put for the entire stall.
-    input  wire        ext_ce,       // EXT_RAM_CE  (EXT_RAM_SEL)
-    input  wire        ext_rd,       // EXT_RAM_RD  (CPU_PRE_RD & sel)
-    input  wire        ext_wr,       // EXT_RAM_WR  (CPU_PRE_WR & sel)
-    input  wire [21:0] ext_a,        // EXT_RAM_A   (byte address in EXT space)
-    input  wire [7:0]  ext_do,       // EXT_RAM_DO  (CPU write data)
-    output reg  [7:0]  ext_di,       // EXT_RAM_DI  (read data back to the CPU)
-    output wire        wram_rdy,     // AND into ROM_RDY / WAIT_N. HIGH when idle.
+    // From pce_top_extram's EXT_RAM port. ce/rd/wr are levels held for the whole
+    // memory cycle, including any stall.
+    input  wire        ext_ce,
+    input  wire        ext_rd,
+    input  wire        ext_wr,
+    input  wire [21:0] ext_a,
+    input  wire [7:0]  ext_do,
+    output reg  [7:0]  ext_di,  // read data back to the CPU
+    output wire        wram_rdy,  // ANDed into ROM_RDY; high when idle
 
-    // pce_sdram_ctrl CPU/ROM port (p2), muxed with rom_loader at the top.
+    // SDRAM CPU port, shared with rom_loader through the top's mux.
     output reg  [22:0] ram_addr,
     output reg  [7:0]  ram_din,
     output reg         ram_req,
@@ -111,23 +47,21 @@ module wram_sdram #(
     input  wire [7:0]  ram_dout,
     input  wire        ram_busy,
 
-    output wire        active        // this FSM owns the CPU port (mux select)
+    output wire        active  // this FSM owns the CPU port
 );
 
     localparam [2:0] W_IDLE = 3'd0,
-                     W_REQ  = 3'd1,   // request asserted, wait for accept
-                     W_WAIT = 3'd2,   // accepted, wait for completion
-                     W_REL  = 3'd3;   // done - hold until the CPU cycle ends
+                     W_REQ  = 3'd1,
+                     W_WAIT = 3'd2,
+                     W_REL  = 3'd3;  // done; wait for the CPU to finish its cycle
 
     reg [2:0] st;
 
-    // A fresh work-RAM cycle wants service. ext_rd / ext_wr are mutually
-    // exclusive (CPU_PRE_RD = WE_N & MCYCLE, CPU_PRE_WR = ~WE_N & MCYCLE).
+    // ext_rd and ext_wr are never both high.
     wire new_access = ext_ce & (ext_rd | ext_wr) & ~loading & mem_ready;
 
     assign active   = (st != W_IDLE);
-    // Ready whenever we are NOT mid-service. HIGH in W_IDLE (incl. at reset)
-    // and in W_REL (data already latched, CPU free to finish its cycle).
+    // Ready except while an access is in flight.
     assign wram_rdy = (st == W_IDLE) | (st == W_REL);
 
     always @(posedge clk or negedge rstn) begin
@@ -137,7 +71,7 @@ module wram_sdram #(
             ram_din   <= 8'd0;
             ram_req   <= 1'b0;
             ram_write <= 1'b0;
-            ext_di    <= 8'hFF;      // open-bus-ish; don't-care until first read
+            ext_di    <= 8'hFF;
         end else begin
             case (st)
 
@@ -145,15 +79,12 @@ module wram_sdram #(
                 if (new_access) begin
                     ram_addr  <= WRAM_BASE | {10'd0, ext_a[12:0]};
                     ram_din   <= ext_do;
-                    ram_write <= ext_wr;     // 1 = write, 0 = read
+                    ram_write <= ext_wr;
                     ram_req   <= 1'b1;
                     st        <= W_REQ;
                 end
 
-            // Contract (pce_sdram_ctrl "ram_busy MEANS EXACTLY WHAT IT MEANT"):
-            // assert ram_req -> busy rises (accepted); drop ram_req -> busy
-            // falls (done, ram_dout valid). Same handshake rom_loader's
-            // S_FETCH / S_FETCHED use.
+            // busy rises = accepted; busy falls after ram_req drops = done.
             W_REQ:
                 if (ram_busy) begin
                     ram_req <= 1'b0;
@@ -163,18 +94,13 @@ module wram_sdram #(
             W_WAIT:
                 if (!ram_busy) begin
                     if (!ram_write)
-                        ext_di <= ram_dout;  // pce_sdram_ctrl already lane-
-                                             // selected on ram_addr[1:0]
+                        ext_di <= ram_dout;
                     st <= W_REL;
                 end
 
-            // wram_rdy is high again here, so WAIT_N releases; on the next CPU
-            // end-of-cycle check the HuC6280 latches CPU_DI (= ext_di on a
-            // read) and pulses CPU_CE. Release on that pulse, NOT on ext_rd /
-            // ext_wr falling: back-to-back work-RAM cycles (zero page, stack,
-            // RMW) hold the strobes high continuously and would jam the FSM
-            // here (#103). cpu_ce fires once per completed cycle regardless of
-            // strobe/address, so a same-address RMW second access re-arms too.
+            // Release on cpu_ce, not on the strobes falling: back-to-back work-RAM
+            // cycles (zero page, stack, read-modify-write) keep the strobes high, and
+            // the FSM would never leave W_REL.
             W_REL:
                 if (WREL_LEGACY ? !(ext_rd | ext_wr) : cpu_ce)
                     st <= W_IDLE;
