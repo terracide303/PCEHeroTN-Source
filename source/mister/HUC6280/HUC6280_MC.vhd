@@ -13,14 +13,9 @@ entity HUC6280_MC is
         STATE	: in unsigned(4 downto 0);
         M		: out MCode_r
     );
-	-- #116, round 2: the round-1 attempt targeted M_TAB1/2/3 (class `constant`)
-	-- directly and had NO effect -- confirmed by @build, BSRAM unchanged,
-	-- no warning either. Cause found in SUG550-2.0.1E table 5-38: syn_romstyle's
-	-- valid objects are "module/entity, reg/signal, module/entity instance" --
-	-- `constant` is not a supported target, so the tool silently ignored it.
-	-- SUG949-1.9E section 4.4.1's own worked VHDL ROM example applies the
-	-- attribute at ENTITY scope, inside the entity's declarative region, not
-	-- on the table object -- moved here to match the tool-demonstrated pattern.
+	-- PCEHeroTN: build the microcode tables from logic, not block RAM (they
+	-- would take 9 of the 46 blocks). Gowin only honours syn_romstyle on an
+	-- entity, signal or instance, not on a constant, so it goes here.
 	attribute syn_romstyle : string;
 	attribute syn_romstyle of HUC6280_MC : entity is "logic";
 end HUC6280_MC;
@@ -6950,13 +6945,6 @@ architecture rtl of HUC6280_MC is
 	("XX","XXX","XX","XXX","XXX","XXXXXX","XXX","XXX","XXX","XXXX","XXXXX","XXXX",'X')
 	);
 	
-	-- #116: M_TAB1/2/3 are together the largest BSRAM consumer in the whole
-	-- design (9 of 46 blocks, per impl/gwsynthesis/*_syn_rsc.xml, "CPU MCODE"
-	-- in build reports) -- 2048-entry constant tables the synthesizer infers
-	-- as block RAM by default (registered read in the process below). The
-	-- entity-scoped syn_romstyle="logic" attribute (see the entity
-	-- declaration above) is what actually applies here now -- see that
-	-- comment for the full rationale and docs/captures/bsram_116.md.
 
 	type ALUCtrl_t is array(0 to 17) of ALUCtrl_r;
 	constant ALU_TAB: ALUCtrl_t := (

@@ -59,24 +59,12 @@ reg [7:0] id;
 // menu rom: the gzipped PCEHeroTN menu, streamed to the MCU on CMD 8 so the
 // OSD menu travels with the bitstream and needs no file on the SD card.
 //
-// #32, 2026-09-23: THE ONE DELIBERATE EDIT to this otherwise vendored-
-// unmodified file -- the original $readmemh path
-// ("src/usb/msxnano_xml.hex") is MSXnano-MiSTle's own repo layout and does
-// not exist here; Gowin silently warns (EX3988 "Cannot open file") and
-// leaves this array uninitialised rather than failing the build, so every
-// build since this file was vendored served garbage on CMD 8 without any
-// obvious error. Confirmed as the real cause of "F12 shows nothing" on
-// real hardware: a jcapture2 capture (tools/jcapture/round3_spitarget.tcl)
-// showed the Pico polling sysctrl and the SD card repeatedly but never
-// once touching the HID or OSD SPI targets -- consistent with its own
-// sys_wait4fpga()/osd_init() sequence stalling on a menu response that was
-// never valid. source/fpga_companion/pcehero_menu.xml is the minimum valid
-// menu (not #30/#31's real one), regenerated the same way
-// MSXnano-MiSTle's own make_menu_rom.sh does it:
-//   python3 -c "..." (minify) | gzip -9 -n -c | xxd -c1 -p > pcehero_menu.hex
-// -- see pcehero_menu.xml's own header for the exact commands. `msxnano_xml`
-// (the array/variable name) is left as-is -- purely cosmetic, not worth a
-// wider diff against the vendored shape for.
+// PCEHeroTN: the one change to this file is the $readmemh path below. The
+// original path does not exist here, and Gowin only warns and leaves the
+// array empty, which leaves the OSD blank. pcehero_menu.hex is
+// pcehero_menu.xml minified, gzipped (gzip -9 -n) and dumped one byte per
+// line, as MSXnano-MiSTle's make_menu_rom.sh does. The array keeps its
+// original name, msxnano_xml.
 reg [9:0] menu_rom_addr;
 reg [7:0] menu_rom_data;
 

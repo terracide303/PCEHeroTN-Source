@@ -1,38 +1,18 @@
+-- huc6270.vhd -- the VDC, from mist-devel/TurboGrafx16_FPGA (rtl/huc6270.vhd)
 --
--- huc6270.vhd - PCEHeroTN's copy of source/mist/huc6270.vhd
+-- MiST's VDC rather than MiSTer's because it has RAM_RD, the read strobe that
+-- lets VRAM live outside block RAM.
 --
--- **REBUILT FROM THE ORIGINAL 2026-09-01.** Our previous copy differed by 228
--- real lines and was 212 lines longer, almost all of it diagnostic ports and
--- processes added during one debugging session on 26 Aug -- MAX_AR,
--- GUARD_HIT, VDISP_FELL, DCK_SEEN, ANY_REG_WR, CR_WRITTEN, IE_VC_SET.
+-- Changes for PCEHeroTN (1 and 2 do not change behaviour):
 --
--- Those taps sat on the VDC register-write path, which is the exact family
--- named in every timing failure of builds 28, 30, 36 and 37
--- (ALUCtrl_0_s17/DO -> VDC0/REGS). We were adding observation logic to the one
--- path that kept failing.
---
--- A forced-vblank experiment also lived here for a while ("Force the vblank
--- flag inside the VDC, not the CPU's IRQ line"). It was removed, but it should
--- never have been in a borrowed functional module: an experiment left in the
--- tree stops being an experiment and becomes the design.
---
--- **This is MiST's VDC, not MiSTer's**, for one port: RAM_RD. MiSTer's VDC has
--- no read strobe because its VRAM is block RAM and always ready; the MiST
--- branch added one so VRAM can live in external memory. pce_top_extram needs
--- it, and this project needs VRAM out of block RAM (BSRAM was 46/46 with VRAM
--- on chip). Diff against source/mist/, never source/mister/.
---
--- TWO deliberate changes remain, both forced by GowinSynthesis and both
--- functionally identical to the original:
---
---   1. `case unsigned(TILE_CNT(0 downto 0)&FDOT_CNT(2 downto 2))` is legal
---      VHDL, but Gowin rejects an inline concatenation plus type conversion as
---      a case expression (EX4456). Rewritten as a nested `if` on the two bits.
---      TILE_CNT(0) is the high bit, FDOT_CNT(2) the low.
---
---   2. The SPR_CACHE reset aggregate gave PAL two bits where Sprite_r.PAL is
---      four (EX4923). A typo; the reset value is all-zero either way.
---
+--   1. `case unsigned(TILE_CNT(0 downto 0)&FDOT_CNT(2 downto 2))` is rewritten
+--      as a nested `if` on the two bits: Gowin rejects a concatenation plus
+--      type conversion as a case expression (EX4456).
+--   2. The SPR_CACHE reset aggregate gave PAL two bits where Sprite_r.PAL has
+--      four (EX4923). The reset value is all-zero either way.
+--   3. General register writes (AR >= 3) are latched for one clk_sys and
+--      applied the next cycle, to shorten the CPU -> VDC register path for
+--      timing. See the comment at that write.
 
 library IEEE;
 use IEEE.std_logic_1164.all;
@@ -189,20 +169,11 @@ architecture rtl of HUC6270 is
 	signal BYRL_SET		: std_logic;
 	signal BYRH_SET		: std_logic;
 
-	-- #105: the general REGS(AR>=3) write decode (AR -> one-of-many select,
-	-- driven by CPU_DO) was the CPU-ALU -> VDC0 REGS[*]/CE critical path in
-	-- builds 28/30/36/37/94/103 (too much combinational depth for one clk_sys
-	-- period once CPU_DO's own generation logic is counted). Split into two
-	-- registered stages: latch the request (cheap, no decode) the cycle it
-	-- arrives, perform the wide AR-indexed write the cycle after, from the
-	-- now-stable latch -- not from the CPU's live combinational bus. Confined
-	-- to the generic catch-all only; AR=1/2 (already CPU_BUSY-gated) and the
-	-- IO_BYRL_SET/IO_BYRH_SET/DMA_PEND/DMAS_PEND one-shot flags at AR=8/$12/
-	-- $13 are untouched and stay same-cycle -- only where the write actually
-	-- LANDS in REGS moves, by one clk_sys tick, invisible to software (no
-	-- real HuC6280 program depends on sub-dot-clock write latency for a
-	-- non-VRAM-port register) and to the DCK_CE-cadenced consumers of those
-	-- REGS bits (dozens of clk_sys cycles between dots).
+	-- Register writes for AR >= 3: latch the request this cycle, apply it from
+	-- the latch next cycle, so the wide AR decode is not fed straight from the
+	-- CPU's data bus. AR=1/2 and the one-shot flags stay same-cycle. The write
+	-- lands one clk_sys later, invisible to software and to logic that only
+	-- looks at REGS once per dot.
 	signal GENWR_PEND		: std_logic;
 	signal GENWR_AR		: unsigned(4 downto 0);
 	signal GENWR_DI		: std_logic_vector(7 downto 0);
@@ -1275,10 +1246,7 @@ begin
 			BYRH_SET <= '0';
 			VDISP_OLD <= '0';
 		elsif rising_edge(CLK) then
-			-- #105 pipeline stage 2: perform a general REGS write latched last
-			-- cycle, from the now-stable latch. Reads GENWR_PEND/AR/DI/HI as
-			-- they stood BEFORE this edge (VHDL signal semantics), i.e. one
-			-- cycle behind whatever the CS_N/WR_N branch below latches now.
+			-- Apply a register write latched last cycle (see the declarations).
 			GENWR_PEND <= '0';
 			if GENWR_PEND = '1' then
 				if GENWR_HI = '1' then

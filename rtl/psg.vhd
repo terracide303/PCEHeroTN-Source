@@ -1,50 +1,22 @@
+-- psg.vhd -- the PSG, from MiSTer-devel/TurboGrafx16_MiSTer
+-- (rtl/HUC6280/psg.vhd)
 --
--- psg.vhd - PCEHeroTN's copy, modified from source/mister/HUC6280/psg.vhd
+-- Changes for PCEHeroTN:
 --
--- TWO changes, both forced by GowinSynthesis. See docs/BUILD_NOTES.md.
+--   1. The LFO's `xor "1000"` on a 5-bit value is illegal VHDL (EX4718) and is
+--      written `xor "10000"`. Reasoning below.
+--   2. The 4096 x 24 volume table is not stored. It is rebuilt from a 128-entry
+--      attenuation table (dprom.vhd) and one multiply; see the mixing section.
+--      The full table would take ~8 of the 46 block RAMs.
+--   3. Waveform RAM writes are latched one clk_sys and applied the next cycle,
+--      for timing. Inaudible: the waveform is read once per sample.
 --
--- The second, added after the third build: the VT volume table now uses
--- rtl/dprom.vhd instead of dpram. It is read-only -- the instantiation wires
--- only address_a and q_a -- and at 24 bits it is wider than a Gowin BSRAM port
--- in true-dual-port mode, so it failed to infer and was built from 98304 LUT4s.
--- Every other dpram in the core is 16 bits or narrower and is unaffected.
---
--- The first:
---
---     ERROR (EX4718): Operator "xor" has arguments of unequal lengths
---     DATA := CH(1).WF_DATA(conv_integer(CH(1).WF_ADDR)) xor "1000";
---
--- WF_DATA elements are 5 bits (wavedata_t, line 33) and DATA is 5 bits, but
--- the literal is 4. That is illegal VHDL; Quartus evidently tolerates it,
--- Gowin does not.
---
--- The fix is not simply padding it, because WHICH bit the literal touches
--- changes the sound. Reasoning, since this is the LFO path and a wrong bit
--- here plays rather than fails:
---
---   * The waveform sample is 5-bit UNSIGNED, 0..31.
---   * Immediately below, DATA(4) is sign-extended -- into LFO_ADD(11 downto 8),
---     and again as the leading bits of each LFCTL case. So the code treats
---     DATA as a SIGNED 5-bit value.
---   * Converting unsigned-with-bias-16 to two's complement means flipping the
---     MSB: xor "10000". Then DATA = sample - 16, the waveform is centred on
---     zero, and DATA(4) genuinely is its sign. Everything downstream is
---     consistent.
---   * The alternative, zero-padding to "01000", flips bit 3 instead. That is
---     not a bias but a permutation (0->8, 8->0, 16->24), which nobody writes
---     on purpose, and it would leave DATA(4) as the raw sample's MSB while the
---     code sign-extends it anyway.
---
--- So "1000" reads as a missing zero, and this uses **"10000"**.
---
--- Note the risk honestly: if Quartus zero-extends, then the shipping MiSTer
--- core behaves as "01000", and this deviates from the reference. If the LFO
--- ever sounds wrong -- affected games are few, and it is subtle -- try the
--- other constant. It is isolated below for exactly that reason.
---
--- Worth reporting upstream: this looks like a real bug in MiSTer's PSG, not
--- just a portability issue.
---
+-- On the xor: the waveform sample is unsigned 0..31 and the code below treats
+-- DATA(4) as a sign bit, so the conversion it needs is flipping the MSB,
+-- `xor "10000"` (sample - 16). Zero-padding to "01000" would flip bit 3, a
+-- permutation nobody writes on purpose. If Quartus zero-extends the literal,
+-- MiSTer behaves as "01000" and this differs from it; a game whose LFO
+-- sounds wrong would be the sign. The constant is isolated below.
 library IEEE;
 use IEEE.STD_LOGIC_1164.ALL;
 use IEEE.STD_LOGIC_UNSIGNED.ALL;
@@ -78,15 +50,8 @@ constant LFO_SIGN_CONVERT : std_logic_vector(4 downto 0) := "10000";
 -- R0 - Channel Selection
 signal CHSEL	: integer range 0 to 7;
 
--- #105: pipeline the WF_DATA(WF_ADDR) <= DI indexed write (below) the same
--- way rtl/huc6270.vhd's REGS write was split -- @build flagged this as the
--- #117 PSG-reset cone's binding constraint once the analogous VDC cone was
--- fixed (ALUCtrl_0_s19/DO[6] -> PSG/CH[2,4,5].WF_DATA[*]_*_s0/RESET, Setup
--- TNS -0.470 ns / 8 endpoints at 43.2 MHz, docs/BUILD_NOTES.md 2026-09-14).
--- Latch the request (cheap, no decode) the cycle it arrives; perform the
--- indexed write the cycle after, off the stable latch, not off DI's live
--- combinational value. WF_DATA's only consumer (WF_OUT <= WF_DATA(WF_ADDR))
--- is CLKEN-gated, many clk_sys cycles between samples, so this is inaudible.
+-- Waveform writes: latch the request this cycle, write WF_DATA from the
+-- latch next cycle, so the indexed write is not fed straight from DI.
 signal WFWR_PEND	: std_logic;
 signal WFWR_CHSEL	: integer range 0 to 7;
 signal WFWR_ADDR	: std_logic_vector(4 downto 0);
@@ -146,8 +111,8 @@ signal RACC		: std_logic_vector(23 downto 0);
 signal VT_ADDR	: std_logic_vector(11 downto 0);
 signal VT_DATA	: std_logic_vector(23 downto 0);
 
--- #33: the 4096x24 product ROM is replaced by a 128-entry attenuation table
--- ("scale") and one signed multiply -- see the mixing section below.
+-- Volume: a 128-entry attenuation table and one signed multiply; see the
+-- mixing section.
 signal SC_DATA	: std_logic_vector(23 downto 0);   -- scale[atten], dprom registered q
 signal SC_SAMP_D	: std_logic_vector(4 downto 0);  -- channel sample, aligned to SC_DATA
 signal SC_SOFF	: signed(6 downto 0);              -- 2*sample - 31   (range -31 .. +31)
@@ -166,12 +131,8 @@ process( CLK )
 begin
 	if rising_edge( CLK ) then
 
-		-- #105 pipeline stage 2: perform a WF_DATA write latched last cycle,
-		-- from the now-stable latch. Reads WFWR_PEND/CHSEL/ADDR/DATA as they
-		-- stood BEFORE this edge (VHDL signal semantics), i.e. one cycle
-		-- behind whatever the WE branch below latches now. Unconditional
-		-- (not RESET_N-gated), mirroring WF_RES/WF_INC's own default-clear
-		-- below -- WF_DATA was never part of this process's reset set.
+		-- Apply a waveform write latched last cycle. Not reset, as WF_DATA never
+		-- was.
 		WFWR_PEND <= '0';
 		if WFWR_PEND = '1' then
 			CH(WFWR_CHSEL).WF_DATA(conv_integer(WFWR_ADDR)) <= WFWR_DATA;
@@ -385,32 +346,19 @@ end process;
 
 -- Channels mixing
 --
--- **#33: the 4096x24 product ROM (sample x attenuation, precomputed) is gone.**
--- It was ~8 of the GW2AR-18's 46 block RAMs and the design has none to spare
--- (VRAM-in-BRAM + work RAM take it to 46/46). The stub that replaced it in
--- 2026-08 fed VT_DATA a constant zero, so every channel mixed to silence.
+-- The volume table is separable: voltab[g][a] = (2g - 31) * scale[a], where
+-- scale[a] is its g=16 row (2*16 - 31 = 1), the same split MiST's
+-- psg_mixer.vhd uses:
 --
--- The full table is separable: voltab[g][a] = (2g - 31) * scale[a], where
--- scale[a] is the g=16 row (2*16 - 31 = 1) -- the same split MiST's own
--- source/mist/HUC6280/psg_mixer.vhd uses. So:
---
---     scale[a] = INIT_VOLTAB(2048 + a)                         (rtl/dprom.vhd)
+--     scale[a] = INIT_VOLTAB(2048 + a)                         (dprom.vhd)
 --     VT_DATA  = (2*sample - 31) * scale[atten]   in 24-bit two's complement
 --
--- sim/tb_psg_voltab.vhd checks this over all 4096 (sample, atten): the
--- reconstruction is within 30 LSB of the original table (that 30 is the
--- original's own rounding of scale[a] in row 16 -- 2e-5 of full scale), and
--- forcing VT_ADDR through the real module reproduces (2*sample-31)*scale[atten]
--- bit-exact. Cost: one 128x24 ROM (rtl/dprom.vhd, "HUC6280/scale") + one
--- signed multiply, versus ~8 block RAMs for the full product table.
+-- Over all 4096 (sample, atten) pairs this is within 30 LSB of the original
+-- table (the original's own rounding of row 16, 2e-5 of full scale).
 --
--- Latency matches the old dprom exactly, so the mixer FSM below is UNCHANGED:
--- SC_DATA (dprom q) and SC_SAMP_D are registered one cycle after VT_ADDR is
--- presented -- the single register the old table had -- and the multiply is
--- combinational, so VT_DATA is valid in MIX_LNEXT / MIX_RNEXT exactly where
--- the old q landed. If a build finds the multiply -> VT_DATA -> LACC-add path
--- too slow, the fallback is to register the product and add one MIX wait
--- state, not to shorten this.
+-- Latency is the same as the stored table's, so the mixer FSM is unchanged:
+-- SC_DATA and SC_SAMP_D are registered one cycle after VT_ADDR, and the
+-- multiply is combinational.
 
 VT : entity work.dprom
 	generic map ( addr_width => 7, data_width => 24, mem_init_file => "HUC6280/scale" )
