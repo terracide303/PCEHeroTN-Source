@@ -163,7 +163,10 @@ module pce_sdram_bank2_client #(
     input  wire        b2_ack
 );
 
-localparam [1:0] SETTLE = 2'd2;   // == pce_sdram_ctrl.v's P2_SETTLE
+// #232: was 2 (== pce_sdram_ctrl.v's P2_SETTLE). clk_ram/clk_sys are one SDC clock
+// group, so this capture is STA-timed; data valid by ack+2 clk_ram, sampled at
+// >= ack+7. Detail: dev docs/SDRAM_CL3.md "#232".
+localparam [1:0] SETTLE = 2'd0;
 
 localparam [1:0] A_IDLE   = 2'd0,
                  A_WAIT   = 2'd1,   // b2_req flipped, waiting for the matching ack
