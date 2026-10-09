@@ -1,21 +1,14 @@
 /*
     osd_u8g2.v
+ 
+    on-screen-display using a memory layout that matches the 
+    one of 128x64 OLED displays and is thus supported by u8g2
+  */
 
-    On-screen display for the FPGA-Companion OSD channel: a 128x64
-    monochrome framebuffer laid out like a small OLED panel, which is how
-    the u8g2 library on the MCU expects to address it.
+// From MiSTeryNano (MiSTle-Dev), src/misc/osd_u8g2.v, by way of
+// MSXnano-MiSTle. Changed: the x_offset / y_offset inputs, which shift the
+// OSD on this core's raster. The header above is the original.
 
-    Vendored unchanged from MiSTeryNano (MiSTle-Dev), src/misc/osd_u8g2.v,
-    which is the reference implementation of this protocol. GPLv3, same as
-    this project.
-      https://github.com/MiSTle-Dev/MiSTeryNano
-
-    Protocol, per FPGA-Companion SPI.md and src/osd_u8g2.c:
-      command 1 = enable, one data byte, bit0 shows (1) or hides (0)
-      command 2 = write, one tile-address byte then N data bytes.
-        The address byte is ((y/8)<<4)+(x/8), so bits [6:0] shifted left by
-        3 give the byte offset into the 1024-byte buffer, auto-incrementing.
-*/
 module osd_u8g2 (
   input        clk,
   input        reset,
@@ -27,9 +20,8 @@ module osd_u8g2 (
   input        hs,
   input        vs,
 
-  // Centring correction. The module centres on the measured TOTAL line and
-  // frame period, which includes blanking, so the result sits off-centre in the
-  // visible picture. These shift it back; see v9958_top for the values.
+  // The OSD is centred on the measured total line and frame, which include
+  // blanking, so it sits off-centre in the picture. These shift it back.
   input signed [11:0] x_offset,
   input signed [9:0]  y_offset, 
   input [5:0]  r_in,
