@@ -1,31 +1,15 @@
+-- vram_bram.vhd -- PCEHeroTN
 --
--- vram_bram.vhd - VRAM as a single-ported block RAM, the VRAM_BRAM = 1 path.
+-- The VDC's 64 KB VRAM (32768 x 16) in block RAM, as a thin wrapper on
+-- dpram.vhd with the geometry fixed, so the Verilog top needs no generics.
 --
--- #96 (2026-09-07). A thin wrapper on rtl/dpram.vhd -- the vendor-neutral
--- block-RAM entity every other block RAM in the PC Engine core already goes
--- through, and the one that packs into BSRAM cleanly on every VRAM_BRAM = 0
--- build (20/46). VRAM's fixed geometry (32768 x 16) is baked in here so the
--- Verilog top instantiates it with a plain std_logic port list and no
--- generics crossing the language boundary.
+-- The VDC uses one address with read and write in separate slots, so one
+-- port is enough; port B is tied off. One clock of read latency, as the
+-- huc6270 fetch schedule expects.
 --
--- Replaces the inferred `reg [15:0] vram_mem [0:32767]` that lived in
--- pcehero_nano_top.v's VRAM_BRAM branch. That array carried an
--- attribute-form `(* syn_ramstyle = "block_ram" *)` -- the form
--- gowinsynthesis is documented to ignore (Workshop/howto/gowin-toolchain.md)
--- -- and the 2026-09-07 measurement built it partly from fabric: ~6400 LUT4 /
--- ~2500 registers over the VRAM_BRAM = 0 baseline (docs/BUILD_NOTES.md,
--- @build). dpram forces block RAM through a VHDL `attribute syn_ramstyle`,
--- which the tool does honour.
---
--- The VDC drives one address (RAM_A) with RAM_RD / RAM_WE as mutually
--- exclusive slots, so a single port is enough. Port B of the dpram is tied
--- off. Read latency is one clock (q valid the cycle after the address),
--- which is the contract the real huc6270 fetch schedule expects
--- (source/mister/pce_top.vhd wires VRAM0 to this same entity). Writes are
--- write-first via dpram's internal bypass -- the reference
--- read-during-write mode; the old inferred array was read-first, a silent
--- divergence that only did not bite because RAM_RD and RAM_WE never coincide.
---
+-- Why not an inferred Verilog array: Gowin ignores the syn_ramstyle
+-- attribute in that form and built part of it from fabric. dpram's VHDL
+-- attribute is honoured.
 
 library ieee;
 use ieee.std_logic_1164.all;
