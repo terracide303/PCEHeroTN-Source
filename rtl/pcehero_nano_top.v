@@ -2350,7 +2350,24 @@ end
 wire [7:0] idle_r = (idle_bar == 3'd0 || idle_bar == 3'd1 || idle_bar == 3'd4 || idle_bar == 3'd5) ? 8'hC0 : 8'h00;
 wire [7:0] idle_g = (idle_bar <= 3'd3) ? 8'hC0 : 8'h00;
 wire [7:0] idle_b = (idle_bar[0] == 1'b0 && idle_bar != 3'd7) ? 8'hC0 : 8'h00;
-wire [23:0] pic_rgb = idle_bars ? {idle_r, idle_g, idle_b} : sd_rgb;
+// #162: Colours, MiSTer's "P1OS,Colors,Original,Raw RGB" (TurboGrafx16.sv
+// 827d45f l.110/565: status[28] ? {r,r,r[2:1]}.. : palette[{g,r,b}]). The OSD
+// list writes sysctrl's "P" value (sys_ctrl.v system_pal, reset 0, unused by
+// this core until now): 0 = Original, 1 = Raw RGB. Raw RGB is what sd_rgb
+// already is -- the doubler replicates the 3 real bits per channel -- so its
+// top 3 bits are the palette index. Not with CRT-Lite on: kernel pixels are
+// blended levels, not an index, so Scanlines bypasses Colours (MiSTer applies
+// its palette before any filter; ours would have to go inside the vendored
+// kernel). companion_system_pal is a clk_pixel level (sysctrl runs there).
+// Through the OSD the palette keeps its top 6 bits per channel.
+wire [23:0] pal_rgb;
+pce_colour_pal colour_pal (
+    .grb ({sd_rgb[15:13], sd_rgb[23:21], sd_rgb[7:5]}),
+    .q   (pal_rgb)
+);
+wire        colours_orig = ~companion_system_pal & ~crt_en;
+wire [23:0] col_rgb = colours_orig ? pal_rgb : sd_rgb;
+wire [23:0] pic_rgb = idle_bars ? {idle_r, idle_g, idle_b} : col_rgb;
 
 // ---------------------------------------------------------------------------
 // #34: HDMI AUDIO FRONT-END.  48 kHz clk_audio as a PHASE ACCUMULATOR, never an
@@ -2555,7 +2572,10 @@ assign osd_rgb = { osd_r6, osd_r6[5:4], osd_g6, osd_g6[5:4], osd_b6, osd_b6[5:4]
 // osd_rgb reconstructs the same way, so this is an exact equality, not an
 // approximation. Any real difference means the OSD is actively drawing
 // SOMETHING over the picture at that instant.
-wire       dbg_osd_diff = (osd_rgb != sd_rgb);
+// #162: compare against pic_rgb rebuilt from its top 6 bits -- with the
+// Colours palette the low bits are no longer a replication of the top ones.
+wire [23:0] pic_rgb6 = { pic_rgb[23:18], pic_rgb[23:22], pic_rgb[15:10], pic_rgb[15:14], pic_rgb[7:2], pic_rgb[7:6] };
+wire       dbg_osd_diff = (osd_rgb != pic_rgb6);
 reg        dbg_osd_diff_seen = 1'b0;
 always @(posedge clk_pixel) if (dbg_osd_diff) dbg_osd_diff_seen <= 1'b1;
 
