@@ -78,12 +78,10 @@ IO_PORT "spi_dat" PULL_MODE=UP IO_TYPE=LVCMOS33;
 // them for the on-board BL616 (FPGA Partner): dir 75, irqn 69 ("USB-C UART TX
 // output" there). Was: no spi_dir, spi_irqn on 48. The shield's RP2040 uses
 // m0s[0]/m0s[4] for these, not these pins.
-// DRIVE=4 (MiSTeryNano: 8): 93e1e32 with these at 8 broke Darius on both
-// boards while either change alone did not -- see the top-level #189 comment.
 IO_LOC  "spi_dir" 75;
-IO_PORT "spi_dir" PULL_MODE=NONE DRIVE=4 IO_TYPE=LVCMOS33;
+IO_PORT "spi_dir" PULL_MODE=NONE DRIVE=8 IO_TYPE=LVCMOS33;
 IO_LOC  "spi_irqn" 69;
-IO_PORT "spi_irqn" PULL_MODE=NONE DRIVE=4 IO_TYPE=LVCMOS33;
+IO_PORT "spi_irqn" PULL_MODE=NONE DRIVE=8 IO_TYPE=LVCMOS33;
 
 // M0S Dock (external companion alternative to the on-board MCU; m0s[2]
 // pulled up so the on-board MCU is used unless an M0S dock actively pulls
