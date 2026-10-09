@@ -1,32 +1,16 @@
-/*
-    sdc.v
-
-    SDC (SPI target 3) interface to the IO MCU -- core-initiated direction.
-
-    Decodes SPI_SDC_INSERTED (cmd 4) and SPI_SDC_DIRECT (cmd 6), the two
-    commands the MCU sends once a file is chosen in the OSD browser and
-    turns out to be contiguous on the SD card: INSERTED carries the file's
-    byte size, DIRECT carries the starting *physical* sector. Once both have
-    arrived, the core can read the file sequentially from that start sector
-    using its own SD card connection (rtl/rom_sdc_loader.v + the vendored
-    wondertang/sd_reader.sv), with no further MCU involvement.
-
-    SPI_SDC_CORE_RW (cmd 2, per-sector core-to-MCU request/response) is
-    deliberately NOT decoded here -- it exists for non-contiguous images and
-    this board has its own physical SD pins, so the contiguous/DIRECT path
-    is the only one a ROM loader needs. See docs/PLAN.md #30 for the
-    upstream sources this was checked against (FPGA-Companion SPI.md and
-    src/sdc.c, MiSTle-Dev, both fetched and read directly, not assumed).
-
-    Byte layout on the wire (from src/sdc.c's sdc_image_inserted() /
-    sdc_image_enable_direct(), MSB first), framed the same
-    data_in_strobe/data_in_start/data_in way mcu_spi_new.v already frames
-    hid.v and sysctrl.v's targets -- data_in_start marks the command byte,
-    then one byte per data_in_strobe pulse after that:
-      byte 0: drive number
-      byte 1..4: 32-bit value, MSB first (file size for INSERTED,
-                 start sector for DIRECT)
-*/
+// sdc.v -- PCEHeroTN
+//
+// Companion SPI target 3 (SDC), the two commands the MCU sends when a file is
+// picked in the OSD:
+//   SPI_SDC_INSERTED (4): the file's size in bytes (0 = no game)
+//   SPI_SDC_DIRECT   (6): the first physical sector, sent only when the file
+//                         is one contiguous run on the card
+//
+// Wire format (FPGA-Companion src/sdc.c): command byte, drive number, then a
+// 32-bit value MSB first, framed by mcu_spi like the other targets.
+//
+// The rest of the SDC protocol (STATUS, CORE_RW, MCU_READ) is in
+// sdc_mcu_read.v.
 
 module sdc (
     input        clk,
@@ -36,9 +20,8 @@ module sdc (
     input        data_in_start,
     input  [7:0] data_in,
 
-    // one clk-wide pulse the cycle the 5th byte (value[7:0]) lands; the
-    // drive/value registers are stable from that same cycle onward, held
-    // until the next INSERTED/DIRECT command
+    // One clk pulse when the last value byte lands; drive and value then hold
+    // until the next command of the same kind.
     output reg        inserted_strobe,
     output reg [7:0]  inserted_drive,
     output reg [31:0] inserted_size,
