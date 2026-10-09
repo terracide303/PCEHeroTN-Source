@@ -1,35 +1,21 @@
+-- pce_top_extram.vhd -- the PC Engine core top, from mist-devel/TurboGrafx16_FPGA
+-- (rtl/pce_top_extram.vhd), the version built for external memory.
 --
--- pce_top_extram.vhd - PCEHeroTN's copy, from source/mist/pce_top_extram.vhd
+-- The CPU and PSG are MiSTer's (rtl/HUC6280/); every port this file wires
+-- exists on MiSTer's HUC6280.
 --
--- The external-VRAM top level. Phase 0 proved the core fits and times with
--- VRAM in block RAM, but at 46/46 BSRAM with nothing else attached -- no
--- video, no OSD, no SD, no ROM loader, all of which need blocks. So VRAM goes
--- to SDRAM. See ../README.md and docs/INTEGRATION.md for the slot budget,
--- which came out with 5x headroom.
---
--- **This top is MiST's, but the CPU is MiSTer's.** They are compatible: every
--- port this file wires exists on MiSTer's HUC6280. Only two generics and one
--- port differ, handled below. That combination is deliberate -- MiSTer's CPU
--- and PSG are the ones already fixed and understood (docs/BUILD_NOTES.md),
--- while MiST's VDC is the one with RAM_RD and MiST's top the one built for
--- external memory.
---
--- Changes from the vendored file:
---
---   1. LITE defaults to 1 -- drops the cheat engine and SuperGrafx.
---   2. WITH_CD generic, default 0: the CD unit and Arcade Card were
---      instantiated unconditionally, so building without them was impossible,
---      and source/mist/cd/ uses Altera scfifo. Both now inside `generate`,
---      with tie-offs for the signals the address decode and CPU data mux read.
---   3. USE_INTERNAL_RAM defaults to 0 -- work RAM goes external too, another
---      4 blocks saved. This file already has the EXT_RAM_SEL logic for it.
---   4. MAX_SPRITES defaults to 64, the real hardware's limit. The vendored
---      default of 42 is a resource saving we do not need.
---   5. The CPU instantiation drops the PSG_O_WIDTH and VOLTAB_FILE generics,
---      which MiSTer's HUC6280 does not take, and ties its extra HSM port.
---
--- UNTESTED. No Gowin build has been run against this file.
---
+-- Changes for PCEHeroTN:
+--   1. LITE defaults to 1: no cheat engine, no SuperGrafx.
+--   2. WITH_CD generic, default 0: the CD unit and Arcade Card are inside
+--      `generate`, with safe tie-offs for the signals the address decode and
+--      CPU data mux read.
+--   3. MAX_SPRITES defaults to 64, the real hardware's limit.
+--   4. The CPU instance drops the PSG_O_WIDTH and VOLTAB_FILE generics, which
+--      MiSTer's HUC6280 does not take, and leaves its HSM port open.
+--   5. The internal work RAM is inside a generate on USE_INTERNAL_RAM, so it
+--      takes no block RAM when work RAM is external (as in this build).
+--   6. PSG output: the top bits of MiSTer's 24-bit samples.
+--   7. EXT_RAM_CPU_CE and a few DBG_* outputs (debug snapshots of CPU writes).
 library IEEE;
 use IEEE.STD_LOGIC_1164.ALL;
 use IEEE.STD_LOGIC_UNSIGNED.ALL;
@@ -38,26 +24,13 @@ use IEEE.STD_LOGIC_TEXTIO.all;
 
 entity pce_top is
 	generic (
-		-- Changed for PCEHeroTN; see the header.
+		-- PCEHeroTN; see the header.
 		LITE : integer := 1;             -- no cheats, no SuperGrafx
 		WITH_CD : integer := 0;          -- no CD unit, no Arcade Card
 		PSG_O_WIDTH: integer := 16;
 		MAX_SPRITES: integer := 64;      -- the real hardware's limit
-		-- **MUST BE 1. Setting this to 0 broke the machine completely.**
-		--
-		-- With 0 the internal work RAM is removed and RAM_DO is tied to zero,
-		-- on the assumption that the work RAM is provided externally through
-		-- EXT_RAM_*. PCEHeroTN never implemented that and tied EXT_RAM_DI to
-		-- zero, so every read of working RAM returned 0.
-		--
-		-- The HuC6280's zero page AND hardware stack both live at $2000-$21FF,
-		-- inside working RAM. So every JSR/BSR pushed into nothing and every
-		-- RTS pulled zeros and returned to a garbage address. The CPU executed
-		-- nonsense from its first subroutine call onward -- fetching happily,
-		-- writing a few VDC registers before that first call, and never
-		-- reaching any real initialisation.
-		--
-		-- Four block RAMs. Not a saving worth making.
+		-- 0 = work RAM is outside the core, on EXT_RAM_* (EXT_RAM_DI must then return
+		-- the data: the zero page and the stack live there).
 		USE_INTERNAL_RAM: integer := 1
 	);
 	port(
@@ -108,12 +81,9 @@ entity pce_top is
 		EXT_RAM_CE  : out std_logic;
 		EXT_RAM_RD  : out std_logic;
 		EXT_RAM_WR  : out std_logic;
-		-- #103: the raw HuC6280 CE pulse, out for the SDRAM work-RAM client
-		-- (rtl/wram_sdram.v). The EXT_RAM_RD/WR strobes stay high across
-		-- back-to-back work-RAM cycles (CPU_PRE_RD/WR = CPU_MCYCLE & ...), so
-		-- the client cannot use them to tell one access from the next; CPU_CE
-		-- fires exactly once per completed memory cycle. Wire off an existing
-		-- internal signal -- no datapath effect. See docs/PORT_PLAN.md Stage 3.
+		-- The CPU's clock enable: one pulse per completed memory cycle. The EXT_RAM
+		-- strobes stay high across back-to-back cycles, so an external work RAM uses
+		-- this to tell one access from the next.
 		EXT_RAM_CPU_CE : out std_logic;
 		AC_EN       : in  std_logic;
 
@@ -170,93 +140,24 @@ entity pce_top is
 		VIDEO_HBL   : out std_logic;
 		VIDEO_VBL   : out std_logic;
 
-		-- The VDC diagnostic ports (GUARD_HIT, VDISP_FELL, DCK_SEEN,
-		-- ANY_REG_WR, CR_WRITTEN, IE_VC_SET, MAX_AR) were removed 2026-09-01
-		-- with huc6270.vhd's rebuild from source/mist/. They sat on the VDC
-		-- register-write path -- the family named in every timing failure of
-		-- builds 28, 30, 36 and 37. The comments below them are what is left of
-		-- earlier diagnostics whose ports were already gone.
-
-		-- **The one diagnostic kept.** VDC0_IRQ_N is already an internal signal
-		-- here, driven by an output huc6270 has regardless -- so this adds one
-		-- wire at pce_top level and changes nothing inside the VDC, where the
-		-- timing violation landed. Ports threaded through the hierarchy cost
-		-- timing; a wire off an existing signal does not.
-
-		-- PCEHeroTN diagnostic: the VDC's interrupt, brought out so the top can
-		-- see it. A PC Engine game's boot sequence waits for vertical blank
-		-- before it touches VRAM, so if this never asserts the game spins
-		-- forever and never writes a byte of video memory -- which is exactly
-		-- the state on the board: correct ROM, CPU executing continuously,
-		-- VRAM0_WE never asserted.
-
-		-- Has the CPU written the VCE, and the VDC? R-Type II writes the VCE
-		-- very early checkpoint: if it never fires the CPU is failing within a
-		-- handful of instructions despite fetching continuously.
-
-		-- Splitting VRAM0_WE <= VRAM0_WRITE and not VRAM0_ADDR(15) into its two
-		-- halves. The VDC takes the CPU's writes and never asserts WE, and only
-		-- these two signals can explain it.
-
-		-- From inside the VDC. See huc6270.vhd for why these three.
-		-- Work RAM, newly enabled and never verified. The stack and zero page
-		-- live here; if reads do not return what was written the CPU executes
-		-- garbage, which is what the AR pattern and the boot-to-boot variation
-		-- both look like.
-		-- Does the CPU ever ADDRESS the work RAM page at all? That needs
-		-- MPR1 = $F8, set by the game's TAM #$02. If it never does, the stack
-		-- is pointing somewhere else entirely and the mapping is the fault --
-		-- not the RAM.
-		-- Sanity: does the CPU perform ANY write anywhere?
-
-		-- **TEST HARNESS: force IRQ1.** The VDC never fires an interrupt, and
-		-- the game waits on one forever. Rather than measure further, fire it
-		-- ourselves from the VCE's vertical blank -- a signal that demonstrably
-		-- works, since it draws the border correctly.
-		--
-		-- If the game springs to life, the diagnosis is confirmed AND
-		-- everything downstream is proven good in one test. If not, there is a
-		-- second fault and we learn that cheaply.
-		--
-		-- NOT A FIX. The VDC must eventually raise its own interrupt.
 
 
-		-- The CPU's write data as the VDC sees it. AR is never 2 or 5 on
-		-- hardware, yet VDC writes definitely happen -- and AR <= DI(4 downto 0)
-		-- on a write to $00. If DI arrives as zero then every VDC register
-		-- write stores zero, nothing is ever configured, and the machine hangs
-		-- exactly where it does with everything else looking healthy.
 
-		-- #87 round-18 GAO taps: the CPU-side VDC0 register-write bus, brought
-		-- out registered. These are NOT the huc6270 decoded-state DBG family
-		-- (SCREEN_DBG / HDISP_END_POS_DBG / ...) removed 2026-09-01 -- those sat
-		-- on DISP_CNT / HDISP_END_POS combinational paths and were named in every
-		-- timing failure of builds 28/30/36/37. These five are a read-only
-		-- snapshot of signals already local to this architecture (CPU_CE,
-		-- CPU_WR_N, CPU_DO, CPU_A, CPU_VDC0_SEL_N); no datapath effect.
-		-- @build reports Fmax-with-GAO first -- #24 cleared the 43.2 floor by
-		-- only 0.177 MHz, so taps on top may need headroom work before arming.
+
+
+
+
+
+
+		-- Debug: registered snapshots of CPU writes to the VDC. Read only by debug
+		-- logic in the top level; no effect on the core.
 		DBG_VDC_AR       : out std_logic_vector(4 downto 0);
 		DBG_VDC_WDATA    : out std_logic_vector(7 downto 0);
 		DBG_VDC_WSTB     : out std_logic;
 		DBG_VDC_ARMAX    : out std_logic_vector(4 downto 0);
 		DBG_VDC_INITDONE : out std_logic;
 
-		-- #31 round 6, 2026-09-23: real hardware ANY-write-cycle strobe.
-		-- The top-level jcapture2 bus has been reading o_any_wr/o_ar/o_ram_we/
-		-- o_ram_sel/o_vdc_irq_n/o_vdisp -- ALL of them declared wires in
-		-- pcehero_nano_top.v with ZERO connection to this entity's own port
-		-- list (confirmed by reading this entire port list end to end: no
-		-- ANY_REG_WR-class port has existed here since the 2026-09-01 removal,
-		-- and no VDC0_IRQ_N port was ever re-added either -- only the five
-		-- DBG_VDC_* ports above are real). Every "any_wr_seen=0"/"vdc_irq_seen=1"
-		-- reading rounds 3-5 reported was therefore reading an undriven wire,
-		-- not real CPU write behaviour -- see RESUME_HERE.md's own correction.
-		-- Same registered-snapshot technique as DBG_VDC_WSTB above (no
-		-- datapath effect): CPU_CE and not CPU_WR_N is true on ANY completed
-		-- CPU write cycle, to ANY address, hardware I/O or RAM or VDC alike --
-		-- genuinely the "any_wr" signal this project has been trying to read
-		-- since round 3.
+		-- Debug: one-clock pulse on any completed CPU write cycle.
 		DBG_CPU_WR       : out std_logic
 	);
 end pce_top;
@@ -304,9 +205,7 @@ signal VDC0_BUSY_N	: std_logic;
 signal VDC0_IRQ_N		: std_logic;
 signal VDC0_COLNO		: std_logic_vector(8 downto 0);
 
--- #87 round-18 GAO tap registers (CPU-side VDC0 register-write bus). Held in
--- internal signals so the process can read them back (an `out` port cannot be
--- read in VHDL-93); the ports are driven from these concurrently below.
+-- Debug snapshot registers (an `out` port cannot be read back in VHDL-93).
 signal dbg_vdc_ar_r		: std_logic_vector(4 downto 0) := (others => '0');
 signal dbg_vdc_wdata_r	: std_logic_vector(7 downto 0) := (others => '0');
 signal dbg_vdc_wstb_r	: std_logic := '0';
@@ -337,13 +236,8 @@ signal CD_IRQ_N    	: std_logic;
 signal VS_N				: std_logic;
 signal HS_N				: std_logic;
 
--- 24 bits, not PSG_O_WIDTH. MiSTer's HUC6280 -- the CPU this build uses, see
--- the header -- has fixed 24-bit AUD_LDATA/AUD_RDATA ports, matching its
--- 24-bit volume table. MiST's PSG is 16-bit and its top sized these off the
--- generic, which is the mismatch GowinSynthesis caught (EX4451).
---
--- PSG_O_WIDTH still governs the entity's *output* width; only the internal
--- signal follows the CPU.
+-- 24 bits: MiSTer's HUC6280 has 24-bit audio ports (MiST's PSG is 16-bit).
+-- PSG_O_WIDTH still sets the entity's output width.
 signal PCE_SL			: std_logic_vector(23 downto 0);
 signal PCE_SR			: std_logic_vector(23 downto 0);
 
@@ -448,11 +342,8 @@ generate_NOCHEAT: if (LITE /= 0) generate begin
 	GG_AVAIL <= '0';
 end generate;
 
--- MiSTer's HUC6280 takes no generics: its PSG carries its own volume table
--- (rtl/psg.vhd via rtl/dprom.vhd, both ported and verified). MiST's splits
--- that into a psg_mixer with a different 256-entry table, which is why the CPU
--- here is MiSTer's -- see this file's header. So the generic map is dropped,
--- and MiSTer's extra HSM port, which this top does not wire, is left open.
+-- MiSTer's HUC6280: no generics (its PSG has its own volume table), and
+-- the HSM port is left open.
 CPU : entity work.HUC6280
 port map(
 	HSM		=> open,
@@ -493,8 +384,7 @@ JOY_OUT <= CPU_IO_DO(1 downto 0);
 
 CPU_CLKEN <= CPU_CE when rising_edge( CLK );
 
--- #103: same-cycle CPU_CE out to the SDRAM work-RAM client. CPU_CLKEN above is
--- the 1-CLK-delayed copy; wram_sdram's W_REL release needs the undelayed pulse.
+-- Undelayed CPU_CE (CPU_CLKEN is one clock later).
 EXT_RAM_CPU_CE <= CPU_CE;
 
 VIDEO_CE <= VDC_CLKEN;
@@ -591,25 +481,13 @@ port map(
 CLR_A  <= CLR_A + 1  when rising_edge(CLK);
 CLR_WE <= COLD_RESET when rising_edge(CLK);
 
--- ---------------------------------------------------------------------------
--- #87 round-18 GAO tap -- CPU-side VDC0 register-write bus.
---
--- Mirrors huc6270.vhd's own write decode (rtl/huc6270.vhd:1254):
---   CS_N = '0' and WR_N = '0' and CPU_CE = '1', then
---     A = "00" -> AR             <= DI(4 downto 0)
---     A = "10" -> data-low byte  -> REGS(AR)( 7 downto 0)
---     A = "11" -> data-high byte -> REGS(AR)(15 downto 8)
--- Here CS_N is CPU_VDC0_SEL_N. Registered snapshot only; every source signal
--- is already local to this architecture. Cleared by RESET, which is held high
--- through the ROM load and the VRAM clear on every boot, so each capture
--- starts from a clean slate.
---
---   dbg_vdc_wstb_r     1-clk pulse on ANY VDC0-port write (AR or data)
---   dbg_vdc_ar_r       current AR (last A="00" write)
---   dbg_vdc_wdata_r    last byte written to the A="10"/"11" data port
---   dbg_vdc_armax_r    sticky max AR that was followed by a data write
---   dbg_vdc_initdone_r sticky: a data write with AR = $0F (DCR) has occurred
--- ---------------------------------------------------------------------------
+-- Debug: CPU writes to the VDC, decoded as huc6270 does (A="00" sets AR,
+-- A="10"/"11" write the low/high data byte). Cleared by RESET.
+--   dbg_vdc_wstb_r      pulse on any VDC write
+--   dbg_vdc_ar_r        current AR
+--   dbg_vdc_wdata_r     last data byte written
+--   dbg_vdc_armax_r     highest AR followed by a data write
+--   dbg_vdc_initdone_r  a data write to AR = $0F has happened
 process( CLK )
 	variable vdc_wr : std_logic;
 begin
@@ -649,11 +527,7 @@ DBG_VDC_WSTB     <= dbg_vdc_wstb_r;
 DBG_VDC_ARMAX    <= dbg_vdc_armax_r;
 DBG_VDC_INITDONE <= dbg_vdc_initdone_r;
 
--- #31 round 6: registered snapshot of ANY CPU write cycle, any address --
--- separate process, own signal, so this specific fix cannot be confused with
--- or accidentally merged into the VDC-only tap above. Same style: 1-clk
--- pulse, cleared by RESET, no datapath effect (dbg_cpu_wr_r feeds only this
--- one output port).
+-- Debug: any CPU write cycle, any address. Cleared by RESET.
 process( CLK )
 begin
 	if rising_edge( CLK ) then
@@ -854,10 +728,8 @@ end process;
 
 CPU_PRAM_SEL_N <= CPU_A(20) or not CPU_A(19) or not ROM_POP;
 
--- Guarded for PCEHeroTN. With USE_INTERNAL_RAM = 0 the work RAM lives in
--- external memory and INT_RAM_SEL is constant '0', so synthesis *should*
--- remove this. "Should" is not certain, and it is 4 block RAMs -- the whole
--- point of this build is to free those. So it is excluded explicitly.
+-- PCEHeroTN: with USE_INTERNAL_RAM = 0 the internal work RAM is not built
+-- at all, rather than relying on synthesis to remove it.
 generate_INTRAM: if (USE_INTERNAL_RAM /= 0) generate begin
 RAM : entity work.dpram generic map (13,8)
 port map (
@@ -1003,11 +875,8 @@ end generate;
 
 
 -- AMR - output audio at full width
--- Take the TOP bits, exactly as MiSTer's own pce_top.vhd does:
---     PSG_SR <= signed(PCE_SR(23 downto 8));
--- MiST's took the low bits, which is right for its 16-bit PSG and wrong for
--- this one -- it would output the least significant bits of a 24-bit sample,
--- i.e. quiet noise instead of the signal.
+-- PCEHeroTN: the top bits of the 24-bit sample, as MiSTer's pce_top.vhd
+-- does. (MiST's 16-bit PSG used the low bits.)
 
 
 PSG_SR <= signed(PCE_SR(23 downto 24-PSG_O_WIDTH));

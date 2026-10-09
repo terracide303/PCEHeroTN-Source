@@ -45,30 +45,15 @@
 `default_nettype none
 
 // ============================================================================
-// MODIFIED COPY of source/nanomig/sdram.sv -- PCEHeroTN #101.
+// NanoMig's sdram.sv (MiSTle-Dev/NanoMig, src/misc/sdram.sv), with these
+// changes for PCEHeroTN. The licence header above is the original's.
 //
-// source/ is vendored byte-for-byte and must not be edited; adaptation belongs
-// in rtl/ (source/nanomig/README.md). This is that adaptation. GPLv3 header
-// above is the vendored file's and stays intact. The ONLY change is one knob:
-//
-//   UNGATE_CHIPSET = 0  -> byte-identical behaviour to the vendored original
-//                          (verified: reproduces sim/vram91_phase_results.txt;
-//                          the #101 bench also cross-checks this every run).
-//                          The synthesised bitstream is identical to a build
-//                          against source/nanomig/sdram.sv.
-//   UNGATE_CHIPSET = 1  -> the chipset (VDC) read may launch CMD_ACTIVE and
-//                          advance STATE_RAS->STATE_RAS_WAIT_0 as soon as `cs`
-//                          is pending, WITHOUT waiting for that dot's sync_i
-//                          edge. The refresh time base (refreshcnt decrement
-//                          on sync_i) and the p2/CPU port are left gated --
-//                          ONE VARIABLE, per the #101 card's refresh-timebase
-//                          trap note. Set from rtl/pcehero_nano_top.v
-//                          `localparam UNGATE_VDC_SYNC`.
-//
-// Diff vs the original is exactly the two `sync_i` -> `sync_i || ung_launch`
-// guards below (marked #101). Nothing else changes. Used by both sim/tb_vram91.v
-// and build_nano.tcl. To revert entirely: point build_nano.tcl back at
-// source/nanomig/sdram.sv.
+//   1. Read data is taken from a register one clk_ram behind the DQ pins
+//      (sd_data_q), as MiST's and MiSTer's sdram.v do, instead of straight
+//      off the pins; the read states that capture it moved one state later.
+//   2. UNGATE_CHIPSET (default 0 = original behaviour). 1 lets a chipset
+//      access start without waiting for sync; refresh timing and port 2
+//      stay on sync. A debug option; the build leaves it 0.
 // ============================================================================
 
 module sdram #(
@@ -79,7 +64,7 @@ module sdram #(
   parameter SYNC_CLOCK_SPEED =  7_080_000,
   parameter CHIP48_BURST = 0,
   parameter SYNC_DELAY = 4,
-  parameter UNGATE_CHIPSET = 0   // #101: 0 = original, 1 = un-gate the VDC read
+  parameter UNGATE_CHIPSET = 0   // PCEHeroTN: 0 = original behaviour
 ) (
   input  wire clk,
   input  wire reset_n,  // init signal after FPGA config to initialize RAM
@@ -205,7 +190,7 @@ localparam STATE_READ_0     = 6;
 localparam STATE_READ_1     = 7;
 localparam STATE_READ_2     = 8;
 localparam STATE_READ_3     = 9;
-localparam STATE_READ_4     = 10;  // #75: tail state for the sd_data_q pipeline delay
+localparam STATE_READ_4     = 10;  // PCEHeroTN: extra state for sd_data_q
 localparam STATE_LAST       = STATE_READ_4;
 
 localparam STATE_WIDTH = $clog2(STATE_LAST + 1);
@@ -225,8 +210,7 @@ end
 assign sync_i = sync_d[SYNC_DELAY-1] && !sync_d[SYNC_DELAY-2];
 assign ready  = (state != STATE_INIT);
 
-// #101: a pending chipset (VDC) read/write, allowed to launch without sync_i
-// when UNGATE_CHIPSET. `refresh` is a chipset input (tied 0 by pce_sdram_ctrl).
+// A pending chipset access may start without sync when UNGATE_CHIPSET.
 wire ung_launch = UNGATE_CHIPSET && cs && !refresh;
 
 always @(posedge clk, negedge reset_n) begin
@@ -243,7 +227,7 @@ always @(posedge clk, negedge reset_n) begin
           state <= STATE_RAS;
       end
       STATE_RAS:
-        if (sync_i || ung_launch) state <= STATE_RAS_WAIT_0;   // #101
+        if (sync_i || ung_launch) state <= STATE_RAS_WAIT_0;
       STATE_RAS_WAIT_0:
         state <= STATE_CAS;
       STATE_CAS:
@@ -297,12 +281,8 @@ wire [15:0] ram_dout;
 reg                 sd_dq;
 reg [RAS_WIDTH-1:0] sd_addr_cas;
 
-// **#75: registered DQ, matching source/mister/sdram.v's `data_reg <= SDRAM_DQ`.**
-// Read data used to be taken straight off the bidirectional `sd_data` pins,
-// combinational, capturing at exactly CAS_LATENCY with no margin either side.
-// mister's own sdram.v (and mist's) both register the DQ bus every cycle and
-// read the register, not the pin, giving the capture CL+2 of slack. This is
-// that: a plain pipeline flop, one clk_ram behind the pins.
+// PCEHeroTN: registered DQ, one clk_ram behind the pins, as in MiSTer's
+// sdram.v (data_reg <= SDRAM_DQ).
 reg [DATA_WIDTH-1:0] sd_data_q;
 always @(posedge clk) sd_data_q <= sd_data;
 
@@ -378,9 +358,9 @@ always @(posedge clk) begin
         addr_0  <= p2_addr[0];
       end
 
-      if (sync_i || ung_launch) begin                       // #101 guard widened
-        if (sync_i && refreshcnt != 0)                       // #101: refresh time
-          refreshcnt <= refreshcnt - 1;                      //   base stays on sync_i
+      if (sync_i || ung_launch) begin
+        if (sync_i && refreshcnt != 0)                       // refresh timing stays on sync
+          refreshcnt <= refreshcnt - 1;
 
         if (cs && !refresh) begin
           sdram_port <= PORT_1;
@@ -392,7 +372,7 @@ always @(posedge clk) begin
 
           refreshcnt <= SYNC_CYCLES_PER_REFRESH[REFRESHCNT_MAX_WIDTH-1:0];
 
-        end else if (sync_i && p2_cs) begin                  // #101: p2 stays gated
+        end else if (sync_i && p2_cs) begin                  // port 2 stays on sync
           sdram_port <= PORT_2;
           sd_cmd <= CMD_ACTIVE;
         end
@@ -421,8 +401,7 @@ always @(posedge clk) begin
         default: ;
       endcase
     end
-    // #75: shifted from STATE_READ_0 -- ram_dout now reads sd_data_q, one
-    // clk_ram behind the pins, so the capture moves one state later with it.
+    // PCEHeroTN: one state later than the original, to follow sd_data_q.
     STATE_READ_1: begin
       case (sdram_port)
         PORT_1 : begin
@@ -456,8 +435,7 @@ generate
             default: ;
           endcase
         end
-        // #75: each shifted one state later (READ_0->1, READ_1->2, READ_2->3)
-        // to follow ram_dout_lo/hi off the sd_data_q pipeline flop above.
+        // PCEHeroTN: each one state later than the original, to follow sd_data_q.
         STATE_READ_1: begin
           case (sdram_port)
             PORT_1: dout48[47:32] <= ram_dout_lo;
@@ -515,9 +493,7 @@ generate
             default: ;
           endcase
         end
-        // #75: shifted one state later (READ_1->2, READ_2->3, READ_3->4),
-        // mirroring the WIDTH32 branch above -- unused by this build
-        // (DATA_WIDTH=32 always), kept consistent rather than left stale.
+        // PCEHeroTN: one state later, as in the 32-bit branch (unused here).
         STATE_READ_2: begin
           case (sdram_port)
             PORT_1: dout48[47:32] <= ram_dout;
