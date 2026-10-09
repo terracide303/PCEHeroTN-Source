@@ -3,15 +3,15 @@
 //
 // sysctrl (source/fpga_companion/sys_ctrl.v, unmodified) on clk_pixel gets
 // what the MCU sends for the menu's Colours list (pcehero_menu.xml): CMD 4
-// 'P' 0 (Raw RGB, default) or 1 (Original) -- #255 order. The mux below is copied verbatim from
+// 'P' 0 (Original) or 1 (Raw RGB). The mux below is copied verbatim from
 // rtl/pcehero_nano_top.v (#162 block) -- keep them in step. sd_rgb is driven
 // the way pce_scandoubler drives it off the kernel: {r,r,r[2:1]} per channel.
 //
 // Expected values come from sim/colour_pal_expect.hex, which run_osd_colours.sh
 // parses from the MiSTer .mif with awk -- not from the generator under test.
 // MiSTer (TurboGrafx16.sv 827d45f l.565): status[28] ? {r,r,r[2:1]},.. : pal[{g,r,b}].
-// Checks, all 512 colours each: power-up = Raw RGB; P=1 -> Original;
-// P=0 -> Raw RGB again; CRT-Lite on (P=1) -> sd_rgb passes through untouched.
+// Checks, all 512 colours each: power-up = Original; P=1 -> Raw RGB;
+// P=0 -> Original again; CRT-Lite on -> sd_rgb passes through untouched.
 `timescale 1ns/1ps
 module tb_osd_colours;
     reg clk_pixel = 0, rst = 1;
@@ -53,7 +53,7 @@ module tb_osd_colours;
 `endif
         .q   (pal_rgb)
     );
-    wire        colours_orig = companion_system_pal & ~crt_en;
+    wire        colours_orig = ~companion_system_pal & ~crt_en;
     wire [23:0] col_rgb = colours_orig ? pal_rgb : sd_rgb;
     // ---------------------------------------------------
 `endif
@@ -100,23 +100,23 @@ module tb_osd_colours;
         if (expect_pal[9'h1ff] !== 24'hffffff || expect_pal[9'h001] !== 24'h00001b) begin
             errors = errors + 1; $display("FAIL expect file not loaded");
         end
-        sweep(1, "power-up = Raw RGB");
+        sweep(0, "power-up = Original");
 
         set_val("P", 8'd1);
         repeat (4) @(posedge clk_pixel);
-        sweep(0, "P=1 Original");
+        sweep(1, "P=1 Raw RGB");
 
         set_val("A", 8'd1); set_val("C", 8'd1); set_val("S", 8'd0);
         repeat (4) @(posedge clk_pixel);
-        sweep(0, "A/C/S writes leave Original");
+        sweep(1, "A/C/S writes leave Raw RGB");
+
+        set_val("P", 8'd0);
+        repeat (4) @(posedge clk_pixel);
+        sweep(0, "P=0 Original again");
 
         crt_en = 1;
         sweep(2, "CRT-Lite on: passthrough");
         crt_en = 0;
-
-        set_val("P", 8'd0);
-        repeat (4) @(posedge clk_pixel);
-        sweep(1, "P=0 Raw RGB again");
 
         if (errors == 0) $display("PASS tb_osd_colours");
         else             $display("FAIL tb_osd_colours: %0d errors", errors);
