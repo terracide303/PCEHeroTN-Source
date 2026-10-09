@@ -1,28 +1,21 @@
+// sdc_mcu_buffer.v -- PCEHeroTN
 //
-// sdc_mcu_buffer.v -- #31: a real dual-clock, true dual-port 512-byte RAM,
-// the bridge between the companion SPI decode (clk_pixel, matches
-// fpga_companion_inst) and the physical SD read engine (clk_sys, matches
-// wondertang/sd_reader.sv). One sector's worth of bytes, one port per
-// clock domain, each independently clocked -- the standard, low-risk way
-// to move a whole block of data between two unrelated clocks without
-// synchronising every individual byte write by hand (a plain register
-// read/write is fine, and safe here, because the two sides never touch
-// the buffer at the same time in practice: the MCU side only reads once
-// side.b's own state machine has signalled the sector is ready, the exact
-// same "won't collide because of how the FSMs are sequenced" property
-// NanoMig's own sd_card.v relies on for its own single shared buffer).
+// One 512-byte SD sector buffer with a port on each clock: the companion's
+// SPI side (clk_pixel) and the SD card reader (clk_sys). A true dual-port
+// RAM is the simple, safe way to move a whole block between two unrelated
+// clocks. The two sides never touch it at the same time: the MCU only reads
+// after the reader has signalled the sector is complete.
 //
-// Ported from NanoMig's src/misc/sd_card.v (`sector_dpram`, read directly,
-// not assumed -- Dennis's own suggestion to check that project for this).
+// Modelled on sector_dpram in NanoMig's src/misc/sd_card.v.
 //
 module sdc_mcu_buffer (
-    input        clk_a,      // clk_pixel -- companion/MCU side
+    input        clk_a,      // clk_pixel: companion/MCU side
     input  [8:0] addr_a,
     input  [7:0] din_a,
     input        we_a,
     output reg [7:0] dout_a,
 
-    input        clk_b,      // clk_sys -- SD physical-engine side
+    input        clk_b,      // clk_sys: SD reader side
     input  [8:0] addr_b,
     input  [7:0] din_b,
     input        we_b,
