@@ -6,8 +6,8 @@
 #
 # The PC Engine core is VHDL from MiST and MiSTer (CPU and PSG from MiSTer,
 # VDC and the core top from MiST, the latter with external-RAM support),
-# ported to Gowin. Everything under rtl/ is ours or adapted; source/ holds
-# the borrowed parts.
+# ported to Gowin. rtl/ and source/ each hold our own, adapted and borrowed
+# files; each file's header says where it comes from.
 #
 # The SDRAM is in the GW2AR package, so it needs no pin constraints: Gowin
 # connects it by the O_sdram_* / IO_sdram_dq port names.
@@ -88,7 +88,9 @@ add_file source/hdmi/source_product_description_info_frame.sv
 
 # --- jcapture2 (robinsonb5, GPL-3.0), a JTAG logic analyser, off here --------
 # Must stay last: these files set `default_nettype none and never reset it,
-# and Gowin carries that setting into every file added after them.
+# and Gowin carries that setting into the files added after them (the HDMI
+# files failed with EX3094 when these came first). pce_reset_seq.v and
+# pce_sdram_bank2_client.v also leave it set; the files after them build.
 add_file rtl/jcapture.v
 add_file rtl/vjtag_gw2a.v
 add_file rtl/vjtag_sync_fifo.v

@@ -6,7 +6,8 @@
 // Torlus's FPGAPCE, where the scandoubler sits on the core clock.
 //
 // Two clocks. Line writes are on clk_sys; everything on the output side runs
-// on clk_pixel = clk_sys * 2/3, from the same PLL, so the ratio is exact:
+// on clk_pixel = clk_sys * 2/3, from a second PLL fed by clk_sys, so the
+// ratio is exact:
 // one source line (2730 clk_sys) is exactly two output lines of OLINE = 910
 // clk_pixel. Nothing accumulates, and the HDMI encoder is never reset, so the
 // TV stays locked. Output frame rate = console frame rate.
@@ -79,7 +80,6 @@ module pce_scandoubler #(
     input  wire        crt_en
 );
 
-// it synthesised with no warning and prim_sim.v simulated it, and on silicon
 // Line buffer: a ring of 4 lines of 9-bit {r,g,b}, written on clk_sys and
 // read on clk_pixel. Safe across the clocks because the reader never uses the
 // lane being written.
@@ -161,9 +161,11 @@ wire [1:0] rd_bank = rd_wlane - 2'd1 - {1'b0, crt_en};
 // holds the writer's lane. A read and a write to the same address at once is
 // not allowed (UG285 3.3). The reader walks the content window faster than
 // the writer fills it, so its rows are placed so that they never meet the
-// writer's dot: ox is set to H_RD_ALIGN at the line start, putting the first
-// row's content 95 clocks before the line start. That is mid-way through the
-// safe range (-190, 0), about 35 dots clear at the tightest point.
+// writer's dot: ox is set to H_RD_ALIGN at the line start, so the first row's
+// content starts T0 = H_CONT_START - H_RD_ALIGN after it. The reader stays
+// clear of the writer while 1440 - 910 - H_CONT_W < T0 < 0. In this build
+// (H_CONT_START 135, H_CONT_W 640) T0 = -55, inside (-110, 0), and the
+// reader comes no closer than 55 clk_pixel to the writer.
 //
 // So the line start falls mid-row and only re-phases ox; rows begin at the
 // ox wrap. oy is zeroed once per frame on a row-0 boundary, so output lines

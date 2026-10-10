@@ -16,9 +16,10 @@ create_generated_clock -name clk_sys -source [get_pins {clocks_inst/rpll_inst/CL
 create_generated_clock -name clk_pixel_x5 -source [get_pins {clocks_inst/clkdiv_inst/CLKOUT}] -master_clock clk_sys -multiply_by 10 -divide_by 3 [get_pins {clocks_inst/rpll_hdmi/CLKOUT}]
 create_generated_clock -name clk_pixel -source [get_pins {clocks_inst/rpll_hdmi/CLKOUT}] -master_clock clk_pixel_x5 -divide_by 5 [get_pins {clocks_inst/clkdiv_pixel/CLKOUT}]
 
-# Asynchronous groups. Every crossing between them is made safe in the RTL
-# (toggle synchronisers, or a line buffer the two sides never share), so STA
-# across them would only report noise.
+# Asynchronous groups. Crossings between them are handled in the RTL (toggle
+# synchronisers, or a line buffer the two sides never share), with two
+# exceptions: the audio samples (at worst one noisy sample) and
+# mcu_read_ready_toggle into sdc_mcu_read, which has no synchroniser.
 #   core + SDRAM:  clk_sys, clk_ram, clk_ram_sdram
 #   video:         clk_pixel, clk_pixel_x5 (1:5, synchronous for the serialiser)
 #   the crystal:   only the PLL reference

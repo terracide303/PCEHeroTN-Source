@@ -140,15 +140,6 @@ entity pce_top is
 		VIDEO_HBL   : out std_logic;
 		VIDEO_VBL   : out std_logic;
 
-
-
-
-
-
-
-
-
-
 		-- Debug: registered snapshots of CPU writes to the VDC. Read only by debug
 		-- logic in the top level; no effect on the core.
 		DBG_VDC_AR       : out std_logic_vector(4 downto 0);

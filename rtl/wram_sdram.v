@@ -2,7 +2,9 @@
 //
 // The CPU's 8 KB work RAM served from SDRAM, for builds where the core's
 // on-chip work RAM is turned off (pce_top_extram USE_INTERNAL_RAM = 0). The
-// shipping build keeps work RAM in block RAM (WRAM_BRAM=1).
+// shipping build keeps work RAM in block RAM (WRAM_BRAM=1) and ignores this
+// module's data and ready, but this module still runs and makes an SDRAM
+// access for every work-RAM cycle.
 //
 // Same shape as rom_loader's ROM client, plus writes: one SDRAM access per
 // CPU work-RAM cycle, and wram_rdy is ANDed into ROM_RDY so the CPU waits

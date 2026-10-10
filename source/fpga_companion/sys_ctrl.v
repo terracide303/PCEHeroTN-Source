@@ -61,9 +61,9 @@ reg [7:0] id;
 //
 // PCEHeroTN: the one change to this file is the $readmemh path below. The
 // original path does not exist here, and Gowin only warns and leaves the
-// array empty, which leaves the OSD blank. pcehero_menu.hex is
-// pcehero_menu.xml minified, gzipped (gzip -9 -n) and dumped one byte per
-// line, as MSXnano-MiSTle's make_menu_rom.sh does. The array keeps its
+// array empty, which leaves the OSD blank. pcehero_menu.hex is the menu XML,
+// minified, gzipped (gzip -9 -n) and dumped one byte per line, as
+// MSXnano-MiSTle's make_menu_rom.sh does. The array keeps its
 // original name, msxnano_xml.
 reg [9:0] menu_rom_addr;
 reg [7:0] menu_rom_data;

@@ -35,7 +35,8 @@ module sdc_mcu_read (
     output reg        mcu_read_req_toggle,
     output reg [31:0] mcu_read_sector,
 
-    // From rom_sdc_loader, already synchronised: toggles when the sector is in the buffer.
+    // From rom_sdc_loader (clk_sys): toggles when the sector is in the buffer.
+// NOT synchronised: it is compared with one delayed copy below.
     input        mcu_read_ready_toggle,
 
     // sdc_mcu_buffer's clk_pixel read port, one cycle of latency
@@ -69,7 +70,6 @@ reg [3:0] byte_cnt;  // saturates at 15
 
 reg [31:0] pending_sector;
 
-// synthesis correctly refused as an illegal multi-driver net. Order
 // Polls are a full SPI byte apart, far longer than the buffer's 1-cycle read
 // latency, so an address set on one poll is safely read on the next.
 //

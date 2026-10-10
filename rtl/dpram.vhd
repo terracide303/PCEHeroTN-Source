@@ -1,8 +1,8 @@
 -- dpram.vhd -- PCEHeroTN
 --
--- Vendor-neutral replacement for MiSTer's Altera dpram. Every block RAM in
--- the PC Engine core goes through this entity, and it was the only
--- Altera-specific part of the core. The interface (generics, ports and
+-- Vendor-neutral replacement for MiSTer's Altera dpram. The core's block
+-- RAMs go through this entity (the PSG volume table uses dprom.vhd), and it
+-- was the only Altera-specific part of the core. The interface (generics, ports and
 -- defaults) is MiSTer's, so no instantiation changes.
 --
 -- Behaviour of the altsyncram it replaces:
@@ -57,9 +57,9 @@ architecture rtl of dpram is
     type ram_t is array (0 to 2**addr_width - 1)
         of std_logic_vector(data_width-1 downto 0);
 
-    -- Initial contents for the two instances that have any: the PSG volume
-    -- table and the VCE boot palette. Matched on the strings the core already
-    -- passes. Not read from mem_init_file: VHDL file reads are a simulation
+    -- Initial contents: the VCE boot palette. (The PSG volume table branch is
+    -- unused here: the PSG reads its table through dprom.vhd.) Matched on the
+    -- strings the core already passes. Not read from mem_init_file: VHDL file reads are a simulation
     -- feature that a synthesis tool may accept and then silently zero.
     function init_ram return ram_t is
         variable r : ram_t := (others => (others => '0'));

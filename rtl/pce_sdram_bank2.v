@@ -5,7 +5,8 @@
 // RAS/CAS stages can overlap another's instead of queueing:
 //
 //   bank 0  ROM reads, and SD card writes of a newly loaded ROM (sdcw)
-//   bank 1  work RAM (idle in the shipping build: work RAM is in block RAM)
+//   bank 1  work RAM. In the shipping build work RAM is in block RAM, but
+//           wram_sdram still sends every access here (results unused).
 //   bank 2, 3  unused and not refreshed (nothing is stored there)
 //
 // The scheduling (bank ownership, the RAS / CAS / MASK / LATCH pipeline,

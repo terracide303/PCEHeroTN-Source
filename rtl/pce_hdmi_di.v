@@ -25,7 +25,7 @@
 // and guard sit right before the active area, as the spec requires.
 //
 // Packet budget (hdl-util's formula) gives 1 packet per line. At 48 kHz that
-// is ~1.55 samples per line, and an audio packet carries up to 4, so one
+// is ~1.52 samples per line, and an audio packet carries up to 4, so one
 // packet per line keeps up.
 //
 // Three details that each cost HDMI lock or audio when they were wrong:
@@ -37,8 +37,8 @@
 //     tmds_mode. One cycle apart, the first pixel of each line goes out as a
 //     control symbol.
 //   - packet_enable is anchored to the start of the data island. hdl-util's
-//     form only lands on the slot boundary when the active width is a
-//     multiple of 16, which 815 is not.
+//     form only lands on the slot boundary when the active area ends on a
+//     multiple of 16 (its active area starts at 0); ours ends at 815.
 
 module pce_hdmi_di #(
     parameter integer LINE        = 910,  // pce_scandoubler OLINE

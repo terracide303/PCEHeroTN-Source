@@ -1,8 +1,8 @@
 // flash_reader.v -- PCEHeroTN
 //
 // Streams bytes out of the Tang's SPI boot flash: one 0x03 READ command, then
-// bytes for as long as CS stays low. A byte every 8 clocks, two clocks per
-// SPI bit, so 256 KB takes under 0.1 s at 43.2 MHz.
+// bytes for as long as CS stays low. Two clocks per SPI bit, about 20 clocks
+// per byte with the handshake, so 256 KB takes about 0.12 s at 43.2 MHz.
 //
 // Used to copy a ROM written with `openFPGALoader --external-flash` into
 // SDRAM at start-up.

@@ -137,6 +137,8 @@ always @(posedge clk_sys) begin
         if (&s1_cnt) s1_db <= s1_sync[2];
     end
 end
+// s1_core_rst and s1_pressed are unused; named from when S1 was read as
+// active low.
 wire s1_core_rst = ~s1_db;
 wire s1_pressed  = ~s1_db;
 
@@ -250,7 +252,8 @@ wire o_video_hs;
 wire o_video_hbl;
 wire o_video_vbl;
 
-// Debug outputs of the core.
+// Debug nets. Not connected to the core and not driven, so the flags built
+// on them below are constants.
 wire o_vdc_irq_n;
 wire o_vce_wr, o_vdc_wr;
 wire o_vram_write_raw, o_vram_a15;
@@ -862,7 +865,8 @@ rom_loader #(.WORD_WRITE(0), .SKIP_FLASH_COPY(NO_BUILTIN_ROM)) loader (
     .sdram_ok   (sdram_ok)
 );
 
-// Work RAM in SDRAM: inactive while WRAM_BRAM=1.
+// Work RAM in SDRAM. With WRAM_BRAM=1 its data and ready are not used, but it
+// still runs: every CPU work-RAM access also starts a bank-1 SDRAM access.
 wram_sdram wram (
     .clk       (clk_sys),
     .rstn      (rst_cnt[17]),
@@ -905,8 +909,9 @@ reg [6:0] rfsh_cnt = 0;
 always @(posedge clk_sys) rfsh_cnt <= rfsh_cnt + 1'b1;
 wire rfsh_n = |rfsh_cnt[6:3];
 
-// The first SDRAM controller. With SDRAM_BANK2=1 it drives no pins and
-// serves no requests; its sync_tick_27m paces pce_reset_seq.
+// The first SDRAM controller. With SDRAM_BANK2=1 its pins are not used and
+// it gets no CPU requests or VRAM writes, but its VRAM read port still runs
+// (results unused). Its sync_tick_27m paces pce_reset_seq.
 pce_sdram_ctrl #(
     .SYNC_DELAY       (3),
     .FAILSAFE_CLKRAM  (20),
@@ -961,7 +966,8 @@ generate
 if (SDRAM_BANK2) begin : g_sdram_bank2
 
     // pce_sdram_bank2 and its clients. The ROM client fetches 8-byte lines;
-    // the work RAM client is idle with WRAM_BRAM=1; sdcw writes SD data.
+    // the work RAM client still runs with WRAM_BRAM=1 (results unused); sdcw
+    // writes SD data.
     pce_sdram_bank2_client #(.ENABLE_CACHE(0), .WIDE_LINE(1)) rom_client (
         .clk        (clk_sys),
         .rstn       (rst_cnt[17]),
