@@ -90,11 +90,11 @@ must come *before* the toplevel unit name (`pce_tb`), matching `-a`/`-e`.
 options and must come *after* it -- GHDL rejects them before the toplevel
 with "if the option is a simulation option, place it after toplevel unit".
 
-`roms/game.pce` (R-Type II) is committed in this private repo -- see
-`roms/README.md`. Point `ROM_PATH` at any other `.pce` you drop in `sim/`
-instead if you want (that path stays gitignored); the testbench checks
-R-Type II's reset vector (`$1FFE`/`$1FFF` = `27 E1`) as a sanity print but
-only warns, not fails, if it doesn't match.
+The bench needs a HuCard image, and none is in this repository. Put your
+own dump of R-Type II at `roms/game.pce` (or point `ROM_PATH` at another `.pce`
+in `sim/`, which stays gitignored). The testbench checks R-Type II's reset
+vector (`$1FFE`/`$1FFF` = `27 E1`) as a sanity print but only warns, not
+fails, if it doesn't match.
 
 **`--ieee-asserts=disable` is effectively required for a real run**, not
 optional: an unrelated flood of `std_logic_arith` "'U'|'X'... in an

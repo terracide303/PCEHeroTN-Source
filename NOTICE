@@ -1,0 +1,97 @@
+PCEHeroTN - port of the PC Engine / TurboGrafx-16 core to the Sipeed Tang Nano 20K (Gowin GW2AR-18C)
+
+This repository is meant to be GPL-3.0 (see LICENSE) for the files that are mine. Third-party code keeps its own licence
+and its own headers. The tables below say where each part comes from, what licence it has and what I found. Checked
+2026-12-16 against the upstream repositories (the file listing of each repository on GitHub and the file headers in this
+tree). Credits: CREDITS.md. How this project was made (AI disclosure): AI-DISCLOSURE.md.
+
+This repository holds the core VHDL: the MiST and MiSTer sources are vendored in source/ and the adapted copies are in
+rtl/. So the open points about the original core below apply to this tree itself, and also to the bitstreams and the
+source zip in PCEHeroTN-Beta, which are built from it.
+
+How used: IN TREE = copied into this repository. "headerless" = the file has no licence or copyright header.
+
+----------------------------------------------------------------------------------------------------
+The PC Engine core (IN TREE: vendored in source/, adapted copies in rtl/)
+----------------------------------------------------------------------------------------------------
+component                                 licence found                                          status
+----------------------------------------  -----------------------------------------------------  -------------------------------------------
+Torlus/FPGAPCE (Gregory Estrade, 2011-    README.txt: "Copyright (c) 2011-2013 Gregory Estrade.  OPEN. No licence file. The author died in
+  2013): the original PC Engine             All rights reserved". No LICENSE file in the repo.   July 2025; nobody to ask. His code is not
+  (not copied as such; the MiST and                                                              stored as such here, but the MiST and MiSTer
+  MiSTer cores below descend from it)                                                            cores below are built on it.
+MiSTer-devel/TurboGrafx16_MiSTer          No LICENSE file in the repository, GitHub shows no    OPEN. Most VHDL files are headerless.
+  (Sorgelig, srg320, greyrogue, Kitrinx,    licence. huc6202.vhd: "GPL version 2 or (at your    arcade.sv (Alexey Melnikov, not in this
+  dshadoff): CPU HUC6280, PSG, CEGen,       option) any later version" (Sorgelig, 2018).          repository): GPL-3.0-or-later.
+  clock logic, palette (source/mister/,
+  rtl/psg.vhd, rtl/pce_top_extram.vhd)
+mist-devel/TurboGrafx16_FPGA (MiST):      No LICENSE file at the top level of the repository;    OPEN. Headerless VHDL (huc6260, huc6270).
+  VDC huc6270, VCE huc6260, top level       its README names no licence.
+  (source/mist/, rtl/huc6270.vhd,
+  rtl/huc6260.vhd)
+
+----------------------------------------------------------------------------------------------------
+Other third-party parts in this repository
+----------------------------------------------------------------------------------------------------
+component                                 how / where                 licence (upstream)                      GPL-3.0 compatible
+----------------------------------------  --------------------------  --------------------------------------  ----------------------
+NanoMig sdram.sv (Till Harbaum 2024,      rtl/sdram_ungated.sv        header: "GPL-3 or later"; the NanoMig   yes as the header says;
+  Mateusz Nalewajski 2026)                                            repository has no LICENSE file          see open point 1
+Alastair M. Robinson's sdram_amr.sv       rtl/pce_sdram_bank2.v       header names GPL-3.0-or-later; the      yes as the header says;
+  (with Gyorgy Szombathelyi and Till        (ported from it)            MiST TurboGrafx16 repo has no LICENSE   same note as the MiST core
+  Harbaum)                                                              file
+jcapture2 (Alastair M. Robinson)          rtl/jcapture.v,             GPL-3.0 (jcapture2 LICENSE)             yes
+                                            rtl/vjtag_gw2a.v,
+                                            rtl/vjtag_sync_fifo.v
+FPGA-Companion interface (MiSTeryNano /   source/fpga_companion/      GPL-3.0 (MSXnano-MiSTle LICENSE; my     yes. Upstream MiSTeryNano has no
+  NanoMig, Till Harbaum, MiSTle-Dev),       fpga_companion.v, hid.v,    fork of it); the upstream repositories  LICENSE file, see open point 1
+  by way of MSXnano-MiSTle                  sys_ctrl.v, osd_u8g2.v,     themselves have none
+                                            mcu_spi_new.v
+SD card reader (WangXuan95, extended by   source/fpga_companion/      GPL-3.0 (FPGA-SDcard-Reader LICENSE);   yes
+  lfantoniosi)                              wondertang/sd_reader.sv,    WonderTANG ships its version as
+                                            sdcmd_ctrl.sv               BSD-2-Clause (wondertang/LICENSE)
+crc16.v (Kay Gorontzi)                    source/fpga_companion/      header says LGPL                        yes (LGPL may be combined
+                                            wondertang/crc16.v                                                  with GPL-3.0)
+hdl-util/hdmi (Sameer Puri)               source/hdmi/*               MIT OR Apache-2.0 (LICENSE-MIT and      yes (MIT chosen; text in
+                                                                      LICENSE-APACHE in the upstream repo;    licenses/MIT-hdmi.txt)
+                                                                      GitHub shows no single licence)
+FPGA-Companion (RP2040 firmware)          NOT IN TREE                 Apache-2.0 (GitHub)                     yes; only talked to over SPI
+rtl/memory_ctrl.v                         my MSXHeroTN                GPL-3.0 (same owner)                    yes
+rtl/crt_lite_px.v                         CRTLiteTN 0ea1f2b           GPL-3.0 (same author as this            yes
+                                                                       repository)
+tools/data/mister_tg16_palette_827d45f.mif  MiSTer TurboGrafx16       same status as the MiSTer core above    open (see first table)
+                                            palette.mif
+sim/vendor/sdModel.v, sd_crc_7.v          OpenCores SD Card IP core   LGPL-2.1 (header)                       yes; simulation only
+                                            (Adam Edvardsson), via
+                                            mczerski/SD-card-controller
+sim/sdr2mx32.v                            Etron's Verilog model of    header: "Copyright Etron Technology,    unknown; simulation only, see
+                                            the board's SDRAM           Inc."; no licence text looked at        open point 3
+
+All other files in rtl/, sim/, tools/ and the build scripts are written for this project (with Claude, see
+AI-DISCLOSURE.md) and are meant to be GPL-3.0. Files without an SPDX line have not been tagged yet. LICENCES.md is a
+shorter list of the parts that state a licence.
+
+----------------------------------------------------------------------------------------------------
+Not copied, only read for ideas
+----------------------------------------------------------------------------------------------------
+nand2mario/sdram-tang-nano-20k and calint/tang-nano-20k--riscv--cache-sdram (working SDRAM controllers for this board,
+compared with mine), MiSTle-Dev/snescore (SD writes and settings saving), other PC Engine cores.
+
+----------------------------------------------------------------------------------------------------
+Not in this repository
+----------------------------------------------------------------------------------------------------
+Game ROMs, the System Card, disc images, bitstreams (they are in PCEHeroTN-Beta) and the manuals and datasheets I worked
+from (copyright of NEC, Hudson Soft, Sipeed, Etron and others).
+
+----------------------------------------------------------------------------------------------------
+Open points
+----------------------------------------------------------------------------------------------------
+1. NanoMig and MiSTeryNano have no LICENSE file. The files from them reach this repository by way of MSXnano-MiSTle,
+   which is GPL-3.0, and their headers say GPL. On the CPS1Hero repository I decided to publish the same kind of files
+   under GPL-3.0 like MiSTle-Dev's own cores do; for this repository the same decision still has to be written down.
+   The upstream authors have not confirmed it.
+2. The licence of the original PC Engine code (FPGAPCE, the MiSTer and MiST TurboGrafx-16 cores) is not settled. The core
+   VHDL is in this repository, so the repository and the bitstream and source zip in PCEHeroTN-Beta are all derived from
+   it. I have not decided anything about this.
+3. "GPL-3.0" or "GPL-3.0-or-later" for my own files has not been decided. The terms of the Etron SDRAM model
+   (sim/sdr2mx32.v) have not been read.
